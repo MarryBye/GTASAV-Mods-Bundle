@@ -266,7 +266,7 @@ void PreScriptsTick() {
     } else if (g_screen == Screen::Snacks) {
         if (ui::ListInput().ApplyToCursor(g_snackCursor, inv::FOOD_COUNT, in)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
-        } else if (in.left || in.right) {
+        } else if (in.prevTab || in.nextTab) {
             g_screen    = Screen::Armor;
             g_catCursor = 1;
             sa::PlayFrontendSound(sa::SFX_SCROLL);
@@ -280,7 +280,7 @@ void PreScriptsTick() {
     } else if (g_screen == Screen::Armor) {
         if (ui::ListInput().ApplyToCursor(g_armorCursor, inv::ARMOR_COUNT, in)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
-        } else if (in.left || in.right) {
+        } else if (in.prevTab || in.nextTab) {
             g_screen    = Screen::Snacks;
             g_catCursor = 0;
             sa::PlayFrontendSound(sa::SFX_SCROLL);
@@ -323,7 +323,8 @@ void Render2D() {
                       st.GetUsedFoodCapacity(), cfg.maxFoodCapacity);
         menu.SetTitle(ui::Loc("ЕДА И ЗАКУСКИ", "SNACKS & FOOD"))
             .SetColumns(ui::Loc("ПРОДУКТ", "SNACK"), colR)
-            .SetFooter(ui::StandardFooter("Съесть", "Eat", "Назад", "Back", "A/D - Броня", "A/D - Armor"));
+            .SetFooter(ui::StandardFooter("Съесть", "Eat", "Назад", "Back", "Q/E - Броня", "Q/E - Armor"));
+        ui::PushStandardHints("Съесть", "Eat", "Назад", "Back", false, true, false);
         for (int i = 0; i < inv::FOOD_COUNT; ++i) {
             const auto& d = inv::kFoodDefs[i];
             int qty = st.food[i];
@@ -339,7 +340,8 @@ void Render2D() {
                       st.GetUsedArmorCapacity(), cfg.maxArmorCapacity);
         menu.SetTitle(ui::Loc("ЗАПАСНЫЕ БРОНЕЖИЛЕТЫ", "SPARE BODY ARMOR"))
             .SetColumns(ui::Loc("ТИП БРОНИ", "ARMOR TIER"), colR)
-            .SetFooter(ui::StandardFooter("Надеть", "Equip", "Назад", "Back", "A/D - Еда", "A/D - Food"));
+            .SetFooter(ui::StandardFooter("Надеть", "Equip", "Назад", "Back", "Q/E - Еда", "Q/E - Food"));
+        ui::PushStandardHints("Надеть", "Equip", "Назад", "Back", false, true, false);
         for (int i = 0; i < inv::ARMOR_COUNT; ++i) {
             const auto& d = inv::kArmorDefs[i];
             int qty = st.armor[i];

@@ -8,6 +8,8 @@ namespace wvis {
 void InstallHooks();
 
 // Live preview override when browsing attachments inside Ammu-Nation
-void SetPreviewOverride(bool active, uint32_t weaponId, const wdata::WeaponLoadout& previewLoadout);
+// previewObjHandle: optional floating 3D showcase CObject handle to attach 3D mods onto directly!
+void SetPreviewOverride(bool active, uint32_t weaponId, const wdata::WeaponLoadout& previewLoadout,
+                        int32_t previewObjHandle = -1);
 
 } // namespace wvis

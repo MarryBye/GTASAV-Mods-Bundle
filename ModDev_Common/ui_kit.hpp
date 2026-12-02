@@ -40,7 +40,7 @@
 namespace ui {
 
 // ----------------------------------------------------------------------------
-// Localization & Native Help Dispatch
+// Localization (Pure UTF-8 for ImGui!) & Native/ImGui Help Dispatch
 // ----------------------------------------------------------------------------
 inline bool& UseRussianFlag() {
     static bool useRus = true;
@@ -49,15 +49,45 @@ inline bool& UseRussianFlag() {
 
 inline void SetUseRussian(bool rus) { UseRussianFlag() = rus; }
 
+// Pure Unicode UTF-8 localization (auto .gxt + pluggable lang\*.ini via ImGuiApi!)
 inline std::string Loc(const char* rusUtf8, const char* engAscii) {
+    if (auto* api = modbus::GetImGui(); api && api->translateText) {
+        const char* tr = api->translateText(engAscii ? engAscii : "", rusUtf8, engAscii);
+        if (tr) return std::string(tr);
+    }
     return UseRussianFlag()
-        ? integrations::mskl::ToGameRussian(rusUtf8 ? rusUtf8 : "")
-        : integrations::mskl::ToGameAscii(engAscii ? engAscii : "");
+        ? std::string(rusUtf8 ? rusUtf8 : "")
+        : std::string(engAscii ? engAscii : "");
+}
+
+// Decodes any GTA SA .gxt / MSKL / CP1251 string into pure Unicode UTF-8
+inline std::string FromGxt(const char* rawGameText) {
+    if (!rawGameText || !rawGameText[0]) return "";
+    return integrations::mskl::DecodeGameTextToUtf8(rawGameText, UseRussianFlag());
 }
 
 inline void ShowHelp(const char* rusUtf8, const char* engAscii, bool quick = true) {
-    std::string s = Loc(rusUtf8, engAscii);
-    sa::SetHelpMessage(s.c_str(), quick, false, false);
+    std::string utf8 = Loc(rusUtf8, engAscii);
+    if (auto* api = modbus::GetImGui()) {
+        uint8_t tone = 0;
+        std::string title = Loc("УВЕДОМЛЕНИЕ", "NOTICE");
+        if (utf8.find("~r~") != std::string::npos) {
+            tone  = 3;
+            title = Loc("ВНИМАНИЕ", "WARNING");
+        } else if (utf8.find("~g~") != std::string::npos) {
+            tone  = 1;
+            title = Loc("УВЕДОМЛЕНИЕ", "NOTICE");
+        } else if (utf8.find("~y~") != std::string::npos) {
+            tone  = 2;
+            title = Loc("ПОДСКАЗКА", "HINT");
+        }
+        api->pushCustomHelpToast(title.c_str(), utf8.c_str(), tone, quick ? 3800u : 5200u);
+        return;
+    }
+    std::string legacy = UseRussianFlag()
+        ? integrations::mskl::ToGameRussian(rusUtf8 ? rusUtf8 : "")
+        : integrations::mskl::ToGameAscii(engAscii ? engAscii : "");
+    sa::SetHelpMessage(legacy.c_str(), quick, false, false);
 }
 
 // ----------------------------------------------------------------------------
@@ -107,23 +137,61 @@ inline KeyTracker& Keys() {
 }
 
 // ----------------------------------------------------------------------------
-// Unified List & Camera Input Controller + Post-Close Shield (Rule 1d)
+// Unified List, Page, HintBar & 3D Camera Input Controller (Rule 1d)
 // ----------------------------------------------------------------------------
 struct MenuInput {
-    bool up     = false;
-    bool down   = false;
-    bool left   = false;
-    bool right  = false;
-    bool accept = false;
-    bool back   = false;
-    bool del    = false;
+    bool up      = false;
+    bool down    = false;
+    bool left    = false;
+    bool right   = false;
+    bool prevTab = false;
+    bool nextTab = false;
+    bool accept  = false;
+    bool back    = false;
+    bool del     = false;
 };
 
 struct CameraInput {
-    float orbitDelta = 0.0f; // Q (-) / E (+)
-    float zoomDelta  = 0.0f; // Z (-) zoom in / X (+) zoom out
-    bool  resetCam   = false; // C
+    float orbitDelta = 0.0f; // Horizontal yaw delta (LMB drag X outside menu)
+    float pitchDelta = 0.0f; // Vertical pitch delta (LMB drag Y outside menu)
+    float zoomDelta  = 0.0f; // Zoom delta (Mouse wheel outside menu, negative = closer)
+    bool  resetCam   = false; // C or clickable Reset hint pill
+    bool  isDragging = false;
 };
+
+// Clickable GTA V-style Bottom Control Hint Bar helpers
+inline void PushHint(int32_t actionId, modbus::VectorIcon icon, const char* keyText,
+                     const char* labelRus, const char* labelEng)
+{
+    if (auto* api = modbus::GetImGui()) {
+        std::string lbl = Loc(labelRus, labelEng);
+        api->pushHintPill(actionId, static_cast<uint8_t>(icon), keyText ? keyText : "", lbl.c_str());
+    }
+}
+
+inline void PushStandardHints(const char* acceptRus = "Выбрать", const char* acceptEng = "Select",
+                              const char* backRus   = "Назад",   const char* backEng   = "Back",
+                              bool withCamera = false, bool withTabs = false, bool withLeftRight = false)
+{
+    if (withCamera) {
+        PushHint(modbus::HINT_NONE,      modbus::VectorIcon::MouseDrag,  "", "Камера",    "Rotate");
+        PushHint(modbus::HINT_NONE,      modbus::VectorIcon::MouseWheel, "", "Прибл.",    "Zoom");
+        PushHint(modbus::HINT_RESET_CAM, modbus::VectorIcon::KeyPill,   "C", "Сброс",     "Reset");
+    }
+    if (withTabs) {
+        PushHint(modbus::HINT_PREV_TAB,  modbus::VectorIcon::KeyPill,   "Q", "Пред.",     "Prev");
+        PushHint(modbus::HINT_NEXT_TAB,  modbus::VectorIcon::KeyPill,   "E", "След.",     "Next");
+    }
+    if (withLeftRight) {
+        PushHint(modbus::HINT_NONE,      modbus::VectorIcon::ArrowLeftRight, "A/D", "Изменить", "Change");
+    }
+    if (acceptRus && acceptRus[0]) {
+        PushHint(modbus::HINT_ACCEPT, modbus::VectorIcon::KeyEnter, "Enter / F", acceptRus, acceptEng);
+    }
+    if (backRus && backRus[0]) {
+        PushHint(modbus::HINT_BACK,   modbus::VectorIcon::KeyBack,  "Back / ПКМ", backRus, backEng);
+    }
+}
 
 inline void LockMenuInputBriefly(uint32_t ms = 200) {
     if (auto* b = modbus::GetBus()) {
@@ -146,8 +214,6 @@ inline void TriggerPostCloseShield(uint32_t ms = 180) {
 }
 
 inline void UpdatePostCloseShield() {
-    // CRITICAL: Never wipe pad inputs while ANY modal menu (including GTA5UIKit's vanilla menu driver
-    // or a shop's forward-exit pulse) is open and injecting ButtonCross / ButtonTriangle into CTheScripts!
     if (modbus::IsAnyModalMenuOpen()) return;
 
     if (auto* b = modbus::GetBus(); b && b->postCloseShieldMs != 0) {
@@ -175,14 +241,35 @@ inline void UpdatePostCloseShield() {
 
 class ListInputController {
 public:
-    // Polls unified controls (gated on game focus & external SA-COOP overlays) and optionally locks CJ pad.
-    // Preserves TAB automatically if Priority 1 Story Phone Call is ringing!
-    // Note: ESC is intentionally NOT bound here so GTA SA's native Pause Menu stays 100% untouched.
-    MenuInput Poll(bool blockPad = true, bool respectStoryPhone = true) const {
+    // Unified controls everywhere (Rule 1d):
+    //   Up/Down:   W/S, Arrows Up/Down, Mouse Wheel (inside menu when has3DCamera=true)
+    //   Value:     A/D, Arrows Left/Right
+    //   Pages:     Q/E (and clickable HintBar Q/E)
+    //   Select:    F, Enter, LMB (inside menu when has3DCamera=true), or clickable HintBar Accept
+    //   Back/Exit: Backspace, RMB, or clickable HintBar Back
+    MenuInput Poll(bool blockPad = true, bool respectStoryPhone = true, bool has3DCamera = false) const {
         MenuInput out{};
-        auto* ms = sa::GetNewMouseState();
-        const bool whUp = ms && (ms->wheelUp != 0);
-        const bool whDn = ms && (ms->wheelDown != 0);
+        auto* api = modbus::GetImGui();
+
+        float mx = 0, my = 0, wheel = 0, dragDx = 0, dragDy = 0;
+        bool lmbDown = false, lmbJust = false, rmbDown = false, rmbJust = false;
+        bool overMenu = true, draggingWorld = false;
+
+        if (api) {
+            api->getMouseState(&mx, &my, &wheel, &lmbDown, &lmbJust, &rmbDown, &rmbJust,
+                               &overMenu, &dragDx, &dragDy, &draggingWorld);
+        } else {
+            auto* ms = sa::GetNewMouseState();
+            if (ms && ms->wheelUp) wheel = 1.0f;
+            else if (ms && ms->wheelDown) wheel = -1.0f;
+            lmbJust = Keys().JustPressed(VK_LBUTTON);
+            rmbJust = Keys().JustPressed(VK_RBUTTON);
+        }
+
+        const bool allowMouseWheelForMenu = (!has3DCamera || overMenu) && !draggingWorld;
+        const bool allowLmbForMenu        = (!has3DCamera || overMenu) && !draggingWorld;
+        const bool whUp = allowMouseWheelForMenu && (wheel > 0.1f);
+        const bool whDn = allowMouseWheelForMenu && (wheel < -0.1f);
 
         bool debounced = false;
         if (auto* b = modbus::GetBus(); b && b->menuInputUnlockMs != 0) {
@@ -197,16 +284,25 @@ public:
                                     !integrations::sacoop::IsOverlayActive();
         if (!debounced && canAcceptInput) {
             const auto& k = Keys();
-            const bool lmbJust = k.JustPressed(VK_LBUTTON);
-            const bool rmbJust = k.JustPressed(VK_RBUTTON);
 
-            out.up     = whUp || k.Repeated(VK_UP)   || k.Repeated('W');
-            out.down   = whDn || k.Repeated(VK_DOWN) || k.Repeated('S');
-            out.left   = k.JustPressed(VK_LEFT)  || k.JustPressed('A');
-            out.right  = k.JustPressed(VK_RIGHT) || k.JustPressed('D');
-            out.accept = lmbJust || k.JustPressed(VK_RETURN) || k.JustPressed('F');
-            out.back   = rmbJust || k.JustPressed(VK_BACK);
-            out.del    = k.JustPressed(VK_DELETE);
+            // Clickable bottom GTA V HintBar pills work alongside keyboard/mouse!
+            const bool hintAccept  = api && api->consumeHintClick(modbus::HINT_ACCEPT);
+            const bool hintBack    = api && api->consumeHintClick(modbus::HINT_BACK);
+            const bool hintPrevTab = api && api->consumeHintClick(modbus::HINT_PREV_TAB);
+            const bool hintNextTab = api && api->consumeHintClick(modbus::HINT_NEXT_TAB);
+            const bool hintLeft    = api && api->consumeHintClick(modbus::HINT_LEFT);
+            const bool hintRight   = api && api->consumeHintClick(modbus::HINT_RIGHT);
+            const bool hintDel     = api && api->consumeHintClick(modbus::HINT_DELETE);
+
+            out.up      = whUp || k.Repeated(VK_UP)   || k.Repeated('W');
+            out.down    = whDn || k.Repeated(VK_DOWN) || k.Repeated('S');
+            out.left    = hintLeft  || k.JustPressed(VK_LEFT)  || k.JustPressed('A');
+            out.right   = hintRight || k.JustPressed(VK_RIGHT) || k.JustPressed('D');
+            out.prevTab = hintPrevTab || k.JustPressed('Q');
+            out.nextTab = hintNextTab || k.JustPressed('E');
+            out.accept  = hintAccept || (allowLmbForMenu && lmbJust) || k.JustPressed(VK_RETURN) || k.JustPressed('F');
+            out.back    = hintBack   || rmbJust || k.JustPressed(VK_BACK);
+            out.del     = hintDel    || k.JustPressed(VK_DELETE);
 
             if (out.accept || out.back) {
                 LockMenuInputBriefly(135);
@@ -220,13 +316,22 @@ public:
         return out;
     }
 
-    // Pure dumb cursor step helper (no side-effect sound calls inside UI Kit)
     bool ApplyToCursor(int& cursor, int itemCount, const MenuInput& in) const {
         if (itemCount <= 0) return false;
         int prev = std::clamp(cursor, 0, itemCount - 1);
         int next = prev;
         if (in.up)        next = (prev - 1 + itemCount) % itemCount;
         else if (in.down) next = (prev + 1) % itemCount;
+        else if (auto* api = modbus::GetImGui()) {
+            // Smooth mouse-hover selection ONLY when mouse moved over a rendered menu row (never fights W/S/Arrows!)
+            int32_t hovRow = -1;
+            bool    moved  = false;
+            if (api->getHoveredRow && api->getHoveredRow(&hovRow, &moved) && moved &&
+                hovRow >= 0 && hovRow < itemCount)
+            {
+                next = hovRow;
+            }
+        }
         if (next != prev) {
             cursor = next;
             return true;
@@ -234,20 +339,41 @@ public:
         return false;
     }
 
-    // Unified 3D preview camera controls (Q/E orbit, Z/X zoom, C reset) — focus/overlay guarded
+    // Unified 3D Preview Camera Controls:
+    //   - Hold LMB + drag OUTSIDE menu -> smooth 360° yaw & pitch orbit (or 3D weapon rotation!)
+    //   - Mouse Wheel OUTSIDE menu     -> smooth zoom in / out
+    //   - C / Reset Hint Pill          -> reset camera
     static CameraInput PollCamera(float dt, float orbitSpeed = 1.75f, float zoomSpeed = 2.2f) {
         CameraInput cam{};
         if (!integrations::sacoop::IsGameWindowFocused() || integrations::sacoop::IsOverlayActive()) {
             return cam;
         }
         const auto& k = Keys();
-        if (k.IsDown('Q'))      cam.orbitDelta -= dt * orbitSpeed;
-        else if (k.IsDown('E')) cam.orbitDelta += dt * orbitSpeed;
+        if (auto* api = modbus::GetImGui()) {
+            float mx = 0, my = 0, wheel = 0, dragDx = 0, dragDy = 0;
+            bool lmbDown = false, lmbJust = false, rmbDown = false, rmbJust = false;
+            bool overMenu = false, draggingWorld = false;
+            api->getMouseState(&mx, &my, &wheel, &lmbDown, &lmbJust, &rmbDown, &rmbJust,
+                               &overMenu, &dragDx, &dragDy, &draggingWorld);
+            if (draggingWorld && lmbDown) {
+                cam.isDragging = true;
+                cam.orbitDelta -= dragDx * 0.0085f;
+                cam.pitchDelta += dragDy * 0.0055f;
+            }
+            if (!overMenu && std::fabs(wheel) > 0.05f) {
+                cam.zoomDelta -= wheel * 0.28f;
+            }
+            if (api->consumeHintClick(modbus::HINT_RESET_CAM)) {
+                cam.resetCam = true;
+            }
+            if (api->consumeHintClick(modbus::HINT_ZOOM_IN))  cam.zoomDelta -= 0.30f;
+            if (api->consumeHintClick(modbus::HINT_ZOOM_OUT)) cam.zoomDelta += 0.30f;
+        }
 
-        if (k.IsDown('Z') || k.IsDown(VK_OEM_PLUS) || k.IsDown(VK_ADD))          cam.zoomDelta -= dt * zoomSpeed;
+        // Keyboard fallback (Z/X zoom, C reset) — Q/E stay free for Page Switching!
+        if (k.IsDown('Z') || k.IsDown(VK_OEM_PLUS) || k.IsDown(VK_ADD))             cam.zoomDelta -= dt * zoomSpeed;
         else if (k.IsDown('X') || k.IsDown(VK_OEM_MINUS) || k.IsDown(VK_SUBTRACT)) cam.zoomDelta += dt * zoomSpeed;
-
-        cam.resetCam = k.JustPressed('C');
+        if (k.JustPressed('C')) cam.resetCam = true;
         return cam;
     }
 };
@@ -257,13 +383,15 @@ inline const ListInputController& ListInput() {
     return s_ctrl;
 }
 
-// Reusable 3D Preview Orbit Camera Rig (Q/E 360° orbit, Z/X zoom, C reset + wall raycast)
-// Shared across GTA5UIKit vanilla previews (Barber, Tattoo) and custom shops (Clothes)
+// Reusable 3D Preview Orbit Camera Rig (LMB drag yaw+pitch, Mouse Wheel zoom, C reset + wall raycast)
+// Shared across Barber, Tattoo, Clothes, Workshop & Dealership previews!
 struct OrbitCameraRig {
     bool  active         = false;
     bool  collideObjects = true;
     float angle          = 0.0f;
     float baseAngle      = 0.0f;
+    float pitch          = 0.0f;
+    float basePitch      = 0.0f;
     float dist           = 1.2f;
     float baseDist       = 1.2f;
     float zoomOffset     = 0.0f;
@@ -282,6 +410,8 @@ struct OrbitCameraRig {
     {
         angle          = initAngle;
         baseAngle      = initAngle;
+        pitch          = 0.0f;
+        basePitch      = 0.0f;
         minDist        = minD;
         maxDist        = maxD;
         baseDist       = std::clamp(initDist, minD, maxD);
@@ -293,7 +423,6 @@ struct OrbitCameraRig {
         active         = true;
     }
 
-    // Seamlessly takes over from whatever fixed camera GTA SA's script already placed, centered on pivot
     void BeginFromCurrentCamera(const sa::CVector& pivot, float minD = 0.55f, float maxD = 2.25f,
                                 float sideShift = 0.0f, bool checkObjects = false)
     {
@@ -311,9 +440,11 @@ struct OrbitCameraRig {
     void Update(const CameraInput& cam) {
         if (!active) return;
         angle     += cam.orbitDelta;
+        pitch      = std::clamp(pitch + cam.pitchDelta, -0.42f, 0.62f);
         zoomOffset = std::clamp(zoomOffset + cam.zoomDelta, minDist - baseDist, maxDist - baseDist);
         if (cam.resetCam) {
             angle      = baseAngle;
+            pitch      = basePitch;
             zoomOffset = 0.0f;
         }
         dist = std::clamp(baseDist + zoomOffset, minDist, maxDist);
@@ -322,25 +453,25 @@ struct OrbitCameraRig {
     void Apply(const sa::CVector& pivot, float lookZOffset = 0.0f, float rayZOffset = 0.0f) const {
         if (!active) return;
         const float desiredDist = std::clamp(dist, minDist, maxDist);
-        // For seated interiors (collideObjects=false), trace horizontally at the higher of camera/ray height
-        // so static CBuilding furniture (e.g. tattoo/barber chairs) around torso height never traps zoom,
-        // while floor-to-ceiling interior walls still keep the camera inside the room!
+        const float effHeight   = heightOffset + std::sin(pitch) * desiredDist * 0.75f;
+        const float horizDist   = std::max(minClearDist, desiredDist * std::cos(pitch));
+
         const sa::CVector rayOrigin{
             pivot.x,
             pivot.y,
             collideObjects ? (pivot.z + rayZOffset)
-                           : std::max(pivot.z + rayZOffset, pivot.z + heightOffset)
+                           : std::max(pivot.z + rayZOffset, pivot.z + effHeight)
         };
-        const float probeDz = collideObjects ? (heightOffset - rayZOffset) : 0.0f;
-        const float clearD  = sa::ProbeLineOfSightClearDist(rayOrigin, angle, desiredDist + wallMargin,
+        const float probeDz = collideObjects ? (effHeight - rayZOffset) : 0.0f;
+        const float clearD  = sa::ProbeLineOfSightClearDist(rayOrigin, angle, horizDist + wallMargin,
                                                             probeDz, collideObjects);
-        const float safeD   = std::clamp(clearD - wallMargin, minClearDist, desiredDist);
+        const float safeD   = std::clamp(clearD - wallMargin, minClearDist, horizDist);
 
         const float cosA = std::cos(angle);
         const float sinA = std::sin(angle);
         const float camX = pivot.x + cosA * safeD;
         const float camY = pivot.y + sinA * safeD;
-        const float camZ = pivot.z + heightOffset;
+        const float camZ = pivot.z + effHeight;
 
         const float sideShift = safeD * sideShiftRatio;
         const float lookX     = pivot.x + sinA * sideShift;
@@ -352,11 +483,18 @@ struct OrbitCameraRig {
     }
 };
 
-// Concise, minimalist footer control hint (MSKL-safe, zero '|' pipes, zero anglicisms)
+// Legacy inline footer helper (returns empty when ImGui HintBar renders structured clickable pills!)
 inline std::string StandardFooter(const char* acceptRus = "Выбрать", const char* acceptEng = "Select",
                                   const char* backRus   = "Назад",   const char* backEng   = "Back",
                                   const char* extraRus  = nullptr,   const char* extraEng  = nullptr)
 {
+    if (modbus::GetImGui()) {
+        // Also emit structured clickable GTA V HintBar pills automatically!
+        bool hasCam = (extraRus && (std::strstr(extraRus, "Кам") != nullptr || std::strstr(extraRus, "Прибл") != nullptr)) ||
+                      (extraEng && (std::strstr(extraEng, "Cam") != nullptr || std::strstr(extraEng, "Zoom") != nullptr));
+        PushStandardHints(acceptRus, acceptEng, backRus, backEng, hasCam, false, false);
+        return "";
+    }
     std::string s = Loc("ЛКМ/F/Enter - ", "LMB/F/Enter - ") + Loc(acceptRus, acceptEng);
     if (extraRus && extraRus[0] && extraEng && extraEng[0]) {
         s += "   " + Loc(extraRus, extraEng);
@@ -552,11 +690,48 @@ private:
 
 // ============================================================================
 // TIER 1: True Atomic Primitives (`ui::prim`)
-// THE ONLY LAYER permitted to invoke sa::font::*, DrawSpriteTexture, or Im2D!
+// Routes 100% through GTA5UIKit's unified Dear ImGui DX9 Host (modbus::ImGuiApi)!
 // ============================================================================
 namespace prim {
 
+inline uint32_t PackRgba(sa::CRGBA c) {
+    return (static_cast<uint32_t>(c.r) << 24) |
+           (static_cast<uint32_t>(c.g) << 16) |
+           (static_cast<uint32_t>(c.b) << 8)  |
+           static_cast<uint32_t>(c.a);
+}
+
+inline float ScaleYToFontPx(float scaleY) {
+    // Calibrated so existing virtual font scales (0.42..0.70 * sy) map to crisp 13..24px on 1080p!
+    return std::clamp(scaleY * 14.2f, 10.5f, 44.0f);
+}
+
+inline uint8_t FontStyleToRole(uint8_t fontStyle) {
+    return (fontStyle == 2 || fontStyle == 0)
+        ? static_cast<uint8_t>(modbus::FontRole::Bold)
+        : static_cast<uint8_t>(modbus::FontRole::Regular);
+}
+
+inline void SetLayer(modbus::UiLayer layer) {
+    if (auto* api = modbus::GetImGui()) {
+        api->setLayer(static_cast<int32_t>(layer));
+    }
+}
+
+inline void RegisterInteractiveRect(float x, float y, float w, float h) {
+    if (auto* api = modbus::GetImGui()) {
+        api->registerInteractiveRect(x, y, w, h);
+    }
+}
+
+inline void RequestCursor(bool show = true) {
+    if (auto* api = modbus::GetImGui()) {
+        api->requestCursor(show);
+    }
+}
+
 inline void PrepareFontBase() {
+    if (modbus::GetImGui()) return;
     const float sw = static_cast<float>(std::max(640, sa::GetScreenWidth()));
     sa::font::SetBackground(false, false);
     sa::font::SetProportional(true);
@@ -569,28 +744,41 @@ inline void PrepareFontBase() {
     sa::font::SetRightJustifyWrap(-10000.0f);
 }
 
-// 1. Rect: Filled top-left (x, y, w, h) rectangle atom
-inline void Rect(float x, float y, float w, float h, sa::CRGBA col) {
+// 1. Rect: Filled top-left (x, y, w, h) rectangle atom (supports optional rounded corners!)
+inline void Rect(float x, float y, float w, float h, sa::CRGBA col, float rounding = 0.0f) {
     if (col.a == 0 || w <= 0.0f || h <= 0.0f) return;
+    if (auto* api = modbus::GetImGui()) {
+        api->drawRect(x, y, w, h, PackRgba(col), rounding);
+        return;
+    }
     sa::font::DrawRect({x, y + h, x + w, y}, col);
 }
 
-// 2. Border: 4 perimeter edge strips (ZERO alpha-bleed behind translucent surfaces!)
-inline void Border(float x, float y, float w, float h, float thickX, float thickY, sa::CRGBA col) {
+// 2. Border: Crisp vector perimeter border
+inline void Border(float x, float y, float w, float h, float thickX, float thickY, sa::CRGBA col, float rounding = 0.0f) {
     if (col.a == 0 || w <= 0.0f || h <= 0.0f) return;
+    if (auto* api = modbus::GetImGui()) {
+        api->drawBorder(x, y, w, h, std::max(0.9f, (thickX + thickY) * 0.5f), PackRgba(col), rounding);
+        return;
+    }
     const float tx = std::max(0.5f, thickX);
     const float ty = std::max(0.5f, thickY);
-    Rect(x - tx, y - ty, w + tx * 2.0f, ty, col); // Top edge
-    Rect(x - tx, y + h,  w + tx * 2.0f, ty, col); // Bottom edge
-    Rect(x - tx, y,      tx,            h,  col); // Left edge
-    Rect(x + w,  y,      tx,            h,  col); // Right edge
+    Rect(x - tx, y - ty, w + tx * 2.0f, ty, col);
+    Rect(x - tx, y + h,  w + tx * 2.0f, ty, col);
+    Rect(x - tx, y,      tx,            h,  col);
+    Rect(x + w,  y,      tx,            h,  col);
 }
 
-// 3. Panel: Translucent surface + crisp non-bleeding perimeter border
+// 3. Panel: Sleek translucent surface + subtle light perimeter border
 inline void Panel(float x, float y, float w, float h, sa::CRGBA bg,
                   sa::CRGBA border = {0, 0, 0, 0},
-                  float borderPxX = 0.75f, float borderPxY = 0.75f)
+                  float borderPxX = 0.75f, float borderPxY = 0.75f, float rounding = 4.5f)
 {
+    if (auto* api = modbus::GetImGui()) {
+        if (bg.a > 0) api->drawRect(x, y, w, h, PackRgba(bg), rounding);
+        if (border.a > 0) api->drawBorder(x, y, w, h, std::max(1.0f, (borderPxX + borderPxY) * 0.5f), PackRgba(border), rounding);
+        return;
+    }
     Rect(x, y, w, h, bg);
     if (border.a > 0) {
         Border(x, y, w, h, borderPxX, borderPxY, border);
@@ -599,12 +787,12 @@ inline void Panel(float x, float y, float w, float h, sa::CRGBA bg,
 
 // 4. Divider: Thin horizontal separator rule
 inline void Divider(float x, float y, float w, float h, sa::CRGBA col) {
-    Rect(x, y, w, h, col);
+    Rect(x, y, w, std::max(1.0f, h), col);
 }
 
 // 5. AccentStrip: Left/top semantic highlight strip
 inline void AccentStrip(float x, float y, float w, float h, sa::CRGBA col) {
-    Rect(x, y, w, h, col);
+    Rect(x, y, w, h, col, 1.5f);
 }
 
 // 5b. BarSegment: Clamped normalized [startFrac..endFrac] horizontal bar segment atom
@@ -612,20 +800,24 @@ inline void BarSegment(float x, float y, float w, float h, float startFrac, floa
     float s = std::clamp(startFrac, 0.0f, 1.0f);
     float e = std::clamp(endFrac,   0.0f, 1.0f);
     if (e <= s || w <= 0.0f || h <= 0.0f || col.a == 0) return;
-    Rect(x + w * s, y, w * (e - s), h, col);
+    Rect(x + w * s, y, w * (e - s), h, col, 1.5f);
 }
 
-// 6. Label: Single-line auto-fitting text atom (adapts automatically to parent width!)
+// 6. Label: Single-line Unicode auto-fitting text atom
 // align: 0 = Center, 1 = Left, 2 = Right
 inline void Label(float x, float y, float maxWidthPx, const char* gameText,
                   uint8_t fontStyle, float scaleX, float scaleY,
                   uint8_t align, sa::CRGBA color)
 {
     if (!gameText || !gameText[0] || color.a == 0) return;
+    if (auto* api = modbus::GetImGui()) {
+        api->drawText(x, y, maxWidthPx, gameText,
+                      FontStyleToRole(fontStyle), ScaleYToFontPx(scaleY), align, PackRgba(color), true);
+        return;
+    }
     PrepareFontBase();
     sa::font::SetFontStyle(fontStyle);
     sa::font::SetScale(scaleX, scaleY);
-
     if (maxWidthPx > 4.0f) {
         float measured = sa::font::GetStringWidth(gameText, true, false);
         if (measured > maxWidthPx && measured > 1.0f) {
@@ -633,7 +825,6 @@ inline void Label(float x, float y, float maxWidthPx, const char* gameText,
             sa::font::SetScale(scaleX * ratio, scaleY * (0.65f + 0.35f * ratio));
         }
     }
-
     sa::font::SetColor(color);
     sa::font::SetDropColor({0, 0, 0, color.a});
     sa::font::SetOrientation(align);
@@ -644,11 +835,15 @@ inline void Label(float x, float y, float maxWidthPx, const char* gameText,
     sa::font::PrintString(x, y, gameText);
 }
 
-// 7. MeasureWrappedLines & WrappedText: Multi-line auto-wrapping paragraph atom
+// 7. MeasureWrappedLines & WrappedText: Multi-line Unicode auto-wrapping paragraph atom
 inline int MeasureWrappedLines(float x, float y, float maxWidthPx, const char* gameText,
                                uint8_t fontStyle, float scaleX, float scaleY)
 {
     if (!gameText || !gameText[0]) return 0;
+    if (auto* api = modbus::GetImGui()) {
+        return std::max(1, api->measureWrappedLines(std::max(32.0f, maxWidthPx), gameText,
+                                                    FontStyleToRole(fontStyle), ScaleYToFontPx(scaleY), nullptr));
+    }
     PrepareFontBase();
     sa::font::SetFontStyle(fontStyle);
     sa::font::SetScale(scaleX, scaleY);
@@ -662,6 +857,11 @@ inline void WrappedText(float x, float y, float maxWidthPx, const char* gameText
                         uint8_t fontStyle, float scaleX, float scaleY, sa::CRGBA color)
 {
     if (!gameText || !gameText[0] || color.a == 0) return;
+    if (auto* api = modbus::GetImGui()) {
+        api->drawWrappedText(x, y, std::max(32.0f, maxWidthPx), gameText,
+                             FontStyleToRole(fontStyle), ScaleYToFontPx(scaleY), PackRgba(color), 0.0f);
+        return;
+    }
     PrepareFontBase();
     sa::font::SetFontStyle(fontStyle);
     sa::font::SetScale(scaleX, scaleY);
@@ -673,21 +873,37 @@ inline void WrappedText(float x, float y, float maxWidthPx, const char* gameText
     sa::font::SetWrapx(static_cast<float>(std::max(640, sa::GetScreenWidth())));
 }
 
-// 7b. FlushText: Immediately flushes GTA SA's 944-byte CFont deferred buffer so dense screens never drop strings
-// and subsequent Rect/Panel calls composite in exact painter's-algorithm Z-order!
+// 7b. FlushText: No-op when Dear ImGui is active (all draw commands flush cleanly in Z-order on Present!)
 inline void FlushText() {
+    if (modbus::GetImGui()) return;
     sa::font::RenderFontBuffer();
 }
 
-// 8. Icon: Textured sprite atom (wraps CSprite2d::Draw)
+// 8. Icon: RenderWare texture rendered via D3D9 ImTextureID inside ImGui!
 inline void Icon(void* rwTex, float cx, float cy, float halfW, float halfH, sa::CRGBA tint) {
     if (!rwTex || tint.a == 0) return;
+    if (auto* api = modbus::GetImGui()) {
+        api->drawRwTexture(rwTex, cx - halfW, cy - halfH, halfW * 2.0f, halfH * 2.0f, PackRgba(tint), 0.0f);
+        return;
+    }
     sa::DrawSpriteTexture(rwTex, {cx - halfW, cy + halfH, cx + halfW, cy - halfH}, tint);
 }
 
-// 9. Arc & Disc: 2D RenderWare Im2D atoms (caller holds proper_shaders::RwRenderStateGuard)
+// 8b. VectorIcon: Crisp scalable vector icon primitive
+inline void VectorIcon(modbus::VectorIcon icon, float cx, float cy, float sizePx, sa::CRGBA col) {
+    if (col.a == 0 || sizePx <= 1.0f) return;
+    if (auto* api = modbus::GetImGui()) {
+        api->drawVectorIcon(static_cast<uint8_t>(icon), cx, cy, sizePx, PackRgba(col));
+    }
+}
+
+// 9. Arc & Disc: Smooth anti-aliased ImGui vector geometry
 inline void Arc(float cx, float cy, float rIn, float rOut, float a0, float a1, int steps, sa::CRGBA col) {
     if (col.a == 0 || steps < 1) return;
+    if (auto* api = modbus::GetImGui()) {
+        api->drawArc(cx, cy, rIn, rOut, a0, a1, steps, PackRgba(col));
+        return;
+    }
     const float z   = sa::rw::GetNearScreenZ();
     const float rhw = sa::rw::GetRecipNearClip();
     const uint32_t packed = sa::rw::PackColor(col.r, col.g, col.b, col.a);
@@ -704,6 +920,10 @@ inline void Arc(float cx, float cy, float rIn, float rOut, float a0, float a1, i
 
 inline void Disc(float cx, float cy, float r, int steps, sa::CRGBA col) {
     if (col.a == 0 || steps < 3) return;
+    if (auto* api = modbus::GetImGui()) {
+        api->drawDisc(cx, cy, r, steps, PackRgba(col));
+        return;
+    }
     constexpr float kPi2 = 6.28318530718530717959f;
     const float z   = sa::rw::GetNearScreenZ();
     const float rhw = sa::rw::GetRecipNearClip();
@@ -1059,7 +1279,11 @@ public:
         const float px = std::clamp(m_x640 * xScale, marginX, std::max(marginX, sw - pw - marginX));
         const float py = std::clamp(m_y448 * sy,     marginY, std::max(marginY, sh - (bodyH + footH) - marginY));
 
-        // 1. Framed Body Panel (Modern GTA SA subtle light border, zero alpha-bleed!)
+        prim::SetLayer(modbus::UiLayer::CustomMenu);
+        prim::RegisterInteractiveRect(px, py, pw, bodyH + footH);
+        prim::RequestCursor(true);
+
+        // 1. Framed Body Panel (Modern GTA SA subtle light border, rounded ImGui surface!)
         prim::Panel(px, py, pw, bodyH, th.bgBody, th.borderSubtle,
                     th.borderThickness * xScale, th.borderThickness * sy);
 
@@ -1094,16 +1318,30 @@ public:
                           pw - 6.0f * xScale, 0.8f * sy, th.divider);
         }
 
-        // 4. Rows
+        // 4. Rows (register each row rect for instant mouse-hover & click selection!)
+        float mx = -10000.0f, my = -10000.0f;
+        auto* api = modbus::GetImGui();
+        if (api) {
+            api->getMouseState(&mx, &my, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        }
         const sa::CRGBA selFill = m_useCustomAccent ? m_accent : th.selectFill;
         for (int i = 0; i < visible; ++i) {
             int idx = scrollTop + i;
             const auto& r = m_rows[idx];
             RectBox rowBox = stack.Next(rowH);
+            if (api && api->registerRowRect) {
+                api->registerRowRect(idx, rowBox.x, rowBox.y, rowBox.w, rowBox.h);
+            }
+            const bool isSel = (idx == selIdx);
+            const bool isHov = !isSel && r.enabled &&
+                               (mx >= rowBox.x && mx <= rowBox.x + rowBox.w &&
+                                my >= rowBox.y && my <= rowBox.y + rowBox.h);
             widget::Row(rowBox.x, rowBox.y, rowBox.w, rowBox.h, padX,
-                        r.leftGame, r.rightGame, (idx == selIdx), r.enabled,
+                        r.leftGame, r.rightGame, isSel || isHov, r.enabled,
                         th.fontRowX * xScale, th.fontRowY * sy, xScale, sy,
-                        selFill, th.textNormal, r.rightColor, th.textSelected, th.textDisabled);
+                        isSel ? selFill : th.selectMuted,
+                        th.textNormal, r.rightColor,
+                        isSel ? th.textSelected : th.textTitle, th.textDisabled);
         }
 
         // 5. Framed Concise Footer
@@ -1219,6 +1457,10 @@ public:
         const float marginY = th.screenMarginY * sy;
         const float px = std::clamp(m_x640 * xScale, marginX, std::max(marginX, sw - pw - marginX));
         const float py = std::clamp(m_y448 * sy,     marginY, std::max(marginY, sh - (bodyH + footH) - marginY));
+
+        prim::SetLayer(modbus::UiLayer::CustomMenu);
+        prim::RegisterInteractiveRect(px, py, pw, bodyH + footH);
+        prim::RequestCursor(true);
 
         prim::Panel(px, py, pw, bodyH, th.bgBody, th.borderSubtle,
                     th.borderThickness * xScale, th.borderThickness * sy);
@@ -1379,6 +1621,9 @@ public:
         const float px      = std::clamp(pxRaw, marginX, std::max(marginX, sw - pw - marginX));
         const float pyRaw   = m_bottomRight ? (sh - bodyH - m_yOffset * sy) : (m_yOffset * sy);
         const float py      = std::clamp(pyRaw, marginY, std::max(marginY, sh - bodyH - marginY));
+
+        prim::SetLayer(modbus::UiLayer::CustomMenu);
+        prim::RegisterInteractiveRect(px, py, pw, bodyH);
 
         // 1. Framed Panel + Header
         prim::Panel(px, py, pw, bodyH, th.bgBody, th.borderSubtle,
@@ -1566,6 +1811,10 @@ public:
         const float ox = std::clamp(sw - totalW - marginX, marginX, std::max(marginX, sw - totalW - marginX));
         const float oy = std::clamp(sh - totalH - marginY, marginY + 14.0f * sy, std::max(marginY + 14.0f * sy, sh - totalH - marginY));
 
+        prim::SetLayer(modbus::UiLayer::CustomMenu);
+        prim::RegisterInteractiveRect(ox, oy - 12.5f * sy, totalW, totalH + 12.5f * sy);
+        prim::RequestCursor(true);
+
         // 1. Handset stub antenna, chassis & earpiece
         const float antW = 5.5f * xScale, antH = 12.5f * sy;
         const float antX = ox + totalW - 15.0f * xScale;
@@ -1634,11 +1883,15 @@ public:
                            xScale, sy, th.bgBanner, m_bannerCol);
         }
 
-        // 5. Rows
+        // 5. Rows (clickable & hoverable on ImGui handset!)
+        auto* api = modbus::GetImGui();
         for (int i = 0; i < visible && (scrollTop + i) < totalRows; ++i) {
             int idx = scrollTop + i;
             const auto& r = m_rows[idx];
             RectBox rBox = lcd.Next(rowH);
+            if (api && api->registerRowRect) {
+                api->registerRowRect(idx, rBox.x, rBox.y, rBox.w, rBox.h);
+            }
             widget::Row(rBox.x, rBox.y, rBox.w, rBox.h, padX,
                         r.leftGame, r.rightGame, (idx == sel), r.enabled,
                         th.fontSubX * xScale, th.fontSubY * sy, xScale, sy,
@@ -1722,14 +1975,26 @@ public:
 
         const float textX = px + accentW + padX;
         const float textY = py + hdrH + padY;
-        const int   lines = prim::MeasureWrappedLines(textX, textY, textW, m_text.c_str(), 1, fontX, fontY);
-        const float lineH = 11.4f * sy;
-        const float boxH  = hdrH + padY * 2.0f + static_cast<float>(lines) * lineH + 1.5f * sy;
+        float boxH = 0.0f;
+        if (auto* api = modbus::GetImGui(); api && api->measureWrappedBounds) {
+            float totalH = 0.0f;
+            const float fontPx = prim::ScaleYToFontPx(fontY);
+            api->measureWrappedBounds(textW, m_text.c_str(),
+                                      static_cast<uint8_t>(modbus::FontRole::Regular), fontPx, 0.0f,
+                                      nullptr, &totalH);
+            boxH = hdrH + padY * 2.0f + std::max(fontPx * 1.15f, totalH) + 3.0f * sy;
+        } else {
+            const int   lines = prim::MeasureWrappedLines(textX, textY, textW, m_text.c_str(), 1, fontX, fontY);
+            const float lineH = 11.4f * sy;
+            boxH = hdrH + padY * 2.0f + static_cast<float>(lines) * lineH + 1.5f * sy;
+        }
 
         sa::CRGBA accent = th.textTitle;
         if (m_tone == ToastTone::Danger)       accent = th.textDanger;
         else if (m_tone == ToastTone::Success) accent = th.textSuccess;
         else if (m_tone == ToastTone::Warning) accent = th.textWarning;
+
+        prim::SetLayer(modbus::UiLayer::HelpToast);
 
         // 1. Framed Modern GTA SA translucent box
         prim::Panel(px, py, pw, boxH, WithAlpha(th.bgBody, m_alpha), WithAlpha(th.borderSubtle, m_alpha),
@@ -1802,30 +2067,48 @@ public:
         const float gapRad  = 0.032f;
         const float stepRad = kPi2 / 8.0f;
 
-        // 1. Sector arcs & center hub rendered cleanly via Tier 1 prim::Arc / prim::Disc + Proper Shaders RW guard
+        prim::SetLayer(modbus::UiLayer::RadialWheel);
+
+        // 1. Sector arcs & center hub rendered cleanly via Dear ImGui (or RW Im2D fallback)
         {
-            integrations::proper_shaders::RwRenderStateGuard rwGuard;
-            rwGuard.Configure2DFlat();
-
-            for (int i = 0; i < 8; ++i) {
-                const float mid = -kPi * 0.5f + static_cast<float>(i) * stepRad;
-                const float a0  = mid - stepRad * 0.5f + gapRad;
-                const float a1  = mid + stepRad * 0.5f - gapRad;
-                const auto& s   = m_sectors[i];
-                const bool hov  = (i == m_hovered);
-
-                sa::CRGBA fill = hov ? th.wheelFillHover
-                                     : (s.isActive ? th.wheelFillEquipped
-                                                   : (s.hasItems ? th.wheelFill : th.wheelFillEmpty));
-                prim::Arc(cx, cy, innerR, outerR, a0, a1, 14, fill);
-
-                sa::CRGBA rim = hov ? th.wheelRimHover
-                                    : (s.hasItems ? th.wheelRim : th.wheelRimEmpty);
-                prim::Arc(cx, cy, outerR, hov ? rimR : (outerR + 1.6f * sy), a0, a1, 14, rim);
+            const bool useImGui = (modbus::GetImGui() != nullptr);
+            if (!useImGui) {
+                integrations::proper_shaders::RwRenderStateGuard rwGuard;
+                rwGuard.Configure2DFlat();
+                for (int i = 0; i < 8; ++i) {
+                    const float mid = -kPi * 0.5f + static_cast<float>(i) * stepRad;
+                    const float a0  = mid - stepRad * 0.5f + gapRad;
+                    const float a1  = mid + stepRad * 0.5f - gapRad;
+                    const auto& s   = m_sectors[i];
+                    const bool hov  = (i == m_hovered);
+                    sa::CRGBA fill = hov ? th.wheelFillHover
+                                         : (s.isActive ? th.wheelFillEquipped
+                                                       : (s.hasItems ? th.wheelFill : th.wheelFillEmpty));
+                    prim::Arc(cx, cy, innerR, outerR, a0, a1, 14, fill);
+                    sa::CRGBA rim = hov ? th.wheelRimHover
+                                        : (s.hasItems ? th.wheelRim : th.wheelRimEmpty);
+                    prim::Arc(cx, cy, outerR, hov ? rimR : (outerR + 1.6f * sy), a0, a1, 14, rim);
+                }
+                prim::Disc(cx, cy, innerR - 2.0f * sy, 36, th.wheelHubBg);
+                prim::Arc(cx, cy, innerR - 3.2f * sy, innerR - 2.0f * sy, 0.0f, kPi2, 40, th.wheelHubRim);
+            } else {
+                for (int i = 0; i < 8; ++i) {
+                    const float mid = -kPi * 0.5f + static_cast<float>(i) * stepRad;
+                    const float a0  = mid - stepRad * 0.5f + gapRad;
+                    const float a1  = mid + stepRad * 0.5f - gapRad;
+                    const auto& s   = m_sectors[i];
+                    const bool hov  = (i == m_hovered);
+                    sa::CRGBA fill = hov ? th.wheelFillHover
+                                         : (s.isActive ? th.wheelFillEquipped
+                                                       : (s.hasItems ? th.wheelFill : th.wheelFillEmpty));
+                    prim::Arc(cx, cy, innerR, outerR, a0, a1, 18, fill);
+                    sa::CRGBA rim = hov ? th.wheelRimHover
+                                        : (s.hasItems ? th.wheelRim : th.wheelRimEmpty);
+                    prim::Arc(cx, cy, outerR, hov ? rimR : (outerR + 1.6f * sy), a0, a1, 18, rim);
+                }
+                prim::Disc(cx, cy, innerR - 2.0f * sy, 40, th.wheelHubBg);
+                prim::Arc(cx, cy, innerR - 3.2f * sy, innerR - 2.0f * sy, 0.0f, kPi2, 44, th.wheelHubRim);
             }
-
-            prim::Disc(cx, cy, innerR - 2.0f * sy, 36, th.wheelHubBg);
-            prim::Arc(cx, cy, innerR - 3.2f * sy, innerR - 2.0f * sy, 0.0f, kPi2, 40, th.wheelHubRim);
         }
 
         // 2. Icons & sector labels via Tier 1 prim::Icon + prim::Label
@@ -1911,6 +2194,10 @@ public:
         const float px = (sw - pw) * 0.5f;
         const float py = std::clamp(sh * 0.68f, th.screenMarginY * sy,
                                     sh - (bodyH + footH + 5.0f * sy) - th.screenMarginY * sy);
+
+        prim::SetLayer(modbus::UiLayer::CustomMenu);
+        prim::RegisterInteractiveRect(px, py, pw, bodyH + footH);
+        prim::RequestCursor(true);
 
         prim::Panel(px, py, pw, bodyH, th.bgBody, th.borderSubtle,
                     th.borderThickness * xScale, th.borderThickness * sy);
@@ -2008,6 +2295,8 @@ public:
         const float leftCX  = barX;
         const float rightCX = barX + barW;
 
+        prim::SetLayer(modbus::UiLayer::HudBase);
+
         if (a > 0.01f) {
             // 1. Razor-thin progress bar track + settled fill + green newly earned surge
             const float trackX = leftCX + badgeR - 0.5f * xScale;
@@ -2035,17 +2324,22 @@ public:
                            WithAlpha(th.barGain, a));
             }
 
-            // 2. Compact circular current / next rank badges via Tier 1 Disc + Arc + RW Guard
+            // 2. Compact circular current / next rank badges via Dear ImGui (or RW Guard fallback)
             {
-                integrations::proper_shaders::RwRenderStateGuard rwGuard;
-                rwGuard.Configure2DFlat();
-
                 const sa::CRGBA leftRing = m_props.levelUpFlash ? th.textSuccess : th.borderSubtle;
-                prim::Disc(leftCX, badgeY, badgeR, 24, WithAlpha(th.bgHeader, a * 0.94f));
-                prim::Arc(leftCX, badgeY, badgeR - 0.85f * sy, badgeR, 0.0f, kPi2, 26, WithAlpha(leftRing, a));
-
-                prim::Disc(rightCX, badgeY, badgeR, 24, WithAlpha(th.bgBody, a * 0.86f));
-                prim::Arc(rightCX, badgeY, badgeR - 0.70f * sy, badgeR, 0.0f, kPi2, 26, WithAlpha(th.borderSubtle, a * 0.75f));
+                if (modbus::GetImGui()) {
+                    prim::Disc(leftCX, badgeY, badgeR, 28, WithAlpha(th.bgHeader, a * 0.94f));
+                    prim::Arc(leftCX, badgeY, badgeR - 0.85f * sy, badgeR, 0.0f, kPi2, 28, WithAlpha(leftRing, a));
+                    prim::Disc(rightCX, badgeY, badgeR, 28, WithAlpha(th.bgBody, a * 0.86f));
+                    prim::Arc(rightCX, badgeY, badgeR - 0.70f * sy, badgeR, 0.0f, kPi2, 28, WithAlpha(th.borderSubtle, a * 0.75f));
+                } else {
+                    integrations::proper_shaders::RwRenderStateGuard rwGuard;
+                    rwGuard.Configure2DFlat();
+                    prim::Disc(leftCX, badgeY, badgeR, 24, WithAlpha(th.bgHeader, a * 0.94f));
+                    prim::Arc(leftCX, badgeY, badgeR - 0.85f * sy, badgeR, 0.0f, kPi2, 26, WithAlpha(leftRing, a));
+                    prim::Disc(rightCX, badgeY, badgeR, 24, WithAlpha(th.bgBody, a * 0.86f));
+                    prim::Arc(rightCX, badgeY, badgeR - 0.70f * sy, badgeR, 0.0f, kPi2, 26, WithAlpha(th.borderSubtle, a * 0.75f));
+                }
             }
 
             // 3. Crisp small rank digits centered inside both circles & minimalist XP label beneath bar
@@ -2157,7 +2451,7 @@ inline MenuShellMetrics ComputeMenuShellMetrics(bool hasTabs = true, bool hasBre
 
 // 1. MenuBackdrop: Sleek dark scrim + top/bottom subtle vignette bands over live 3D world, title art, or Map
 inline void RenderMenuBackdrop(uint8_t baseAlpha = 178, bool drawVignetteBands = true) {
-    // Flush any previously queued engine text (e.g. native DrawMap labels) BEFORE painting scrim/bands!
+    prim::SetLayer(modbus::UiLayer::FrontendMenu);
     prim::FlushText();
     const auto m = ComputeMenuShellMetrics(true, false);
     if (m.sw < 100.0f || m.sh < 100.0f) return;
@@ -2860,7 +3154,7 @@ private:
     int              m_hovered  = -1;
 };
 
-// 6. MenuFooterBar: Clean minimalist full-width footer control strip
+// 6. MenuFooterBar: Clickable GTA V-style HintBar (ImGui) or minimalist footer bar fallback
 class MenuFooterBar {
 public:
     MenuFooterBar& SetHints(const std::string& leftGame, const std::string& rightGame = "") {
@@ -2870,6 +3164,30 @@ public:
     }
 
     void Render() const {
+        if (modbus::GetImGui()) {
+            const std::string combined = m_left + " " + m_right;
+            const bool hasTabs   = (combined.find("Q/E") != std::string::npos);
+            const bool hasAdjust = (combined.find("A/D") != std::string::npos);
+            const bool hasDel    = (combined.find("DEL") != std::string::npos || combined.find("УДАЛ") != std::string::npos);
+            const bool hasSelect = (combined.find("ENTER") != std::string::npos || combined.find("ВЫБР") != std::string::npos ||
+                                    combined.find("ПОДТВ") != std::string::npos || combined.find("SELECT") != std::string::npos ||
+                                    combined.find("CONFIRM") != std::string::npos);
+            if (hasTabs) {
+                PushHint(modbus::HINT_PREV_TAB, modbus::VectorIcon::KeyPill, "Q", "Пред.", "Prev");
+                PushHint(modbus::HINT_NEXT_TAB, modbus::VectorIcon::KeyPill, "E", "След.", "Next");
+            }
+            if (hasAdjust) {
+                PushHint(modbus::HINT_NONE, modbus::VectorIcon::ArrowLeftRight, "A/D", "Изменить", "Adjust");
+            }
+            if (hasDel) {
+                PushHint(modbus::HINT_DELETE, modbus::VectorIcon::KeyPill, "Del", "Сброс", "Clear");
+            }
+            if (hasSelect) {
+                PushHint(modbus::HINT_ACCEPT, modbus::VectorIcon::KeyEnter, "Enter / F", "Выбрать", "Select");
+            }
+            PushHint(modbus::HINT_BACK, modbus::VectorIcon::KeyBack, "Back / ПКМ", "Назад", "Back");
+            return;
+        }
         const auto m = ComputeMenuShellMetrics(false, false);
         if (m.sw < 100.0f || m.sh < 100.0f) return;
 
@@ -2894,8 +3212,21 @@ private:
     std::string m_right;
 };
 
-// 7. MenuCursor: Crisp vector arrow pointer (never blurry or aspect-stretched!)
+// 7. MenuCursor: Crisp vector arrow pointer via Dear ImGui (never blurry or aspect-stretched!)
 inline void RenderMenuCursor(float mouseX, float mouseY) {
+    if (auto* api = modbus::GetImGui()) {
+        api->setLayer(static_cast<int32_t>(modbus::UiLayer::Cursor));
+        const float s = 17.0f;
+        api->drawTriangle(mouseX + 1.2f, mouseY + 1.2f,
+                          mouseX + s * 0.76f + 1.2f, mouseY + s * 0.56f + 1.2f,
+                          mouseX + s * 0.22f + 1.2f, mouseY + s * 0.96f + 1.2f,
+                          prim::PackRgba({8, 8, 12, 225}));
+        api->drawTriangle(mouseX, mouseY,
+                          mouseX + s * 0.72f, mouseY + s * 0.52f,
+                          mouseX + s * 0.20f, mouseY + s * 0.90f,
+                          prim::PackRgba({252, 252, 255, 250}));
+        return;
+    }
     float sw, sh, xScale, sy;
     GetScreenScales(sw, sh, xScale, sy);
     if (sw < 100.0f || sh < 100.0f) return;
@@ -2916,7 +3247,6 @@ inline void RenderMenuCursor(float mouseX, float mouseY) {
 
     integrations::proper_shaders::RwRenderStateGuard rwGuard;
     rwGuard.Configure2DFlat();
-    // Subtle dark shadow backing + crisp white modern pointer arrow
     makeTri(mouseX - 0.8f, mouseY - 0.8f, mouseX + s * 0.82f + 1.2f, mouseY + s * 0.56f + 0.8f,
             mouseX + s * 0.24f + 0.6f, mouseY + s * 0.96f + 1.2f, colEdge);
     makeTri(mouseX, mouseY, mouseX + s * 0.78f, mouseY + s * 0.52f,

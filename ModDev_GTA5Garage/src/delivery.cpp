@@ -471,13 +471,13 @@ void HandleMenuInput() {
 
     // Unified ListInputController + full player movement/attack/camera/Esc lock
     auto in = ui::ListInput().Poll(true);
-    const bool up     = in.up;
-    const bool down   = in.down;
-    const bool left   = in.left;
-    const bool right  = in.right;
-    const bool accept = in.accept;
-    const bool back   = in.back || (phoneOwnsF6 && k.JustPressed(modbus::GetPhoneKey()));
-    const bool delKey = in.del;
+    const bool up      = in.up;
+    const bool down    = in.down;
+    const bool prevTab = in.prevTab;
+    const bool nextTab = in.nextTab;
+    const bool accept  = in.accept;
+    const bool back    = in.back || (phoneOwnsF6 && k.JustPressed(modbus::GetPhoneKey()));
+    const bool delKey  = in.del;
 
     const int maxVeh   = std::min(mod::Config().maxVehicles, mod::MAX_OWNED_VEHICLES);
     const int numPages = (maxVeh + mod::VEHICLES_PER_PAGE - 1) / mod::VEHICLES_PER_PAGE;
@@ -511,8 +511,8 @@ void HandleMenuInput() {
     if (g_menuMode == MenuMode::VehicleList) {
         if (ui::ListInput().ApplyToCursor(g_rowInPage, mod::VEHICLES_PER_PAGE, in)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
-        } else if ((left || right) && numPages > 1) {
-            g_page = (g_page + (right ? 1 : -1) + numPages) % numPages;
+        } else if ((prevTab || nextTab) && numPages > 1) {
+            g_page = (g_page + (nextTab ? 1 : -1) + numPages) % numPages;
             sa::PlayFrontendSound(sa::SFX_SCROLL);
         } else if (back) {
             sa::PlayFrontendSound(sa::SFX_BACK);
@@ -644,8 +644,10 @@ void Render2D() {
                       ui::Loc("СТР.", "PAGE").c_str(), g_page + 1, numPages);
         menu.SetTitle(ui::Loc("МЕХАНИК / ГАРАЖ", "MECHANIC / GARAGE"))
             .SetColumns(ui::Loc("ЛИЧНЫЙ ТРАНСПОРТ", "PERSONAL VEHICLES"), pageBuf)
-            .SetFooter(ui::StandardFooter("Вызвать", "Request", "Назад", "Back", "A/D Стр., Del", "A/D Page, Del"))
+            .SetFooter(ui::StandardFooter("Вызвать", "Request", "Назад", "Back", "Q/E Стр., Del", "Q/E Page, Del"))
             .SetSelected(g_rowInPage);
+        ui::PushStandardHints("Вызвать", "Request", "Назад", "Back", false, numPages > 1, false);
+        ui::PushHint(modbus::HINT_DELETE, modbus::VectorIcon::KeyPill, "DEL", "УДАЛИТЬ", "DELETE");
 
         const auto& slots      = garage::Slots();
         const int restoreCost  = mod::ComputeRestoreCost(sa::GetPlayerMoney());

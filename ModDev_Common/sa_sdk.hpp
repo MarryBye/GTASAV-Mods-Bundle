@@ -141,9 +141,23 @@ inline uint8_t GetClockMinutes() {
     return *reinterpret_cast<const uint8_t*>(0x00B70152); // CClock::ms_nGameClockMinutes
 }
 
+// Verified against CTheScripts::IsPlayerOnAMission @ 0x00464D50 -> 0x0156AA10 (Hoodlum 1.0 US):
+// Reads CTheScripts::OnAMissionFlag (0x00A476AC, set via main.scm opcode 0180 -> 0x664 in vanilla SA)
+// and checks CTheScripts::ScriptSpace[OnAMissionFlag] == 1. Works in vanilla SA AND custom SCMs (SA-COOP).
 inline bool IsOnMission() {
+    const uint32_t flagOffset = *reinterpret_cast<const uint32_t*>(0x00A476AC);
+    if (flagOffset == 0 || flagOffset >= 0x30D40u) return false;
     const uint8_t* scriptSpace = reinterpret_cast<const uint8_t*>(0x00A49960);
-    return (*reinterpret_cast<const int32_t*>(scriptSpace + 0x4 * 4)) != 0;
+    return (*reinterpret_cast<const int32_t*>(scriptSpace + flagOffset)) == 1;
+}
+
+// Verified CPlayerData::m_fBreath @ +0x44 (CPed::GetPlayerData() + 0x44)
+inline float GetPlayerBreath(const struct CPed* ped);
+
+inline float GetPlayerMaxBreath() {
+    // CStats::GetStatValue(225 = STAT_LUNG_CAPACITY): base 1000.0 + lung stat * 0.5 -> scaled cleanly
+    float lung = reinterpret_cast<float(__cdecl*)(uint16_t)>(0x00558E40)(225);
+    return std::max(100.0f, (lung / 1.5f) + 100.0f);
 }
 
 // Local Player Money (CWorld::Players[0].m_nMoney — always local player, even in SA-COOP!)
@@ -721,9 +735,22 @@ struct CPoolRaw {
 
 constexpr size_t VEHICLE_POOL_STRIDE = 0xA18;
 constexpr size_t PED_POOL_STRIDE     = 0x7C4;
+constexpr size_t OBJECT_POOL_STRIDE  = 0x19C;
 
 inline CPoolRaw* GetVehiclePool() { return *reinterpret_cast<CPoolRaw**>(0x00B74494); }
 inline CPoolRaw* GetPedPool()     { return *reinterpret_cast<CPoolRaw**>(0x00B74490); }
+inline CPoolRaw* GetObjectPool()  { return *reinterpret_cast<CPoolRaw**>(0x00B7449C); }
+
+inline CEntity* GetObjectFromHandle(int32_t handle) {
+    if (handle <= 0) return nullptr;
+    CPoolRaw* pool = GetObjectPool();
+    if (!pool || !pool->objects || !pool->byteMap) return nullptr;
+    int32_t idx = handle >> 8;
+    if (idx < 0 || idx >= pool->size) return nullptr;
+    if (pool->byteMap[idx] != (handle & 0xFF)) return nullptr;
+    if ((pool->byteMap[idx] & 0x80) != 0) return nullptr;
+    return reinterpret_cast<CEntity*>(pool->objects + static_cast<size_t>(idx) * OBJECT_POOL_STRIDE);
+}
 
 inline bool IsVehicleValid(const CVehicle* v);
 
@@ -1147,6 +1174,32 @@ inline void* GetWeaponIconTexture(int32_t modelId) {
     const char* suffix = reinterpret_cast<const char*>(0x00866C54); // "ICON"
     uint32_t iconHash  = reinterpret_cast<AppendKeyFn>(0x0053CF70)(modelHash, suffix);
     return reinterpret_cast<FindTexFn>(0x00734E50)(txd, iconHash);
+}
+
+// Verified against _rwD3D9SetRasterStage (0x007FDCD0) & RwD3D9SetTexture (0x007FDE70):
+// RwD3DDevice @ 0x00C97C28, RsGlobal.ps->window @ 0x00C97C1C, _rwD3D9RasterExtOffset @ 0x00B4E9E0.
+inline void* GetD3D9Device() {
+    return *reinterpret_cast<void* const*>(0x00C97C28);
+}
+
+inline HWND GetGameWindow() {
+    return *reinterpret_cast<HWND const*>(0x00C97C1C);
+}
+
+inline void* GetD3D9TextureFromRwTexture(void* rwTex) {
+    const uintptr_t texAddr = reinterpret_cast<uintptr_t>(rwTex);
+    if (texAddr < 0x10000u || (texAddr & 3u) != 0) return nullptr;
+    if (IsBadReadPtr(rwTex, 8)) return nullptr;
+    void* raster = *reinterpret_cast<void* const*>(rwTex); // RwTexture::raster @ +0x00
+    const uintptr_t rasAddr = reinterpret_cast<uintptr_t>(raster);
+    if (rasAddr < 0x10000u || (rasAddr & 3u) != 0) return nullptr;
+    const int32_t extOff = *reinterpret_cast<const int32_t*>(0x00B4E9E0);
+    if (extOff <= 0 || extOff > 0x400) return nullptr;
+    if (IsBadReadPtr(reinterpret_cast<const uint8_t*>(raster) + extOff, sizeof(void*))) return nullptr;
+    // rwD3D9RasterExt::texture (LPDIRECT3DTEXTURE9) @ +0x00
+    void* d3dTex = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(raster) + extOff);
+    if (reinterpret_cast<uintptr_t>(d3dTex) < 0x10000u) return nullptr;
+    return d3dTex;
 }
 
 } // namespace rw
@@ -1684,7 +1737,151 @@ namespace radar {
         }
         return false;
     }
+
+    // Verified at 0x00583480: void __cdecl CRadar::TransformRadarPointToScreenSpace(CVector2D& out, const CVector2D& in)
+    // Automatically includes ThirteenAG WidescreenFix & pause-map scaling!
+    inline void TransformRadarPointToScreenSpace(float inX, float inY, float& outX, float& outY) {
+        struct Vec2 { float x, y; };
+        Vec2 in{inX, inY};
+        Vec2 out{0.0f, 0.0f};
+        using Fn = void(__cdecl*)(Vec2&, const Vec2&);
+        reinterpret_cast<Fn>(0x00583480)(out, in);
+        outX = out.x;
+        outY = out.y;
+    }
 } // namespace radar
+
+// ============================================================================
+// Verified Native HUD, Onscreen Timers & Loading Screen Memory Layouts (1.0 US)
+// ============================================================================
+namespace hud_raw {
+    inline bool IsHudVisible() {
+        // Exact match with CHud::Draw (0x0058FBB3..0x0058FBDB):
+        //   0x00B6F065 = TheCamera.m_bWideScreenOn (0 = normal gameplay, 1 = letterbox cutscene)
+        //   0x00BA6769 = FrontEndMenuManager.m_bHudOn (1 = HUD enabled in Display options)
+        //   0x00A444A0 = CTheScripts::DisplayHud (1 = scripts allow HUD)
+        if (*reinterpret_cast<const uint8_t*>(0x00B6F065) != 0) return false;
+        if (*reinterpret_cast<const uint8_t*>(0x00BA6769) == 0) return false;
+        if (*reinterpret_cast<const uint8_t*>(0x00A444A0) == 0) return false;
+        return true;
+    }
+
+    inline int32_t GetPrefsLanguage() {
+        // FrontEndMenuManager.m_nPrefsLanguage @ 0x00BA6824 (0=EN, 1=FR, 2=DE, 3=IT, 4=ES)
+        return *reinterpret_cast<const int32_t*>(0x00BA6824);
+    }
+
+    inline bool ContainsCyrillicGxtBytes(const char* s) {
+        if (!s || !s[0]) return false;
+        int cyrCount = 0;
+        for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p; ++p) {
+            unsigned char b = *p;
+            // MSKL/SanLtd Cyrillic bytes (0x80..0xAF, 0xE0..0xEF) or CP1251/UTF-8 Cyrillic lead (0xC0..0xFF)
+            if (b >= 0x80u) {
+                ++cyrCount;
+                if (cyrCount >= 2) return true;
+            }
+        }
+        return false;
+    }
+
+    inline const char* DetectGameGxtLanguageCode() {
+        // Check loaded .gxt first: Russian mods (MSKL / SanLtd / etc.) replace AMERICAN.GXT while prefsLang stays 0!
+        static constexpr const char* kProbeKeys[] = {"FEP_STG", "FEP_OPT", "FEP_QUI", "FEM_OK", "FED_RES"};
+        int nonAsciiHits = 0;
+        bool hasCyrillic = false;
+        for (const char* k : kProbeKeys) {
+            const char* raw = TextGet(k);
+            if (!raw || !raw[0]) continue;
+            // Inspect bytes: genuine Russian MSKL/CP1251 has many >=0x80 chars in menu headers,
+            // whereas FR/DE/ES/IT have at most occasional accented chars (or ASCII "OPTIONS"/"QUIT").
+            int hi = 0;
+            int letters = 0;
+            for (const unsigned char* p = reinterpret_cast<const unsigned char*>(raw); *p; ++p) {
+                if (*p >= 0x80u) ++hi;
+                if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || *p >= 0x80u) ++letters;
+            }
+            if (letters >= 3 && hi * 2 >= letters) {
+                ++nonAsciiHits;
+            }
+        }
+        if (nonAsciiHits >= 2) {
+            hasCyrillic = true;
+        }
+        if (hasCyrillic) return "ru";
+
+        switch (GetPrefsLanguage()) {
+            case 1:  return "fr";
+            case 2:  return "de";
+            case 3:  return "it";
+            case 4:  return "es";
+            default: return "en";
+        }
+    }
+
+    inline bool IsRadarDisabled() {
+        // FrontEndMenuManager.m_nRadarMode @ 0x00BA676C (2 = OFF), CHud::bScriptDontDisplayRadar @ 0x00BAA3FB
+        if (*reinterpret_cast<const uint8_t*>(0x00BA676C) == 2) return true;
+        if (*reinterpret_cast<const uint8_t*>(0x00BAA3FB) != 0) return true;
+        return false;
+    }
+
+    inline bool IsSubtitlesEnabled() {
+        return *reinterpret_cast<const uint8_t*>(0x00BA678C) != 0; // FrontEndMenuManager.m_bShowSubtitles
+    }
+
+    // CUserDisplay::OnscnTimer @ 0x00BA1788 (verified against CHud::DrawMissionTimers @ 0x0058B180!)
+    #pragma pack(push, 1)
+    struct COnscreenTimerEntry {
+        uint32_t m_nVarId;       // +0x00
+        char     m_szDescriptionTextKey[10]; // +0x04
+        char     m_szDisplayedText[42];      // +0x0E
+        uint8_t  m_bEnabled;     // +0x38
+        uint8_t  m_nTimerDirection; // +0x39
+        uint32_t m_nClockBeepCountdownSecs; // +0x3A (unaligned) -> total 0x40
+        uint8_t  _pad[2];
+    };
+    struct COnscreenCounterEntry {
+        uint32_t m_nVarId;       // +0x00
+        uint32_t m_nMaxVarValue; // +0x04
+        char     m_szDescriptionTextKey[10]; // +0x08
+        uint16_t m_nType;        // +0x12 (0 = NUMBER, 1 = BAR, 2 = NUMBER_OUT_OF_MAX)
+        char     m_szDisplayedText[42]; // +0x14
+        uint8_t  m_bEnabled;     // +0x3E
+        uint8_t  m_bFlashWhenFirstDisplayed; // +0x3F
+        uint8_t  m_nColourId;    // +0x40
+        uint8_t  _pad[3];        // +0x41..+0x43
+    };
+    struct COnscreenTimer {
+        COnscreenTimerEntry   m_Clock;         // +0x00 (0xBA1788, textKey @ 0xBA178C, displayed @ 0xBA1796, enabled @ 0xBA17C0)
+        COnscreenCounterEntry m_aCounters[4];  // +0x40 (0xBA17C8, stride 0x44 -> 4*0x44 = 0x110 -> 0xBA18D8!)
+        uint8_t               m_bDisplay;      // +0x150 (0xBA18D8)
+        uint8_t               m_bPaused;       // +0x151 (0xBA18D9)
+    };
+    #pragma pack(pop)
+    static_assert(sizeof(COnscreenTimerEntry)   == 0x40, "COnscreenTimerEntry must be 0x40 bytes");
+    static_assert(sizeof(COnscreenCounterEntry) == 0x44, "COnscreenCounterEntry must be 0x44 bytes");
+
+    inline const COnscreenTimer* GetOnscreenTimer() {
+        return reinterpret_cast<const COnscreenTimer*>(0x00BA1788);
+    }
+
+    // Verified CLoadingScreen globals (@ 0x0058FF60 / 0x005901EA / 0x00590370):
+    // m_aSplashes[7] starts at 0x00BAB35C (0x00BAB358 is the preceding float!)
+    inline float   GetLoadingPercent()     { return *reinterpret_cast<const float*>(0x00BAB330); }
+    inline int32_t GetCurrSplashIdx()      { return *reinterpret_cast<const int32_t*>(0x008D093C); }
+    inline void*   GetSplashRwTexture(int idx) {
+        if (idx < 0 || idx >= 7) return nullptr;
+        return reinterpret_cast<void* const*>(0x00BAB35C)[idx];
+    }
+} // namespace hud_raw
+
+inline float GetPlayerBreath(const CPed* ped) {
+    if (!IsPedValid(ped)) return 100.0f;
+    const uint8_t* pdata = reinterpret_cast<const uint8_t*>(ped->GetPlayerData());
+    if (!pdata) return 100.0f;
+    return *reinterpret_cast<const float*>(pdata + 0x44);
+}
 
 namespace garages {
     inline int32_t GetCount() {

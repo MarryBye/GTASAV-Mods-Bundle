@@ -4,15 +4,290 @@
 #include <string_view>
 
 // ============================================================================
-// Standalone Integration Module: MSKL / SanLtd Russificator Text Encoder
+// Standalone Integration Module: GXT / MSKL / SanLtd / CP1251 <-> UTF-8 Codec
 //
-// Converts UTF-8 Russian strings into the MSKL / SanLtd GTA SA font byte table:
-//  - Preserves GTA SA color/formatting tokens (~r~, ~g~, ~w~, ~y~, ~n~).
-//  - Sanitizes '|' (0x7C) -> '-' because MSKL remaps 0x7C to a custom glyph!
-//  - Safely converts common UTF-8 punctuation (em/en dash, guillemets, ellipsis,
-//    numero sign) into clean 8-bit ASCII glyphs instead of blank spaces/garbage.
+// 1. DecodeGameTextToUtf8(): Converts GTA SA .gxt / MSKL / SanLtd / CP1251
+//    8-bit game strings into pure Unicode UTF-8 for Dear ImGui rendering while
+//    preserving GTA formatting tags (~r~, ~g~, ~y~, ~w~, ~n~, ~k~~...~).
+//    Already-valid UTF-8 strings pass through losslessly!
+// 2. ToGameRussian() / ToGameAscii(): Retained solely for legacy 8-bit native
+//    GTA SA CFont / CText fallback calls if GTA5UIKit ImGui host isn't loaded.
 // ============================================================================
 namespace integrations::mskl {
+
+inline void AppendUtf8(std::string& out, uint32_t cp) {
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+// Strict UTF-8 validator: returns true if string contains valid multi-byte UTF-8 sequences
+// (specifically checking non-ASCII sequences so 8-bit MSKL/CP1251 bytes are NOT mistaken for UTF-8).
+inline bool HasValidMultiByteUtf8(std::string_view s) {
+    bool sawMultibyte = false;
+    size_t i = 0;
+    while (i < s.size()) {
+        uint8_t c0 = static_cast<uint8_t>(s[i]);
+        if (c0 < 0x80u) {
+            ++i;
+            continue;
+        }
+        if ((c0 & 0xE0u) == 0xC0u) {
+            if (i + 1 >= s.size()) return false;
+            uint8_t c1 = static_cast<uint8_t>(s[i + 1]);
+            if ((c1 & 0xC0u) != 0x80u) return false;
+            uint32_t cp = ((c0 & 0x1Fu) << 6) | (c1 & 0x3Fu);
+            if (cp < 0x80u) return false; // overlong
+            sawMultibyte = true;
+            i += 2;
+        } else if ((c0 & 0xF0u) == 0xE0u) {
+            if (i + 2 >= s.size()) return false;
+            uint8_t c1 = static_cast<uint8_t>(s[i + 1]);
+            uint8_t c2 = static_cast<uint8_t>(s[i + 2]);
+            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u) return false;
+            uint32_t cp = ((c0 & 0x0Fu) << 12) | ((c1 & 0x3Fu) << 6) | (c2 & 0x3Fu);
+            if (cp < 0x800u) return false;
+            sawMultibyte = true;
+            i += 3;
+        } else if ((c0 & 0xF8u) == 0xF0u) {
+            if (i + 3 >= s.size()) return false;
+            uint8_t c1 = static_cast<uint8_t>(s[i + 1]);
+            uint8_t c2 = static_cast<uint8_t>(s[i + 2]);
+            uint8_t c3 = static_cast<uint8_t>(s[i + 3]);
+            if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u || (c3 & 0xC0u) != 0x80u) return false;
+            sawMultibyte = true;
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return sawMultibyte;
+}
+
+inline uint32_t DecodeMsklHighByte(uint8_t b) {
+    switch (b) {
+        // Uppercase MSKL/SanLtd table (0x80..0x96, 0xA7, 0xAD)
+        case 0x80: return 0x0411; // Б
+        case 0x81: return 0x0424; // Ф
+        case 0x82: return 0x0413; // Г
+        case 0x83: return 0x0414; // Д
+        case 0x84: return 0x0416; // Ж
+        case 0x85: return 0x0418; // И
+        case 0x86: return 0x0419; // Й
+        case 0x87: return 0x041B; // Л
+        case 0x88: return 0x0417; // З
+        case 0x89: return 0x0426; // Ц
+        case 0x8A: return 0x0429; // Щ
+        case 0x8B: return 0x0412; // В
+        case 0x8C: return 0x041F; // П
+        case 0x8D: return 0x0427; // Ч
+        case 0x8E: return 0x0428; // Ш
+        case 0x8F: return 0x0422; // Т
+        case 0x90: return 0x042A; // Ъ
+        case 0x91: return 0x042B; // Ы
+        case 0x92: return 0x042C; // Ь
+        case 0x93: return 0x042D; // Э
+        case 0x94: return 0x042E; // Ю
+        case 0x95: return 0x042F; // Я
+        case 0x96: return 0x041C; // М
+        // Lowercase MSKL/SanLtd table (0x97..0xAF)
+        case 0x97: return 0x0431; // б
+        case 0x98: return 0x0444; // ф
+        case 0x99: return 0x0433; // г
+        case 0x9A: return 0x0434; // д
+        case 0x9B: return 0x0436; // ж
+        case 0x9C: return 0x0438; // и
+        case 0x9D: return 0x0439; // й
+        case 0x9E: return 0x043B; // л
+        case 0x9F: return 0x0437; // з
+        case 0xA0: return 0x0446; // ц
+        case 0xA1: return 0x0449; // щ
+        case 0xA2: return 0x0432; // в
+        case 0xA3: return 0x043F; // п
+        case 0xA4: return 0x0447; // ч
+        case 0xA5: return 0x0448; // ш
+        case 0xA6: return 0x0442; // т
+        case 0xA7: return 0x044A; // ъ
+        case 0xA8: return 0x044B; // ы
+        case 0xA9: return 0x044C; // ь
+        case 0xAA: return 0x044D; // э
+        case 0xAB: return 0x044E; // ю
+        case 0xAC: return 0x044F; // я
+        case 0xAD: return 0x041D; // Н
+        case 0xAE: return 0x043D; // н
+        case 0xAF: return 0x043C; // м
+        default:   return 0;
+    }
+}
+
+inline uint32_t MapAsciiHomoglyphToCyrillic(char c) {
+    switch (c) {
+        case 'A': return 0x0410; // А
+        case 'E': return 0x0415; // Е
+        case 'K': return 0x041A; // К
+        case 'O': return 0x041E; // О
+        case 'P': return 0x0420; // Р
+        case 'C': return 0x0421; // С
+        case 'Y': return 0x0423; // У
+        case 'X': return 0x0425; // Х
+        case 'a': return 0x0430; // а
+        case 'e': return 0x0435; // е
+        case 'k': return 0x043A; // к
+        case 'o': return 0x043E; // о
+        case 'p': return 0x0440; // р
+        case 'c': return 0x0441; // с
+        case 'y': return 0x0443; // у
+        case 'x': return 0x0445; // х
+        default:  return 0;
+    }
+}
+
+inline bool IsWordByte(uint8_t b) {
+    if (b >= 'A' && b <= 'Z') return true;
+    if (b >= 'a' && b <= 'z') return true;
+    return DecodeMsklHighByte(b) != 0;
+}
+
+// Decodes any GTA SA .gxt / MSKL / SanLtd / CP1251 / UTF-8 string into pure Unicode UTF-8!
+// Preserves GTA color/control tokens (~r~, ~g~, ~y~, ~w~, ~n~, ~k~~...~).
+inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian = true) {
+    if (raw.empty()) return {};
+
+    // Fast path: pure ASCII? Check if any Cyrillic homoglyph or pass through
+    bool hasHigh = false;
+    int msklCount = 0;
+    int cp1251Count = 0;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        uint8_t b = static_cast<uint8_t>(raw[i]);
+        if (b >= 0x80u) {
+            hasHigh = true;
+            if (b >= 0x80u && b <= 0xAFu) ++msklCount;
+            else if (b >= 0xC0u)          ++cp1251Count;
+        }
+    }
+
+    if (!hasHigh) {
+        return std::string(raw);
+    }
+
+    // Already valid UTF-8 (e.g. modern ui::Loc strings): return untouched!
+    if (HasValidMultiByteUtf8(raw)) {
+        return std::string(raw);
+    }
+
+    // Standard CP1251 .gxt (1C / Steam Russian)
+    if (preferRussian && cp1251Count > msklCount) {
+        std::string out;
+        out.reserve(raw.size() * 2);
+        for (size_t i = 0; i < raw.size(); ++i) {
+            uint8_t b = static_cast<uint8_t>(raw[i]);
+            if (b < 0x80u) {
+                out.push_back(static_cast<char>(b));
+            } else if (b >= 0xC0u) {
+                AppendUtf8(out, 0x0410u + (b - 0xC0u)); // А..я
+            } else if (b == 0xA8u) {
+                AppendUtf8(out, 0x0401u); // Ё
+            } else if (b == 0xB8u) {
+                AppendUtf8(out, 0x0451u); // ё
+            } else if (b == 0xB9u) {
+                AppendUtf8(out, 0x2116u); // №
+            } else if (b == 0x96u || b == 0x97u) {
+                out.push_back('-');
+            } else if (b == 0xABu || b == 0xBBu) {
+                out.push_back('"');
+            } else {
+                out.push_back(' ');
+            }
+        }
+        return out;
+    }
+
+    // MSKL / SanLtd Russian .gxt decoding (word-aware so homoglyphs like 'Y'/'k' become 'У'/'к' inside
+    // Russian words while preserving ~r~ color tags and genuine English words like CJ/BMX/MP5!)
+    if (msklCount > 0) {
+        std::string out;
+        out.reserve(raw.size() * 2);
+        size_t i = 0;
+        while (i < raw.size()) {
+            // Preserve ~...~ GTA tokens verbatim
+            if (raw[i] == '~') {
+                size_t end = raw.find('~', i + 1);
+                if (end != std::string_view::npos && (end - i) <= 32) {
+                    out.append(raw.substr(i, end - i + 1));
+                    i = end + 1;
+                    continue;
+                }
+            }
+
+            uint8_t b = static_cast<uint8_t>(raw[i]);
+            if (!IsWordByte(b)) {
+                if (b < 0x80u) {
+                    out.push_back(static_cast<char>(b));
+                } else {
+                    AppendUtf8(out, static_cast<uint32_t>(b));
+                }
+                ++i;
+                continue;
+            }
+
+            // Scan contiguous word span (stopping before '~')
+            size_t ws = i;
+            bool wordHasMskl = false;
+            bool wordAllHomoglyphOrMskl = true;
+            while (i < raw.size() && raw[i] != '~' && IsWordByte(static_cast<uint8_t>(raw[i]))) {
+                uint8_t wb = static_cast<uint8_t>(raw[i]);
+                if (DecodeMsklHighByte(wb) != 0) {
+                    wordHasMskl = true;
+                } else if (MapAsciiHomoglyphToCyrillic(static_cast<char>(wb)) == 0) {
+                    wordAllHomoglyphOrMskl = false;
+                }
+                ++i;
+            }
+
+            // Convert word to Cyrillic if it contains MSKL high bytes, OR if it's a short Russian preposition
+            // like "K"/"C"/"O"/"A"/"k"/"c"/"o"/"a"/"y" inside a Russian sentence (msklCount >= 2).
+            const size_t wlen = i - ws;
+            const bool convertWord = wordHasMskl ||
+                (wordAllHomoglyphOrMskl && msklCount >= 2 && wlen <= 2);
+
+            for (size_t j = ws; j < i; ++j) {
+                uint8_t wb = static_cast<uint8_t>(raw[j]);
+                if (uint32_t cyr = DecodeMsklHighByte(wb)) {
+                    AppendUtf8(out, cyr);
+                } else if (convertWord) {
+                    if (uint32_t homo = MapAsciiHomoglyphToCyrillic(static_cast<char>(wb))) {
+                        AppendUtf8(out, homo);
+                    } else {
+                        out.push_back(static_cast<char>(wb));
+                    }
+                } else {
+                    out.push_back(static_cast<char>(wb));
+                }
+            }
+        }
+        return out;
+    }
+
+    // Western Latin-1 / ISO-8859-1 fallback (French, German, Spanish, Italian .gxt)
+    std::string out;
+    out.reserve(raw.size() * 2);
+    for (size_t i = 0; i < raw.size(); ++i) {
+        AppendUtf8(out, static_cast<uint8_t>(raw[i]));
+    }
+    return out;
+}
 
 inline std::string ToGameRussian(std::string_view utf8) {
     std::string out;
@@ -22,13 +297,10 @@ inline std::string ToGameRussian(std::string_view utf8) {
     while (i < utf8.size()) {
         uint8_t c0 = static_cast<uint8_t>(utf8[i]);
         if (c0 < 0x80) {
-            // MSKL Russificator remaps '|' (0x7C) to a custom non-pipe glyph!
             out.push_back((c0 == '|') ? '-' : static_cast<char>(c0));
             ++i;
             continue;
         }
-
-        // Decode 2-byte UTF-8 (U+0080..U+07FF, including Cyrillic U+0400..U+04FF)
         if ((c0 & 0xE0) == 0xC0 && i + 1 < utf8.size()) {
             uint8_t c1 = static_cast<uint8_t>(utf8[i + 1]);
             uint32_t cp = ((c0 & 0x1Fu) << 6) | (c1 & 0x3Fu);
@@ -36,129 +308,106 @@ inline std::string ToGameRussian(std::string_view utf8) {
 
             char mapped = '?';
             switch (cp) {
-                // Common Latin-1 punctuation
-                case 0x00A0: mapped = ' '; break; // NBSP
-                case 0x00AB: mapped = '"'; break; // «
-                case 0x00BB: mapped = '"'; break; // »
-
-                // Uppercase А..Я + Ё
-                case 0x0410: mapped = 'A';    break; // А
-                case 0x0411: mapped = '\x80'; break; // Б
-                case 0x0412: mapped = '\x8B'; break; // В
-                case 0x0413: mapped = '\x82'; break; // Г
-                case 0x0414: mapped = '\x83'; break; // Д
-                case 0x0415: mapped = 'E';    break; // Е
-                case 0x0401: mapped = 'E';    break; // Ё
-                case 0x0416: mapped = '\x84'; break; // Ж
-                case 0x0417: mapped = '\x88'; break; // З
-                case 0x0418: mapped = '\x85'; break; // И
-                case 0x0419: mapped = '\x86'; break; // Й
-                case 0x041A: mapped = 'K';    break; // К
-                case 0x041B: mapped = '\x87'; break; // Л
-                case 0x041C: mapped = '\x96'; break; // М
-                case 0x041D: mapped = '\xAD'; break; // Н
-                case 0x041E: mapped = 'O';    break; // О
-                case 0x041F: mapped = '\x8C'; break; // П
-                case 0x0420: mapped = 'P';    break; // Р
-                case 0x0421: mapped = 'C';    break; // С
-                case 0x0422: mapped = '\x8F'; break; // Т
-                case 0x0423: mapped = 'Y';    break; // У
-                case 0x0424: mapped = '\x81'; break; // Ф
-                case 0x0425: mapped = 'X';    break; // Х
-                case 0x0426: mapped = '\x89'; break; // Ц
-                case 0x0427: mapped = '\x8D'; break; // Ч
-                case 0x0428: mapped = '\x8E'; break; // Ш
-                case 0x0429: mapped = '\x8A'; break; // Щ
-                case 0x042A: mapped = '\xA7'; break; // Ъ
-                case 0x042B: mapped = '\x91'; break; // Ы
-                case 0x042C: mapped = '\x92'; break; // Ь
-                case 0x042D: mapped = '\x93'; break; // Э
-                case 0x042E: mapped = '\x94'; break; // Ю
-                case 0x042F: mapped = '\x95'; break; // Я
-
-                // Lowercase а..я + ё
-                case 0x0430: mapped = 'a';    break; // а
-                case 0x0431: mapped = '\x97'; break; // б
-                case 0x0432: mapped = '\xA2'; break; // в
-                case 0x0433: mapped = '\x99'; break; // г
-                case 0x0434: mapped = '\x9A'; break; // д
-                case 0x0435: mapped = 'e';    break; // е
-                case 0x0451: mapped = 'e';    break; // ё
-                case 0x0436: mapped = '\x9B'; break; // ж
-                case 0x0437: mapped = '\x9F'; break; // з
-                case 0x0438: mapped = '\x9C'; break; // и
-                case 0x0439: mapped = '\x9D'; break; // й
-                case 0x043A: mapped = 'k';    break; // к
-                case 0x043B: mapped = '\x9E'; break; // л
-                case 0x043C: mapped = '\xAF'; break; // м
-                case 0x043D: mapped = '\xAE'; break; // н
-                case 0x043E: mapped = 'o';    break; // о
-                case 0x043F: mapped = '\xA3'; break; // п
-                case 0x0440: mapped = 'p';    break; // р
-                case 0x0441: mapped = 'c';    break; // с
-                case 0x0442: mapped = '\xA6'; break; // т
-                case 0x0443: mapped = 'y';    break; // у
-                case 0x0444: mapped = '\x98'; break; // ф
-                case 0x0445: mapped = 'x';    break; // х
-                case 0x0446: mapped = '\xA0'; break; // ц
-                case 0x0447: mapped = '\xA4'; break; // ч
-                case 0x0448: mapped = '\xA5'; break; // ш
-                case 0x0449: mapped = '\xA1'; break; // щ
-                case 0x044A: mapped = '\xA7'; break; // ъ
-                case 0x044B: mapped = '\xA8'; break; // ы
-                case 0x044C: mapped = '\xA9'; break; // ь
-                case 0x044D: mapped = '\xAA'; break; // э
-                case 0x044E: mapped = '\xAB'; break; // ю
-                case 0x044F: mapped = '\xAC'; break; // я
-
+                case 0x00A0: mapped = ' '; break;
+                case 0x00AB: mapped = '"'; break;
+                case 0x00BB: mapped = '"'; break;
+                case 0x0410: mapped = 'A';    break;
+                case 0x0411: mapped = '\x80'; break;
+                case 0x0412: mapped = '\x8B'; break;
+                case 0x0413: mapped = '\x82'; break;
+                case 0x0414: mapped = '\x83'; break;
+                case 0x0415: mapped = 'E';    break;
+                case 0x0401: mapped = 'E';    break;
+                case 0x0416: mapped = '\x84'; break;
+                case 0x0417: mapped = '\x88'; break;
+                case 0x0418: mapped = '\x85'; break;
+                case 0x0419: mapped = '\x86'; break;
+                case 0x041A: mapped = 'K';    break;
+                case 0x041B: mapped = '\x87'; break;
+                case 0x041C: mapped = '\x96'; break;
+                case 0x041D: mapped = '\xAD'; break;
+                case 0x041E: mapped = 'O';    break;
+                case 0x041F: mapped = '\x8C'; break;
+                case 0x0420: mapped = 'P';    break;
+                case 0x0421: mapped = 'C';    break;
+                case 0x0422: mapped = '\x8F'; break;
+                case 0x0423: mapped = 'Y';    break;
+                case 0x0424: mapped = '\x81'; break;
+                case 0x0425: mapped = 'X';    break;
+                case 0x0426: mapped = '\x89'; break;
+                case 0x0427: mapped = '\x8D'; break;
+                case 0x0428: mapped = '\x8E'; break;
+                case 0x0429: mapped = '\x8A'; break;
+                case 0x042A: mapped = '\xA7'; break;
+                case 0x042B: mapped = '\x91'; break;
+                case 0x042C: mapped = '\x92'; break;
+                case 0x042D: mapped = '\x93'; break;
+                case 0x042E: mapped = '\x94'; break;
+                case 0x042F: mapped = '\x95'; break;
+                case 0x0430: mapped = 'a';    break;
+                case 0x0431: mapped = '\x97'; break;
+                case 0x0432: mapped = '\xA2'; break;
+                case 0x0433: mapped = '\x99'; break;
+                case 0x0434: mapped = '\x9A'; break;
+                case 0x0435: mapped = 'e';    break;
+                case 0x0451: mapped = 'e';    break;
+                case 0x0436: mapped = '\x9B'; break;
+                case 0x0437: mapped = '\x9F'; break;
+                case 0x0438: mapped = '\x9C'; break;
+                case 0x0439: mapped = '\x9D'; break;
+                case 0x043A: mapped = 'k';    break;
+                case 0x043B: mapped = '\x9E'; break;
+                case 0x043C: mapped = '\xAF'; break;
+                case 0x043D: mapped = '\xAE'; break;
+                case 0x043E: mapped = 'o';    break;
+                case 0x043F: mapped = '\xA3'; break;
+                case 0x0440: mapped = 'p';    break;
+                case 0x0441: mapped = 'c';    break;
+                case 0x0442: mapped = '\xA6'; break;
+                case 0x0443: mapped = 'y';    break;
+                case 0x0444: mapped = '\x98'; break;
+                case 0x0445: mapped = 'x';    break;
+                case 0x0446: mapped = '\xA0'; break;
+                case 0x0447: mapped = '\xA4'; break;
+                case 0x0448: mapped = '\xA5'; break;
+                case 0x0449: mapped = '\xA1'; break;
+                case 0x044A: mapped = '\xA7'; break;
+                case 0x044B: mapped = '\xA8'; break;
+                case 0x044C: mapped = '\xA9'; break;
+                case 0x044D: mapped = '\xAA'; break;
+                case 0x044E: mapped = '\xAB'; break;
+                case 0x044F: mapped = '\xAC'; break;
                 default: mapped = ' '; break;
             }
             out.push_back(mapped);
             continue;
         }
-
-        // Decode 3-byte UTF-8 punctuation cleanly (avoid garbled glyphs or dropped dashes)
         if ((c0 & 0xF0) == 0xE0 && i + 2 < utf8.size()) {
             uint8_t c1 = static_cast<uint8_t>(utf8[i + 1]);
             uint8_t c2 = static_cast<uint8_t>(utf8[i + 2]);
             uint32_t cp = ((c0 & 0x0Fu) << 12) | ((c1 & 0x3Fu) << 6) | (c2 & 0x3Fu);
             i += 3;
             switch (cp) {
-                case 0x2013: // –
-                case 0x2014: // —
-                case 0x2212: // −
-                    out.push_back('-');
-                    break;
+                case 0x2013:
+                case 0x2014:
+                case 0x2212: out.push_back('-'); break;
                 case 0x2018:
-                case 0x2019:
-                    out.push_back('\'');
-                    break;
+                case 0x2019: out.push_back('\''); break;
                 case 0x201C:
-                case 0x201D:
-                    out.push_back('"');
-                    break;
-                case 0x2026: // …
-                    out.append("...");
-                    break;
-                case 0x2116: // №
-                    out.push_back('#');
-                    break;
-                default:
-                    out.push_back(' ');
-                    break;
+                case 0x201D: out.push_back('"'); break;
+                case 0x2026: out.append("..."); break;
+                case 0x2116: out.push_back('#'); break;
+                default: out.push_back(' '); break;
             }
             continue;
         }
-
         if ((c0 & 0xF8) == 0xF0) i += 4;
         else ++i;
         out.push_back(' ');
     }
-
     return out;
 }
 
-// Ensures English strings never leak '|' (MSKL glyph trap) or raw multi-byte UTF-8 into 8-bit CFont
 inline std::string ToGameAscii(std::string_view utf8) {
     std::string out;
     out.reserve(utf8.size());
@@ -191,6 +440,9 @@ inline std::string ToGameAscii(std::string_view utf8) {
 } // namespace integrations::mskl
 
 namespace text {
+inline std::string DecodeToUtf8(std::string_view raw, bool preferRussian = true) {
+    return integrations::mskl::DecodeGameTextToUtf8(raw, preferRussian);
+}
 inline std::string ToGameRussian(std::string_view utf8) {
     return integrations::mskl::ToGameRussian(utf8);
 }

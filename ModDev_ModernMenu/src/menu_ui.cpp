@@ -184,9 +184,22 @@ std::string GetPageHeaderTitle(int8_t effectivePage, uint8_t* mm = nullptr) {
     if (effectivePage == kPageMods) {
         return ui::Loc("МЕНЕДЖЕР МОДОВ", "MODLOADER MANAGER");
     }
+    if (effectivePage == kPageMultiplayer) {
+        return ui::Loc("МУЛЬТИПЛЕЕР SA-COOP", "SA-COOP MULTIPLAYER");
+    }
+
+    // Prefer GTA SA's active .gxt title for all native pages so the menu automatically matches the game's language!
+    if (effectivePage != 38 && effectivePage >= 0) {
+        if (const auto* scr = sdk::GetScreen(effectivePage)) {
+            std::string k = sdk::ReadGxtKey8(scr->titleGxt);
+            if (!k.empty() && k.rfind("ML_", 0) != 0) {
+                std::string gxtTitle = sdk::GetGxtText(k.c_str());
+                if (!gxtTitle.empty()) return gxtTitle;
+            }
+        }
+    }
 
     switch (effectivePage) {
-        case kPageMultiplayer: return ui::Loc("МУЛЬТИПЛЕЕР SA-COOP", "SA-COOP MULTIPLAYER");
         case 41: return ui::Loc("ПАУЗА", "PAUSE");
         case 34: return ui::Loc("ГЛАВНОЕ МЕНЮ", "MAIN MENU");
         case 1:  return ui::Loc("НАЧАТЬ ИГРУ", "START GAME");
@@ -203,10 +216,13 @@ std::string GetPageHeaderTitle(int8_t effectivePage, uint8_t* mm = nullptr) {
         case 28: return ui::Loc("ЯЗЫК", "LANGUAGE");
         case 36: return ui::Loc("УПРАВЛЕНИЕ", "CONTROLS");
         case 37: return ui::Loc("НАЗНАЧЕНИЕ КЛАВИШ", "REDEFINE CONTROLS");
-        case 38:
-            return (mm && sdk::ControlSubMode(mm) != 0)
-                       ? ui::Loc("КЛАВИШИ В ТРАНСПОРТЕ", "VEHICLE CONTROLS")
-                       : ui::Loc("КЛАВИШИ ПЕШКОМ", "FOOT CONTROLS");
+        case 38: {
+            const bool isVeh = (mm && sdk::ControlSubMode(mm) != 0);
+            std::string gxt = sdk::GetGxtText(isVeh ? "FET_CCR" : "FET_CFT");
+            if (!gxt.empty()) return gxt;
+            return isVeh ? ui::Loc("КЛАВИШИ В ТРАНСПОРТЕ", "VEHICLE CONTROLS")
+                         : ui::Loc("КЛАВИШИ ПЕШКОМ", "FOOT CONTROLS");
+        }
         case 39: return ui::Loc("НАСТРОЙКИ МЫШИ", "MOUSE SETTINGS");
         case 40: return ui::Loc("НАСТРОЙКИ ГЕЙМПАДА", "JOYPAD SETTINGS");
         case 35: return ui::Loc("ВЫХОД ИЗ ИГРЫ", "QUIT GAME");
@@ -219,129 +235,53 @@ std::string GetPageHeaderTitle(int8_t effectivePage, uint8_t* mm = nullptr) {
         case 23:
         case 24:
         case 25: return ui::Loc("СБРОС НАСТРОЕК", "RESTORE DEFAULTS");
-        default: {
-            if (const auto* scr = sdk::GetScreen(effectivePage)) {
-                std::string k = sdk::ReadGxtKey8(scr->titleGxt);
-                std::string t = sdk::GetGxtText(k.c_str());
-                if (!t.empty()) return t;
-            }
-            return ui::Loc("МЕНЮ", "MENU");
-        }
+        default: return ui::Loc("МЕНЮ", "MENU");
     }
 }
 
 // ============================================================================
-// Bilingual Clean Copywriting Lookup (Rule 1f: Russian MSKL + English, zero |)
+// Game .GXT First + Custom Mod String Localization Lookup
 // ============================================================================
 std::string GetCleanEntryLabel(uint8_t* mm, const std::string& gxtKey, uint8_t actionType) {
-    if (actionType == 56) return ui::Loc("Разрешение экрана", "Resolution");
+    // 1. Custom / Modded entries that do NOT have standard GTA SA .gxt strings
+    if (actionType == 26 && integrations::widescreen::IsCutsceneBordersActive()) {
+        return ui::Loc("Полосы в роликах", "Cutscene Borders");
+    }
+    if (gxtKey.rfind("ML_", 0) == 0) {
+        if (gxtKey == "ML_FEO" || gxtKey == "ML_F0HH") return ui::Loc("Настройки модов", "Mod Configuration");
+        if (gxtKey == "ML_F0EL") return ui::Loc("Ведение журнала", "Enable Logging");
+        if (gxtKey == "ML_F0LF") return ui::Loc("Мгновенная запись", "Immediate Log Flush");
+        if (gxtKey == "ML_F0LS") return ui::Loc("Макс. размер журнала", "Max Log Size");
+        if (gxtKey == "ML_F0RR") return ui::Loc("Обновить моды", "Refresh Modifications");
+        if (gxtKey == "ML_F0RA") return ui::Loc("Автообновление", "Automatic Refresh");
+        if (gxtKey == "ML_F0MM" || gxtKey == "ML_FMHH") return ui::Loc("Модификации", "Modifications");
+        if (gxtKey == "ML_FTP")  return ui::Loc("Предыдущая страница", "Previous Page");
+        if (gxtKey == "ML_FTN")  return ui::Loc("Следующая страница", "Next Page");
+        if (gxtKey == "ML_FTB")  return ui::Loc("Назад", "Back");
+        if (gxtKey == "ML_FYE0") return ui::Loc("Статус мода", "Mod Enabled");
+        if (gxtKey == "ML_FYPR") return ui::Loc("Приоритет", "Priority");
+    }
+    if (actionType == 56) {
+        std::string gxt = sdk::GetGxtText("FED_RES");
+        return !gxt.empty() ? gxt : ui::Loc("Разрешение экрана", "Resolution");
+    }
     if (actionType == 7) {
+        const char* k = (sdk::ControlMethod(mm) == 0) ? "FEC_MOU" : "FEC_JOY";
+        std::string gxt = sdk::GetGxtText(k);
+        if (!gxt.empty()) return gxt;
         return (sdk::ControlMethod(mm) == 0)
                    ? ui::Loc("Настройки мыши", "Mouse Settings")
                    : ui::Loc("Настройки геймпада", "Joypad Settings");
     }
-    // WidescreenFix replaces FED_WIS (Widescreen) with Cutscene Borders!
-    if (actionType == 26 && integrations::widescreen::IsCutsceneBordersActive()) {
-        return ui::Loc("Полосы в роликах", "Cutscene Borders");
+
+    // 2. For ALL vanilla GTA SA menu entries, read directly from the game's active .gxt file!
+    if (!gxtKey.empty()) {
+        std::string gxt = sdk::GetGxtText(gxtKey.c_str());
+        if (!gxt.empty()) return gxt;
     }
 
-    if (gxtKey == "FEP_RES") return ui::Loc("Продолжить игру", "Resume Game");
-    if (gxtKey == "FEP_STG" || gxtKey == "FEH_SGA") return ui::Loc("Начать игру", "Start Game");
-    if (gxtKey == "FEP_MAP" || gxtKey == "FEH_MAP") return ui::Loc("Карта", "Map");
-    if (gxtKey == "FEP_BRI" || gxtKey == "FEH_BRI") return ui::Loc("Брифинг", "Brief");
-    if (gxtKey == "FEP_STA") return ui::Loc("Статистика", "Stats");
-    if (gxtKey == "FEP_OPT") return ui::Loc("Настройки", "Options");
-    if (gxtKey == "FEP_QUI") return ui::Loc("Выйти из игры", "Quit Game");
-    if (gxtKey == "FES_NGA") return ui::Loc("Новая игра", "New Game");
-    if (gxtKey == "FES_LOA") return ui::Loc("Загрузить игру", "Load Game");
-    if (gxtKey == "FES_DEL") return ui::Loc("Удалить игру", "Delete Game");
-    if (gxtKey == "FEDS_TB") return ui::Loc("Назад", "Back");
-    if (gxtKey == "FESZ_CA") return ui::Loc("Отмена", "Cancel");
-    if (gxtKey == "FEM_YES") return ui::Loc("Да", "Yes");
-    if (gxtKey == "FEM_NO")  return ui::Loc("Нет", "No");
-    if (gxtKey == "FEM_OK" || gxtKey == "FEC_OKK") return ui::Loc("ОК", "OK");
-
-    if (gxtKey == "FEO_CON" || gxtKey == "FEC_CON") return ui::Loc("Управление", "Controller Setup");
-    if (gxtKey == "FEO_AUD" || gxtKey == "FEA_AUD") return ui::Loc("Звук", "Audio Setup");
-    if (gxtKey == "FEO_DIS" || gxtKey == "FED_DIS") return ui::Loc("Дисплей", "Display Setup");
-    if (gxtKey == "FEO_LAN" || gxtKey == "FEL_LAN" || gxtKey == "FEH_LAN") return ui::Loc("Язык", "Language");
-    if (gxtKey == "FED_ADV") return ui::Loc("Дополнительно", "Advanced");
-    if (gxtKey == "FET_DEF" || gxtKey == "FEA_RST" || gxtKey == "FEC_RST") return ui::Loc("Сбросить настройки", "Restore Defaults");
-    if (gxtKey == "FEC_RED") return ui::Loc("Назначить клавиши", "Redefine Controls");
-    if (gxtKey == "FEC_MOU") return ui::Loc("Настройки мыши", "Mouse Settings");
-    if (gxtKey == "FEC_JOY") return ui::Loc("Настройки геймпада", "Joypad Settings");
-    if (gxtKey == "FEC_CFG") return ui::Loc("Способ управления", "Configuration");
-    if (gxtKey == "FET_CFT" || gxtKey == "FEC_FT")  return ui::Loc("Пешком", "Foot Controls");
-    if (gxtKey == "FET_CCR" || gxtKey == "FEC_VEH") return ui::Loc("В транспорте", "Vehicle Controls");
-
-    if (gxtKey == "FEA_MUS" || gxtKey == "FEA_RDO") return ui::Loc("Громкость радио", "Radio");
-    if (gxtKey == "FEA_SFX") return ui::Loc("Громкость эффектов", "SFX");
-    if (gxtKey == "FEA_BAS" || gxtKey == "FEA_EQ")  return ui::Loc("Эквалайзер радио", "Radio EQ");
-    if (gxtKey == "FEA_ART") return ui::Loc("Автопоиск радио", "Radio Auto-Tune");
-    if (gxtKey == "FEA_TIT" || gxtKey == "FEA_USS") return ui::Loc("Своя музыка", "User Track Options");
-    if (gxtKey == "FEA_RSS") return ui::Loc("Радиостанция", "Radio Station");
-    if (gxtKey == "FEA_MPM" || gxtKey == "FEA_PMD") return ui::Loc("Режим воспроизведения", "Play Mode");
-    if (gxtKey == "FEA_AMS" || gxtKey == "FEA_ASC") return ui::Loc("Автосканирование", "Automatic Media Scan");
-    if (gxtKey == "FEA_SCN") return ui::Loc("Сканировать треки", "Scan User Tracks");
-
-    if (gxtKey == "FED_BRI") return ui::Loc("Яркость", "Brightness");
-    if (gxtKey == "MAP_LEG" || gxtKey == "FED_LGD") return ui::Loc("Легенда карты", "Legend");
-    if (gxtKey == "FED_RDR") return ui::Loc("Режим радара", "Radar Mode");
-    if (gxtKey == "FED_HUD") return ui::Loc("Интерфейс HUD", "HUD Mode");
-    if (gxtKey == "FED_SUB") return ui::Loc("Субтитры", "Subtitles");
-    if (gxtKey == "FED_GLS") return ui::Loc("Сохранять фото", "Store Gallery Photos");
-    if (gxtKey == "FEM_LOD" || gxtKey == "FED_DRW") return ui::Loc("Дальность прорисовки", "Draw Distance");
-    if (gxtKey == "FEM_FRM" || gxtKey == "FED_FLM") return ui::Loc("Ограничитель кадров", "Frame Limiter");
-    if (gxtKey == "FED_WIS") return ui::Loc("Широкоэкранный режим", "Widescreen");
-    if (gxtKey == "FED_FXQ") return ui::Loc("Качество эффектов", "Visual FX Quality");
-    if (gxtKey == "FED_MIP") return ui::Loc("Сглаживание текстур", "Mip Mapping");
-    if (gxtKey == "FED_AAS") return ui::Loc("Сглаживание", "Anti Aliasing");
-    if (gxtKey == "FED_RES" || gxtKey == "FED_RSL") return ui::Loc("Разрешение экрана", "Resolution");
-
-    if (gxtKey == "FEC_MSH") return ui::Loc("Чувствительность мыши", "Mouse Sensitivity");
-    if (gxtKey == "FEC_IVV") return ui::Loc("Инверсия мыши", "Invert Mouse Vertically");
-    if (gxtKey == "FET_MST" || gxtKey == "FEC_SMW") return ui::Loc("Руление мышью", "Steer With Mouse");
-    if (gxtKey == "FET_MFL" || gxtKey == "FEC_FMW") return ui::Loc("Полет мышью", "Fly With Mouse");
-    if (gxtKey == "FEJ_INX" || gxtKey == "FEC_ILX") return ui::Loc("Инверсия левой оси X", "Invert Left Stick X");
-    if (gxtKey == "FEJ_INY" || gxtKey == "FEC_ILY") return ui::Loc("Инверсия левой оси Y", "Invert Left Stick Y");
-    if (gxtKey == "FEJ_INA" || gxtKey == "FEC_ILZ") return ui::Loc("Инверсия левой оси", "Invert Left Axis");
-    if (gxtKey == "FEJ_RNX" || gxtKey == "FEC_IRX") return ui::Loc("Инверсия правой оси X", "Invert Right Stick X");
-    if (gxtKey == "FEJ_RNY" || gxtKey == "FEC_IRY") return ui::Loc("Инверсия правой оси Y", "Invert Right Stick Y");
-    if (gxtKey == "FEJ_RNA" || gxtKey == "FEC_IRZ") return ui::Loc("Инверсия правой оси", "Invert Right Axis");
-
-    if (gxtKey == "FES_PLA") return ui::Loc("Игрок", "Player");
-    if (gxtKey == "FES_MON") return ui::Loc("Деньги", "Money");
-    if (gxtKey == "FES_WEA") return ui::Loc("Оружие", "Weapons");
-    if (gxtKey == "FES_CRI") return ui::Loc("Преступления", "Crimes");
-    if (gxtKey == "FES_GAN") return ui::Loc("Банды", "Gangs");
-    if (gxtKey == "FES_ACH") return ui::Loc("Достижения", "Achievements");
-    if (gxtKey == "FES_MIS") return ui::Loc("Миссии", "Mission");
-    if (gxtKey == "FES_MSC") return ui::Loc("Прочее", "Misc");
-
-    if (gxtKey == "FEL_ENG") return ui::Loc("Английский", "English");
-    if (gxtKey == "FEL_FRE") return ui::Loc("Французский", "French");
-    if (gxtKey == "FEL_GER") return ui::Loc("Немецкий", "German");
-    if (gxtKey == "FEL_ITA") return ui::Loc("Итальянский", "Italian");
-    if (gxtKey == "FEL_SPA") return ui::Loc("Испанский", "Spanish");
-
-    // ModLoader entries (relocated pages 44..46)
-    if (gxtKey == "ML_FEO" || gxtKey == "ML_F0HH") return ui::Loc("Настройки модов", "Mod Configuration");
-    if (gxtKey == "ML_F0EL") return ui::Loc("Ведение журнала", "Enable Logging");
-    if (gxtKey == "ML_F0LF") return ui::Loc("Мгновенная запись", "Immediate Log Flush");
-    if (gxtKey == "ML_F0LS") return ui::Loc("Макс. размер журнала", "Max Log Size");
-    if (gxtKey == "ML_F0RR") return ui::Loc("Обновить моды", "Refresh Modifications");
-    if (gxtKey == "ML_F0RA") return ui::Loc("Автообновление", "Automatic Refresh");
-    if (gxtKey == "ML_F0MM" || gxtKey == "ML_FMHH") return ui::Loc("Модификации", "Modifications");
-    if (gxtKey == "ML_FTP")  return ui::Loc("Предыдущая страница", "Previous Page");
-    if (gxtKey == "ML_FTN")  return ui::Loc("Следующая страница", "Next Page");
-    if (gxtKey == "ML_FTB")  return ui::Loc("Назад", "Back");
-    if (gxtKey == "ML_FYE0") return ui::Loc("Статус мода", "Mod Enabled");
-    if (gxtKey == "ML_FYPR") return ui::Loc("Приоритет", "Priority");
-
+    // 3. Clean fallback if a GXT key was absent
     if (actionType == 2) return ui::Loc("Назад", "Back");
-
-    std::string gxt = sdk::GetGxtText(gxtKey.c_str());
-    if (!gxt.empty()) return gxt;
     return gxtKey;
 }
 
@@ -412,6 +352,10 @@ std::string GetEntryDescription(uint8_t actionType, const std::string& gxtKey, i
     if (gxtKey == "FEO_CON" || gxtKey == "FEC_CON") return ui::Loc("Назначение клавиш, чувствительность мыши и параметры геймпада.", "Key bindings, mouse sensitivity, and controller options.");
     if (gxtKey == "FEO_AUD" || gxtKey == "FEA_AUD") return ui::Loc("Громкость радио и эффектов, выбор радиостанции и своей музыки.", "Radio and sound effect levels, radio station, and user tracks.");
     if (gxtKey == "FEO_DIS" || gxtKey == "FED_DIS") return ui::Loc("Яркость, радар, субтитры, разрешение и качество графики.", "Brightness, radar, subtitles, resolution, and visual quality.");
+    if (gxtKey == "MOD_LANG") {
+        return ui::Loc("Язык интерфейса и строк модов. В режиме Авто автоматически подстраивается под язык игры (.gxt). Новые файлы lang\\*.ini подхватываются автоматически.",
+                       "Language for custom mod strings. Auto follows the active game language (.gxt). Drop new lang\\*.ini files to add languages automatically.");
+    }
     if (gxtKey == "FEO_LAN" || gxtKey == "FEL_LAN" || gxtKey == "FEH_LAN") return ui::Loc("Выбор языка игровых текстов и субтитров.", "Select the game text and subtitle language.");
     if (gxtKey == "FED_ADV") return ui::Loc("Дальность прорисовки, лимит кадров, полосы в роликах, сглаживание и разрешение.", "Draw distance, frame limiter, cutscene borders, anti-aliasing, and resolution.");
     if (gxtKey == "FEA_TIT" || gxtKey == "FEA_USS") return ui::Loc("Порядок воспроизведения и сканирование папки пользовательской музыки.", "Playback mode and scanning for custom user music tracks.");
@@ -1071,6 +1015,69 @@ void BuildPageEntries(uint8_t* mm, int8_t page, std::vector<ResolvedEntry>& outE
 
         outEntries.push_back(std::move(e));
     }
+
+    // On Options -> Language (page == 28), append dynamic Mod Localization selector (auto + all lang\*.ini files!)
+    if (page == 28) {
+        if (auto* api = modbus::GetImGui(); api && api->getLanguageCount && api->getLanguageInfo && api->getConfiguredLanguageCode) {
+            const int langCnt = api->getLanguageCount();
+            const char* cfgCode = api->getConfiguredLanguageCode();
+            std::string curName = ui::Loc("Авто (язык игры)", "Auto (Game Language)");
+            for (int li = 0; li < langCnt; ++li) {
+                char codeBuf[32] = {};
+                char nameBuf[64] = {};
+                if (api->getLanguageInfo(li, codeBuf, sizeof(codeBuf), nameBuf, sizeof(nameBuf))) {
+                    if (cfgCode && std::strcmp(codeBuf, cfgCode) == 0) {
+                        curName = nameBuf;
+                        break;
+                    }
+                }
+            }
+            ResolvedEntry modLang{};
+            modLang.rawIndex          = -200;
+            modLang.actionType        = 250;
+            modLang.entryType         = 12;
+            modLang.gxtKey            = "MOD_LANG";
+            modLang.uiItem.labelGame  = ui::Loc("Язык модов", "Mod Localization");
+            modLang.uiItem.valueGame  = curName;
+            modLang.uiItem.valueColor = th.textSuccess;
+            modLang.uiItem.enabled    = true;
+            // Insert cleanly before "Back" if present
+            if (!outEntries.empty() && outEntries.back().uiItem.isBack) {
+                outEntries.insert(outEntries.end() - 1, std::move(modLang));
+            } else {
+                outEntries.push_back(std::move(modLang));
+            }
+        }
+    }
+}
+
+void CycleModLocalization(int dir) {
+    auto* api = modbus::GetImGui();
+    if (!api || !api->getLanguageCount || !api->getLanguageInfo || !api->getConfiguredLanguageCode || !api->setLanguageCode) return;
+    int cnt = api->getLanguageCount();
+    if (cnt <= 1) return;
+    const char* cur = api->getConfiguredLanguageCode();
+    int curIdx = 0;
+    for (int i = 0; i < cnt; ++i) {
+        char cb[32] = {};
+        if (api->getLanguageInfo(i, cb, sizeof(cb), nullptr, 0) && cur && std::strcmp(cb, cur) == 0) {
+            curIdx = i;
+            break;
+        }
+    }
+    int nextIdx = (curIdx + (dir >= 0 ? 1 : -1) + cnt) % cnt;
+    char nextCode[32] = {};
+    if (api->getLanguageInfo(nextIdx, nextCode, sizeof(nextCode), nullptr, 0)) {
+        api->setLanguageCode(nextCode, true);
+        ui::SyncFromSharedBus();
+        sa::PlayFrontendSound(sa::SFX_SELECT);
+    }
+}
+
+inline void ConsumeNativeEscKey() {
+    // Mirror NewKeyState.esc -> OldKeyState.esc so CMenuManager::CheckForMenuActive (0x00576B70)
+    // never closes the entire Pause Menu on the exact same frame we step 1 level back!
+    *reinterpret_cast<int16_t*>(0x00B73138) = *reinterpret_cast<const int16_t*>(0x00B733A8);
 }
 
 int FindVisibleIndexForRaw(const std::vector<ResolvedEntry>& entries, int rawIdx) {
@@ -1302,7 +1309,7 @@ void PopulateMultiplayerRightCard(int selIdx, ui::MenuInfoCard& card) {
 
     std::string liveErr = integrations::sacoop::GetLastFlowError();
     if (!liveErr.empty()) {
-        card.AddRow(ui::Loc("Статус", "Status"), text::ToGameRussian(liveErr), th.textDanger);
+        card.AddRow(ui::Loc("Статус", "Status"), text::DecodeToUtf8(liveErr, ui::UseRussianFlag()), th.textDanger);
     } else if (!g_st.mpStatusMsg.empty()) {
         card.AddRow(ui::Loc("Статус", "Status"), g_st.mpStatusMsg,
                     g_st.mpStatusIsError ? th.textDanger : th.textSuccess);
@@ -1568,8 +1575,8 @@ void PopulateControlsRightCard(uint8_t* mm, const std::vector<sdk::ControlRowDef
                 ui::Loc("СБРОС", "CLEAR"),
                 th.textDanger, true);
 
-    card.SetFooterNote(ui::Loc("TAB или A/D - переключить Пешком / В транспорте",
-                               "TAB or A/D - toggle Foot / Vehicle controls"));
+    card.SetFooterNote(ui::Loc("Q/E или TAB - переключить Пешком / В транспорте",
+                               "Q/E or TAB - toggle Foot / Vehicle controls"));
 }
 
 // ============================================================================
@@ -2248,21 +2255,28 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     const bool pgUp  = keyDown(VK_PRIOR);
     const bool pgDn  = keyDown(VK_NEXT);
 
+    auto* imApi = modbus::GetImGui();
+    const bool hintAccept  = imApi && imApi->consumeHintClick(modbus::HINT_ACCEPT);
+    const bool hintBack    = imApi && imApi->consumeHintClick(modbus::HINT_BACK);
+    const bool hintPrevTab = imApi && imApi->consumeHintClick(modbus::HINT_PREV_TAB);
+    const bool hintNextTab = imApi && imApi->consumeHintClick(modbus::HINT_NEXT_TAB);
+    const bool hintDel     = imApi && imApi->consumeHintClick(modbus::HINT_DELETE);
+
     const bool justLmb   = lmb   && !g_st.prevLmb;
     const bool justRmb   = rmb   && !g_st.prevRmb;
-    const bool justEnter = enter && !g_st.prevEnter;
+    const bool justEnter = (enter && !g_st.prevEnter) || hintAccept;
     const bool justF     = keyF  && !g_st.prevF;
     const bool justSpace = space && !g_st.prevSpace;
-    const bool justDel   = del   && !g_st.prevDel;
-    const bool justBack  = back  && !g_st.prevBack;
+    const bool justDel   = (del   && !g_st.prevDel) || hintDel;
+    const bool justBack  = (back  && !g_st.prevBack) || hintBack;
     const bool justEsc   = esc   && !g_st.prevEsc;
     const bool justTab   = tab   && !g_st.prevTab;
     const bool justUp    = up    && !g_st.prevUp;
     const bool justDown  = down  && !g_st.prevDown;
     const bool justLeft  = left  && !g_st.prevLeft;
     const bool justRight = right && !g_st.prevRight;
-    const bool justQ     = keyQ  && !g_st.prevQ;
-    const bool justE     = keyE  && !g_st.prevE;
+    const bool justQ     = (keyQ  && !g_st.prevQ) || hintPrevTab;
+    const bool justE     = (keyE  && !g_st.prevE) || hintNextTab;
     const bool justPgUp  = pgUp  && !g_st.prevPgUp;
     const bool justPgDn  = pgDn  && !g_st.prevPgDn;
 
@@ -2417,7 +2431,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             int tgt = (justLmb && g_st.hoveredRow >= 0) ? g_st.hoveredRow : g_st.mpSelected;
             g_st.mpSelected = tgt;
             AdjustMultiplayerRow(mm, tgt, 1, true);
-        } else if (justBack || justRmb) {
+        } else if (justBack || justRmb || justEsc) {
+            if (justEsc) ConsumeNativeEscKey();
             g_st.inMultiplayerTab = false;
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::NavigateToPage(mm, 34);
@@ -2471,7 +2486,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             }
         }
 
-        if (justBack || justRmb) {
+        if (justBack || justRmb || justEsc) {
+            if (justEsc) ConsumeNativeEscKey();
             g_st.inModsTab = false;
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::NavigateToPage(mm, inGame ? 41 : 34);
@@ -2488,8 +2504,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         int count = static_cast<int>(rows.size());
         int sel   = std::clamp(sdk::SelectedControlRow(mm), 0, std::max(0, count - 1));
 
-        // Quick toggle Foot <-> Vehicle right inside Redefine Controls!
-        if (justTab || repLeft || repRight) {
+        // Quick toggle Foot <-> Vehicle right inside Redefine Controls (unified Q/E or TAB)!
+        if (justQ || justE || justTab) {
             sdk::ControlSubMode(mm) = isVeh ? 0 : 1;
             sdk::SelectedControlRow(mm) = 0;
             g_st.controlsScroll  = 0;
@@ -2601,21 +2617,22 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             commitPrevKeys();
             return;
         }
-        if (justBack || justRmb) {
+        if (justBack || justRmb || justEsc) {
+            if (justEsc) ConsumeNativeEscKey();
             sdk::CancelKeybindCapture(mm);
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::NavigateToPage(mm, 37);
             commitPrevKeys();
             return;
         }
-        (void)justEsc;
         commitPrevKeys();
         return;
     }
 
     // 4. INTERACTIVE MAP PAGE (page == 5, in-game only!)
     if (page == 5 && inGame) {
-        if (justBack) {
+        if (justBack || justEsc) {
+            if (justEsc) ConsumeNativeEscKey();
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
             commitPrevKeys();
@@ -2641,7 +2658,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 sa::PlayFrontendSound(sa::SFX_SCROLL);
             }
         }
-        if (justBack || justRmb) {
+        if (justBack || justRmb || justEsc) {
+            if (justEsc) ConsumeNativeEscKey();
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
         }
@@ -2697,7 +2715,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 return;
             }
         }
-        if (justBack || justRmb) {
+        if (justBack || justRmb || justEsc) {
+            if (justEsc) ConsumeNativeEscKey();
             sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
         }
         commitPrevKeys();
@@ -2787,7 +2806,9 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         }
     } else if (selVisIdx >= 0 && selVisIdx < static_cast<int>(entries.size())) {
         const auto& cur = entries[selVisIdx];
-        if (cur.entryType == 12 && cur.uiItem.enabled && (repLeft || repRight)) {
+        if (cur.actionType == 250 && (repLeft || repRight)) {
+            CycleModLocalization(repRight ? 1 : -1);
+        } else if (cur.entryType == 12 && cur.uiItem.enabled && (repLeft || repRight)) {
             const int8_t dir = repRight ? 1 : -1;
             sdk::SelectedItem(mm) = cur.rawIndex;
             sdk::ProcessUserInput(mm, 0, 0, 0, 0, dir);
@@ -2810,6 +2831,12 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     if (justLmb && g_st.hoveredRow >= 0 && g_st.hoveredRow < static_cast<int>(entries.size())) {
         const auto& clicked = entries[g_st.hoveredRow];
         if (clicked.uiItem.enabled) {
+            if (clicked.actionType == 250) {
+                sdk::SelectedItem(mm) = clicked.rawIndex;
+                CycleModLocalization(1);
+                commitPrevKeys();
+                return;
+            }
             if (clicked.gxtKey == "ML_FEO" && integrations::modloader::IsLoaded()) {
                 g_st.inModsTab  = true;
                 g_st.modsLoaded = false;
@@ -2853,6 +2880,11 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     if ((justEnter || justF) && selVisIdx >= 0 && selVisIdx < static_cast<int>(entries.size())) {
         const auto& cur = entries[selVisIdx];
         if (cur.uiItem.enabled) {
+            if (cur.actionType == 250) {
+                CycleModLocalization(1);
+                commitPrevKeys();
+                return;
+            }
             if (cur.gxtKey == "ML_FEO" && integrations::modloader::IsLoaded()) {
                 g_st.inModsTab  = true;
                 g_st.modsLoaded = false;
@@ -2882,8 +2914,10 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         }
     }
 
-    // Backspace / RMB cancels/goes back cleanly
-    if (justBack || justRmb) {
+    // Backspace / RMB / Escape steps 1 level back on every subpage, and exits cleanly from root Pause screen!
+    if (justBack || justRmb || justEsc) {
+        if (justEsc) ConsumeNativeEscKey();
+        if (sdk::SelectedItem(mm) < 0) sdk::SelectedItem(mm) = 0;
         if (inGame && page == 41) {
             sdk::MenuActive(mm) = 0;
             g_st.wasMenuActive  = false;

@@ -5,13 +5,13 @@
 #include <windows.h>
 
 // ============================================================================
-// Cross-ASI Shared Service Bus, Input Priority & Addon Registry
+// Cross-ASI Shared Service Bus, ImGui Host Bridge, Input Priority & Registry
 // (Pure C-ABI over process-local shared memory — Zero Static DLL Deps!)
 // ============================================================================
 namespace modbus {
 
 constexpr uint32_t BUS_MAGIC        = 0x47544135u; // 'GTA5'
-constexpr uint32_t BUS_VERSION      = 5;
+constexpr uint32_t BUS_VERSION      = 7;
 constexpr int      MAX_PANEL_CLAIMS = 16;
 constexpr int      MAX_PHONE_ADDONS = 24;
 
@@ -19,12 +19,148 @@ constexpr int      MAX_PHONE_ADDONS = 24;
 //   1 = StoryPhone   (native GTA SA incoming call prompt — owns TAB, never blocked!)
 //   2 = ModalMenu    (Phone, Shops, Workshops, Inventory, Vanilla CMenuSystem — locks CJ controls)
 //   3 = QuickOverlay (Weapon Wheel — yields to StoryPhone & ModalMenu)
-//   4 = PassiveHud   (HelpToast, passive status cards — never blocks CJ movement)
+//   4 = PassiveHud   (HelpToast, HUD overlays — never blocks CJ movement)
 enum class InputPriority : uint8_t {
     StoryPhone   = 1,
     ModalMenu    = 2,
     QuickOverlay = 3,
     PassiveHud   = 4
+};
+
+// Z-ordered render layers inside GTA5UIKit's unified Dear ImGui host
+enum class UiLayer : int32_t {
+    LoadingScreen = 0,
+    HudBase       = 10,
+    Subtitles     = 20,
+    VanillaMenu   = 30,
+    CustomMenu    = 40,
+    HelpToast     = 50,
+    RadialWheel   = 60,
+    FrontendMenu  = 70,
+    HintBar       = 80,
+    Cursor        = 95
+};
+
+// Typography roles rendered from ImGui's Unicode TTF font atlas
+enum class FontRole : uint8_t {
+    Regular  = 0,
+    Bold     = 1,
+    Title    = 2,
+    Subtitle = 3,
+    Mono     = 4
+};
+
+// Crisp vector icons drawn natively via ImDrawList (DPI-independent, zero external icon fonts!)
+enum class VectorIcon : uint8_t {
+    None = 0,
+    MouseLmb,
+    MouseRmb,
+    MouseWheel,
+    MouseDrag,
+    ArrowUpDown,
+    ArrowLeftRight,
+    KeyEnter,
+    KeyBack,
+    KeyTab,
+    KeyPill,       // Generic rounded keycap around keyTextUtf8
+    StarFilled,
+    StarOutline,
+    Heart,
+    Shield,
+    Lungs,
+    Clock,
+    Dollar,
+    Phone,
+    Wrench,
+    Car,
+    Weapon,
+    Lock,
+    Check,
+    Warning,
+    Camera,
+    Reset,
+    Globe,
+    Folder,
+    Sliders,
+    Power
+};
+
+// Standard clickable HintBar action IDs (GTA V-style bottom interactive pills!)
+enum HintAction : int32_t {
+    HINT_NONE     = 0,
+    HINT_ACCEPT   = 1,
+    HINT_BACK     = 2,
+    HINT_PREV_TAB = 3,
+    HINT_NEXT_TAB = 4,
+    HINT_LEFT     = 5,
+    HINT_RIGHT    = 6,
+    HINT_UP       = 7,
+    HINT_DOWN     = 8,
+    HINT_DELETE   = 9,
+    HINT_RESET_CAM= 10,
+    HINT_ZOOM_IN  = 11,
+    HINT_ZOOM_OUT = 12,
+    HINT_CUSTOM_1 = 100,
+    HINT_CUSTOM_2 = 101,
+    HINT_CUSTOM_3 = 102
+};
+
+// Pure C-ABI Dear ImGui rendering & input bridge hosted by GTA5UIKit.asi
+struct ImGuiApi {
+    bool isReady;
+    uint8_t _pad[3];
+
+    void  (__cdecl* setLayer)(int32_t zLayer);
+    void  (__cdecl* drawRect)(float x, float y, float w, float h, uint32_t rgba, float rounding);
+    void  (__cdecl* drawRectGradient)(float x, float y, float w, float h,
+                                      uint32_t colTL, uint32_t colTR, uint32_t colBR, uint32_t colBL);
+    void  (__cdecl* drawBorder)(float x, float y, float w, float h, float thickness, uint32_t rgba, float rounding);
+    void  (__cdecl* drawLine)(float x1, float y1, float x2, float y2, float thickness, uint32_t rgba);
+    void  (__cdecl* drawText)(float x, float y, float maxW, const char* utf8,
+                              uint8_t role, float fontPx, uint8_t align, uint32_t rgba, bool shadow);
+    void  (__cdecl* drawWrappedText)(float x, float y, float maxW, const char* utf8,
+                                     uint8_t role, float fontPx, uint32_t rgba, float lineGapPx);
+    float (__cdecl* measureTextWidth)(const char* utf8, uint8_t role, float fontPx);
+    int   (__cdecl* measureWrappedLines)(float maxW, const char* utf8, uint8_t role, float fontPx, float* outHeightPx);
+    void  (__cdecl* drawRwTexture)(void* rwTex, float x, float y, float w, float h, uint32_t tintRgba, float rounding);
+    void  (__cdecl* drawArc)(float cx, float cy, float rIn, float rOut, float a0, float a1, int steps, uint32_t rgba);
+    void  (__cdecl* drawDisc)(float cx, float cy, float r, int steps, uint32_t rgba);
+    void  (__cdecl* drawTriangle)(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t rgba);
+    void  (__cdecl* drawVectorIcon)(uint8_t iconId, float cx, float cy, float sizePx, uint32_t rgba);
+    void  (__cdecl* drawKeyCap)(const char* keyLabelUtf8, uint8_t iconId, float x, float y, float hPx,
+                                uint32_t bgRgba, uint32_t borderRgba, uint32_t textRgba, float* outWidthPx);
+    void  (__cdecl* pushClipRect)(float x, float y, float w, float h);
+    void  (__cdecl* popClipRect)();
+
+    // Interactive layout, cursor, clickable GTA V HintBar & 3D shop camera drag/zoom state
+    void  (__cdecl* registerInteractiveRect)(float x, float y, float w, float h);
+    void  (__cdecl* registerRowRect)(int32_t rowIdx, float x, float y, float w, float h);
+    bool  (__cdecl* getHoveredRow)(int32_t* outRowIdx, bool* outMouseMoved);
+    void  (__cdecl* requestCursor)(bool show);
+    void  (__cdecl* pushHintPill)(int32_t actionId, uint8_t iconId, const char* keyTextUtf8, const char* labelUtf8);
+    bool  (__cdecl* consumeHintClick)(int32_t actionId);
+    void  (__cdecl* getMouseState)(float* outX, float* outY, float* outWheel,
+                                   bool* outLmbDown, bool* outLmbJustPressed,
+                                   bool* outRmbDown, bool* outRmbJustPressed,
+                                   bool* outOverMenu,
+                                   float* outDragDx, float* outDragDy, bool* outDraggingWorld);
+    void  (__cdecl* pushCustomHelpToast)(const char* titleUtf8, const char* bodyUtf8,
+                                         uint8_t tone, uint32_t durationMs);
+    bool  (__cdecl* popTypedChar)(uint32_t* outCodepoint);
+
+    // Aligned multi-line layout & pluggable .gxt / lang\*.ini localization (v7)
+    void  (__cdecl* drawWrappedTextAligned)(float x, float y, float maxW, const char* utf8,
+                                            uint8_t role, float fontPx, uint8_t align,
+                                            uint32_t rgba, float lineGapPx);
+    int   (__cdecl* measureWrappedBounds)(float maxW, const char* utf8, uint8_t role,
+                                          float fontPx, float lineGapPx,
+                                          float* outMaxLineW, float* outTotalH);
+    const char* (__cdecl* translateText)(const char* engKey, const char* rusFallback, const char* engFallback);
+    int   (__cdecl* getLanguageCount)();
+    bool  (__cdecl* getLanguageInfo)(int idx, char* outCode, int codeCap, char* outNameUtf8, int nameCap);
+    const char* (__cdecl* getActiveLanguageCode)();
+    const char* (__cdecl* getConfiguredLanguageCode)();
+    void  (__cdecl* setLanguageCode)(const char* code, bool persistIni);
 };
 
 using FnBoolNoArgs  = bool(__cdecl*)();
@@ -41,7 +177,6 @@ struct PanelClaim {
     FnBoolNoArgs isActiveFn;
 };
 
-// Generic extensible Phone Addon entry (section: 0=Main App, 1=Contact, 2=Quick Action)
 struct PhoneAddonEntry {
     char         id[32];
     char         labelRus[64];
@@ -58,46 +193,54 @@ struct SharedBus {
     uint32_t magic;
     uint32_t version;
 
+    // --- 0. Unified Dear ImGui Host Bridge (owned by GTA5UIKit.asi) ---
+    ImGuiApi* imguiApi;
+
     // --- 1. Global UI Kit Theme, Config & Input Priority ---
     bool     uiKitInstalled;
     bool     useRussian;
+    bool     autoLanguage;
+    char     activeLangCode[16];
     bool     useMph;
     bool     restyleVanillaMenus;
     bool     restyleHelpBoxes;
+    bool     restyleHud;
+    bool     restyleSubtitles;
+    bool     restyleLoadingScreen;
     float    uiScale;
-    char     coopProfileName[48]; // Optional profile override for SA-COOP per-player storage
-    uint32_t menuInputUnlockMs;   // Cross-DLL debounce after switching between menus
-    uint32_t postCloseShieldMs;   // Brief shield after closing a menu so LMB/RMB/Esc don't bleed
-    bool     storyPhonePriority;  // Priority 1: native GTA SA story phone call ringing/active
-    bool     vanillaMenuOpen;     // Priority 2: unclaimed vanilla CMenuSystem driven by GTA5UIKit
+    char     coopProfileName[48];
+    uint32_t menuInputUnlockMs;
+    uint32_t postCloseShieldMs;
+    bool     storyPhonePriority;
+    bool     vanillaMenuOpen;
 
-    // --- 2. Panel Claim Table (Prevents vanilla restyler from overlapping custom shops) ---
+    // --- 2. Panel Claim Table ---
     int        panelClaimCount;
     PanelClaim panelClaims[MAX_PANEL_CLAIMS];
 
     // --- 3. Phone Module Registration ---
     bool         phoneInstalled;
-    int          phoneKey;               // Configured phone hotkey (default VK_F6)
+    int          phoneKey;
     FnBoolNoArgs phoneIsOpen;
     FnVoidNoArgs phoneClose;
     FnVoidNoArgs phoneReturnToMain;
 
     // --- 4. Garage / Mechanic / Dealership Registration ---
     bool         garageInstalled;
-    FnVoidBool   garageOpenMechanic;     // (bool fromPhone)
-    FnVoidBool   garageOpenDealership;   // (bool fromPhone)
-    FnVoidBool   garageOpenInsurance;    // (bool fromPhone)
+    FnVoidBool   garageOpenMechanic;
+    FnVoidBool   garageOpenDealership;
+    FnVoidBool   garageOpenInsurance;
     FnBoolNoArgs garageIsAnyMenuOpen;
     FnIntNoArgs  garageGetOwnedCount;
     FnIntNoArgs  garageGetWreckedCount;
 
     // --- 5. Food & Spare Armor Inventory Registration ---
     bool          inventoryInstalled;
-    FnVoidBoolInt inventoryOpenMenu;         // (bool fromPhone, int tab: 0=All, 1=Food, 2=Armor)
+    FnVoidBoolInt inventoryOpenMenu;
     FnBoolNoArgs  inventoryIsMenuOpen;
-    FnIntInt      inventoryGetArmorCount;    // (int tier: 0..3)
-    FnIntInt      inventoryGetArmorMax;      // (int tier: 0..3) -> max possible at current free space
-    FnBoolIntInt  inventoryAddArmor;         // (int tier: 0..3, int delta)
+    FnIntInt      inventoryGetArmorCount;
+    FnIntInt      inventoryGetArmorMax;
+    FnBoolIntInt  inventoryAddArmor;
     FnIntNoArgs   inventoryGetTotalFood;
     FnIntNoArgs   inventoryGetArmorUsedCap;
     FnIntNoArgs   inventoryGetArmorMaxCap;
@@ -108,7 +251,7 @@ struct SharedBus {
     bool          weaponsInstalled;
     FnBoolNoArgs  weaponsIsAnyMenuOpen;
     FnIntNoArgs   weaponsGetOwnedCount;
-    FnVoidCharInt weaponsGetSummary;     // (char* outUtf8, int bufSize)
+    FnVoidCharInt weaponsGetSummary;
 
     // --- 7. Progression / Rank System Registration ---
     bool          progressionInstalled;
@@ -117,8 +260,8 @@ struct SharedBus {
     int           playerLevelXp;
     int           playerNextLevelXp;
     FnBoolNoArgs  progressionIsMenuOpen;
-    FnVoidBool    progressionOpenMenu;   // (bool fromPhone)
-    FnVoidNoArgs  progressionPulseHud;   // briefly reveal top XP bar HUD
+    FnVoidBool    progressionOpenMenu;
+    FnVoidNoArgs  progressionPulseHud;
 
     // --- 8. Generic Third-Party Phone Addons ---
     int             phoneAddonCount;
@@ -127,19 +270,23 @@ struct SharedBus {
 
 inline void InitBusDefaults(SharedBus* bus) {
     std::memset(bus, 0, sizeof(SharedBus));
-    bus->magic               = BUS_MAGIC;
-    bus->version             = BUS_VERSION;
-    bus->useRussian          = true;
-    bus->useMph              = true;
-    bus->uiScale             = 1.0f;
-    bus->restyleVanillaMenus = true;
-    bus->restyleHelpBoxes    = true;
-    bus->phoneKey            = VK_F6;
-    bus->playerRank          = 1;
-    bus->playerNextLevelXp   = 200;
+    bus->magic                = BUS_MAGIC;
+    bus->version              = BUS_VERSION;
+    bus->useRussian           = false;
+    bus->autoLanguage         = true;
+    std::strcpy(bus->activeLangCode, "en");
+    bus->useMph               = true;
+    bus->uiScale              = 1.0f;
+    bus->restyleVanillaMenus  = true;
+    bus->restyleHelpBoxes     = true;
+    bus->restyleHud           = true;
+    bus->restyleSubtitles     = true;
+    bus->restyleLoadingScreen = true;
+    bus->phoneKey             = VK_F6;
+    bus->playerRank           = 1;
+    bus->playerNextLevelXp    = 200;
 }
 
-// Process-scoped shared memory pointer holder (immune to DLL load order or renaming!)
 inline SharedBus* GetBus() {
     static SharedBus* s_bus = nullptr;
     if (s_bus) return s_bus;
@@ -172,9 +319,15 @@ inline SharedBus* GetBus() {
     if (!alreadyExists || bus->magic != BUS_MAGIC || bus->version != BUS_VERSION) {
         InitBusDefaults(bus);
     }
-    // Keep hMap open for the process lifetime so the shared view stays alive across all ASIs!
     s_bus = bus;
     return s_bus;
+}
+
+inline ImGuiApi* GetImGui() {
+    if (SharedBus* b = GetBus(); b && b->imguiApi && b->imguiApi->isReady) {
+        return b->imguiApi;
+    }
+    return nullptr;
 }
 
 inline void RegisterPanelClaim(const char* titlePrefix, FnBoolNoArgs isActiveFn = nullptr) {

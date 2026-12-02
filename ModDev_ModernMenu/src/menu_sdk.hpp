@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 #include "sa_sdk.hpp"
+#include "mod_bus.hpp"
+#include "integrations/mskl_rus.hpp"
 
 // ============================================================================
 // Verified GTA SA 1.0 US (Hoodlum) Frontend Menu SDK (CMenuManager @ 0x00BA6748)
@@ -310,6 +312,11 @@ inline void DrawTitleBackgroundArt(uint8_t* mm, float sw, float sh) {
         }
     }
     if (!tex) return;
+    if (auto* api = modbus::GetImGui()) {
+        api->setLayer(static_cast<int32_t>(modbus::UiLayer::FrontendMenu));
+        api->drawRwTexture(tex, 0.0f, 0.0f, sw, sh, 0xFFFFFFFFu, 0.0f);
+        return;
+    }
     sa::CRect fullRect{-4.0f, sh + 4.0f, sw + 4.0f, -4.0f};
     sa::CRGBA tint{255, 255, 255, 255};
     sa::DrawSpriteTexture(tex, fullRect, tint);
@@ -326,7 +333,9 @@ inline std::string ReadGxtKey8(const char key8[8]) {
 inline std::string GetGxtText(const char* key) {
     if (!key || !key[0]) return "";
     const char* s = sa::TextGet(key);
-    return (s && s[0]) ? std::string(s) : "";
+    if (!s || !s[0]) return "";
+    const bool useRus = modbus::GetBus() ? modbus::GetBus()->useRussian : true;
+    return integrations::mskl::DecodeGameTextToUtf8(s, useRus);
 }
 
 // Save Slot Info (0..7) verified against 0x00C16EBC, 0x00619030 & 0x00618D00

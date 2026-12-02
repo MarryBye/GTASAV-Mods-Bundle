@@ -21,9 +21,10 @@ FnVoid        g_origWeaponEffectsRender = nullptr;
 FnClumpRender g_origClumpRenderRight    = nullptr;
 FnClumpRender g_origClumpRenderLeft     = nullptr;
 
-bool                 g_previewActive   = false;
-uint32_t             g_previewWeaponId = 0;
+bool                 g_previewActive    = false;
+uint32_t             g_previewWeaponId  = 0;
 wdata::WeaponLoadout g_previewLoadout{};
+int32_t              g_previewObjHandle = -1;
 
 // Captured exact live hand LTM matrices from CVisibilityPlugins::RenderWeaponPedsForPC!
 // Supports BOTH single-hand weapons (count=1) AND Hitman Dual-Wield (right + left hand, count=2)!
@@ -234,10 +235,20 @@ void RenderAttachmentsAndLaser() {
     if (!sa::IsPedValid(ped)) return;
     if (ped->IsInVehicle() && !sa::camera::IsAimingWeaponCam()) return;
 
-    sa::CWeapon* active = ped->GetActiveWeapon();
-    if (!active || active->m_nType == 0) return;
+    // Showcase mode in Ammu-Nation: attach 3D weapon mods directly to the floating rotating 3D weapon CObject!
+    sa::CEntity* showcaseObj = (g_previewActive && g_previewObjHandle > 0)
+                                   ? sa::GetObjectFromHandle(g_previewObjHandle)
+                                   : nullptr;
 
-    uint32_t wid = active->m_nType;
+    uint32_t wid = 0;
+    if (showcaseObj && g_previewWeaponId != 0) {
+        wid = g_previewWeaponId;
+    } else {
+        sa::CWeapon* active = ped->GetActiveWeapon();
+        if (!active || active->m_nType == 0) return;
+        wid = active->m_nType;
+    }
+
     const wdata::WeaponDef* def = wdata::FindDef(wid);
     if (!def || def->supportMask == 0) return;
 
@@ -251,22 +262,30 @@ void RenderAttachmentsAndLaser() {
     if (!cleanL.HasAnyMod()) return;
     L = &cleanL;
 
-    void* clump = ped->GetWeaponClump();
-    if (!clump) return;
-
-    // Gather 1 matrix for normal guns, OR 2 matrices (Right + Left Hand!) for Dual-Wield Hitman weapons!
+    // Gather 1 matrix for normal guns / showcase object, OR 2 matrices (Right + Left Hand!) for Dual-Wield Hitman weapons!
     sa::CMatrix ltms[2];
     int ltmCount = 0;
-    if (g_capturedLtmCount > 0 && (sa::GetTimeMs() - g_capturedFrameMs <= 100)) {
-        ltmCount = std::min(g_capturedLtmCount, 2);
-        for (int i = 0; i < ltmCount; ++i) ltms[i] = g_capturedLtms[i];
+    if (showcaseObj) {
+        if (const sa::CMatrix* objMat = showcaseObj->GetMatrix()) {
+            ltms[0]  = *objMat;
+            ltmCount = 1;
+        } else {
+            return;
+        }
     } else {
-        void* frame = sa::rw::GetClumpFrame(clump);
-        if (!frame) return;
-        const sa::CMatrix* fallbackLtm = sa::rw::FrameGetLTM(frame);
-        if (!fallbackLtm) return;
-        ltms[0]  = *fallbackLtm;
-        ltmCount = 1;
+        void* clump = ped->GetWeaponClump();
+        if (!clump) return;
+        if (g_capturedLtmCount > 0 && (sa::GetTimeMs() - g_capturedFrameMs <= 100)) {
+            ltmCount = std::min(g_capturedLtmCount, 2);
+            for (int i = 0; i < ltmCount; ++i) ltms[i] = g_capturedLtms[i];
+        } else {
+            void* frame = sa::rw::GetClumpFrame(clump);
+            if (!frame) return;
+            const sa::CMatrix* fallbackLtm = sa::rw::FrameGetLTM(frame);
+            if (!fallbackLtm) return;
+            ltms[0]  = *fallbackLtm;
+            ltmCount = 1;
+        }
     }
 
     const auto& m        = def->mount;
@@ -502,10 +521,13 @@ void InstallHooks() {
     modlog::Info("[WVis] Hooked RenderEffects + Dual-Wield Right/Left weapon hands cleanly.");
 }
 
-void SetPreviewOverride(bool active, uint32_t weaponId, const wdata::WeaponLoadout& previewLoadout) {
-    g_previewActive   = active;
-    g_previewWeaponId = weaponId;
-    g_previewLoadout  = previewLoadout;
+void SetPreviewOverride(bool active, uint32_t weaponId, const wdata::WeaponLoadout& previewLoadout,
+                        int32_t previewObjHandle)
+{
+    g_previewActive    = active;
+    g_previewWeaponId  = weaponId;
+    g_previewLoadout   = previewLoadout;
+    g_previewObjHandle = active ? previewObjHandle : -1;
 }
 
 } // namespace wvis

@@ -74,10 +74,16 @@ uint32_t              g_activeWeaponId = 0;
 ModSlot               g_activeModSlot  = ModSlot::Muzzle;
 
 bool     g_inspectCamActive   = false;
-float    g_camOrbitAngle      = 0.0f;
-float    g_camDefaultOrbit    = 0.0f;
-float    g_inspectDist        = 1.25f;
-bool     g_camOrbitInited     = false;
+float    g_inspectDist        = 0.78f;
+float    g_objYawDeg          = 0.0f;
+float    g_objPitchDeg        = 0.0f;
+float    g_baseYawDeg         = 0.0f;
+int32_t  g_previewObjHandle   = -1;
+int32_t  g_previewObjModelId  = 0;
+uint32_t g_previewObjWeaponId = 0;
+sa::CVector g_showcaseAnchor{};
+sa::CVector g_showcaseFwd{0.0f, 1.0f, 0.0f};
+sa::CVector g_showcaseRight{1.0f, 0.0f, 0.0f};
 
 std::vector<const wdata::WeaponDef*> g_catWeapons;
 std::vector<ModSlot>                 g_modSlots;
@@ -261,32 +267,121 @@ wdata::WeaponLoadout BuildPreviewLoadout(uint32_t weaponId) {
     return L;
 }
 
+void DestroyPreviewWeaponObject() {
+    if (g_previewObjHandle > 0) {
+        sa::ScriptCmd(0x0108).Int(g_previewObjHandle).Run(); // DELETE_OBJECT
+        g_previewObjHandle = -1;
+    }
+    if (g_previewObjModelId > 0) {
+        sa::ScriptCmd(0x0249).Int(g_previewObjModelId).Run(); // MARK_MODEL_AS_NO_LONGER_NEEDED
+        g_previewObjModelId = 0;
+    }
+    g_previewObjWeaponId = 0;
+}
+
+void EnsurePreviewWeaponObject(const sa::CPed* ped, uint32_t weaponId) {
+    const wdata::WeaponDef* def = wdata::FindDef(weaponId);
+    if (!def || def->modelId <= 0 || !sa::IsPedValid(ped)) {
+        DestroyPreviewWeaponObject();
+        return;
+    }
+    if (g_previewObjHandle > 0 && g_previewObjWeaponId == weaponId &&
+        sa::GetObjectFromHandle(g_previewObjHandle) != nullptr)
+    {
+        return;
+    }
+
+    DestroyPreviewWeaponObject();
+    sa::ScriptCmd(0x0247).Int(def->modelId).Run(); // REQUEST_MODEL
+    sa::LoadAllRequestedModels(false);
+
+    sa::CVector objPos = g_showcaseAnchor;
+    int32_t handle = 0;
+    sa::ScriptCmd(0x09A2) // CREATE_OBJECT_NO_OFFSET
+        .Int(def->modelId)
+        .Float(objPos.x).Float(objPos.y).Float(objPos.z)
+        .Out(handle).Run();
+
+    if (handle > 0) {
+        sa::ScriptCmd(0x0382).Int(handle).Int(0).Run(); // SET_OBJECT_COLLISION false
+        sa::ScriptCmd(0x0453).Int(handle).Float(g_objPitchDeg).Float(0.0f).Float(g_objYawDeg).Run(); // SET_OBJECT_ROTATION
+        // CRITICAL: Match active interior area code so Ammu-Nation interiors never cull the 3D weapon model!
+        if (auto* obj = sa::GetObjectFromHandle(handle)) {
+            reinterpret_cast<uint8_t*>(obj)[0x2F] = static_cast<uint8_t>(sa::GetActiveInterior());
+        }
+        g_previewObjHandle   = handle;
+        g_previewObjModelId  = def->modelId;
+        g_previewObjWeaponId = weaponId;
+    }
+}
+
+void InitShowcaseAnchor(const sa::CPed* ped) {
+    // Anchor the floating 3D weapon in guaranteed unobstructed space right in front of the active Ammu-Nation camera!
+    const auto* camMat = *reinterpret_cast<const sa::CMatrix* const*>(0x00B6F03C);
+    sa::CVector origin{};
+    sa::CVector fwd{0.0f, 1.0f, 0.0f};
+    if (camMat) {
+        origin = camMat->pos;
+        fwd    = camMat->up; // GTA SA CMatrix: up (+Y) is forward
+    } else if (sa::IsPedValid(ped)) {
+        origin = ped->GetPosition();
+        origin.z += 0.56f;
+        fwd    = ped->GetForward();
+    }
+    float fl = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y);
+    if (fl < 0.01f) { fwd = {0.0f, 1.0f, 0.0f}; fl = 1.0f; }
+    g_showcaseFwd   = {fwd.x / fl, fwd.y / fl, 0.0f};
+    g_showcaseRight = {g_showcaseFwd.y, -g_showcaseFwd.x, 0.0f};
+    g_showcaseAnchor = {
+        origin.x + g_showcaseFwd.x * 0.92f + g_showcaseRight.x * 0.14f,
+        origin.y + g_showcaseFwd.y * 0.92f + g_showcaseRight.y * 0.14f,
+        origin.z - 0.04f
+    };
+    g_baseYawDeg       = std::atan2(-g_showcaseFwd.x, g_showcaseFwd.y) * (180.0f / 3.14159265f) + 90.0f;
+    g_objYawDeg        = g_baseYawDeg;
+    g_objPitchDeg      = 0.0f;
+    g_inspectDist      = 0.62f;
+    g_inspectCamActive = true;
+}
+
 void UpdateVisualPreview() {
-    if (g_shopActive && (g_screen == Screen::WeaponMods || g_screen == Screen::ModSlotOptions) && g_activeWeaponId != 0) {
-        wvis::SetPreviewOverride(true, g_activeWeaponId, BuildPreviewLoadout(g_activeWeaponId));
+    uint32_t previewWid = 0;
+    if (g_shopActive) {
+        if ((g_screen == Screen::WeaponMods || g_screen == Screen::ModSlotOptions) && g_activeWeaponId != 0) {
+            previewWid = g_activeWeaponId;
+        } else if (g_screen == Screen::WeaponList && g_weapCursor >= 0 &&
+                   g_weapCursor < static_cast<int>(g_catWeapons.size())) {
+            previewWid = g_catWeapons[g_weapCursor]->id;
+        }
+    }
+
+    if (previewWid != 0) {
+        sa::CPed* ped = sa::FindPlayerPed(0);
+        if (!g_inspectCamActive && sa::IsPedValid(ped)) {
+            InitShowcaseAnchor(ped);
+        }
+        EnsurePreviewWeaponObject(ped, previewWid);
+        wvis::SetPreviewOverride(true, previewWid, BuildPreviewLoadout(previewWid), g_previewObjHandle);
     } else {
+        DestroyPreviewWeaponObject();
         wdata::WeaponLoadout empty{};
-        wvis::SetPreviewOverride(false, 0, empty);
+        wvis::SetPreviewOverride(false, 0, empty, -1);
     }
 }
 
 void BeginInspectCam(const sa::CPed* ped) {
     if (!sa::IsPedValid(ped)) return;
-    if (!g_camOrbitInited) {
-        sa::CVector fwd   = ped->GetForward();
-        g_camDefaultOrbit = std::atan2(fwd.y, fwd.x) - 0.35f;
-        g_camOrbitAngle   = g_camDefaultOrbit;
-        g_inspectDist     = 1.25f;
-        g_camOrbitInited  = true;
+    if (!g_inspectCamActive) {
+        InitShowcaseAnchor(ped);
     }
-    g_inspectCamActive = true;
+    UpdateVisualPreview();
 }
 
 void EndInspectCam() {
+    DestroyPreviewWeaponObject();
     if (g_inspectCamActive) {
         g_inspectCamActive = false;
-        g_camOrbitInited   = false;
-        g_inspectDist      = 1.25f;
+        g_inspectDist      = 0.78f;
         sa::ScriptCmd(0x02EB).Run();
     }
 }
@@ -336,6 +431,7 @@ void HandleSelect() {
             g_weapCursor = 0;
             RebuildCategoryWeapons();
             g_screen = Screen::WeaponList;
+            UpdateVisualPreview();
         }
         return;
     }
@@ -547,14 +643,15 @@ void HandleBack() {
         return;
     }
     if (g_screen == Screen::WeaponMods) {
-        EndInspectCam();
         g_screen = Screen::WeaponList;
         UpdateVisualPreview();
         sa::PlayFrontendSound(sa::SFX_BACK);
         return;
     }
     if (g_screen == Screen::WeaponList || g_screen == Screen::ArmorShop) {
+        EndInspectCam();
         g_screen = Screen::Categories;
+        UpdateVisualPreview();
         sa::PlayFrontendSound(sa::SFX_BACK);
         return;
     }
@@ -562,7 +659,7 @@ void HandleBack() {
 }
 
 void ProcessMenuInput() {
-    auto in = ui::ListInput().Poll(true);
+    auto in = ui::ListInput().Poll(true, true, g_inspectCamActive);
 
     int* curPtr = nullptr;
     int  count  = 0;
@@ -583,7 +680,9 @@ void ProcessMenuInput() {
     if (curPtr && count > 0) {
         if (ui::ListInput().ApplyToCursor(*curPtr, count, in)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
-            if (g_screen == Screen::ModSlotOptions) UpdateVisualPreview();
+            if (g_screen == Screen::WeaponList || g_screen == Screen::ModSlotOptions) {
+                UpdateVisualPreview();
+            }
         }
     }
 
@@ -779,25 +878,48 @@ void PostScriptsTick() {
     if (!g_shopActive || sa::IsPauseMenuActive() || sa::IsCutsceneRunning()) return;
 
     if (g_inspectCamActive) {
-        sa::CPed* ped = sa::FindPlayerPed(0);
-        if (sa::IsPedValid(ped)) {
-            float dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
-            auto cam = ui::ListInputController::PollCamera(dt, 1.75f, 1.35f);
-            g_camOrbitAngle += cam.orbitDelta;
-            g_inspectDist = std::clamp(g_inspectDist + cam.zoomDelta, 0.85f, 2.00f);
-            if (cam.resetCam) {
-                g_inspectDist   = 1.25f;
-                g_camOrbitAngle = g_camDefaultOrbit;
-            }
+        float dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
+        auto cam = ui::ListInputController::PollCamera(dt, 1.75f, 0.95f);
 
-            sa::CVector p = ped->GetPosition();
-            float camX = p.x + std::cos(g_camOrbitAngle) * g_inspectDist;
-            float camY = p.y + std::sin(g_camOrbitAngle) * g_inspectDist;
-            float camZ = p.z + 0.32f;
-
-            sa::ScriptCmd(0x015F).Float(camX).Float(camY).Float(camZ).Float(0.0f).Float(0.0f).Float(0.0f).Run();
-            sa::ScriptCmd(0x0160).Float(p.x).Float(p.y).Float(p.z + 0.14f).Int(2).Run();
+        // Rotate the 3D weapon model ITSELF when holding LMB and dragging outside the menu!
+        if (cam.orbitDelta != 0.0f) {
+            g_objYawDeg += cam.orbitDelta * (180.0f / 3.14159265f);
+        } else if (!cam.isDragging) {
+            // Subtle slow showcase sway/spin when idle
+            g_objYawDeg += dt * 14.0f;
         }
+        if (cam.pitchDelta != 0.0f) {
+            g_objPitchDeg = std::clamp(g_objPitchDeg + cam.pitchDelta * (180.0f / 3.14159265f), -55.0f, 55.0f);
+        }
+        if (cam.zoomDelta != 0.0f) {
+            g_inspectDist = std::clamp(g_inspectDist + cam.zoomDelta * 0.55f, 0.32f, 1.20f);
+        }
+        if (cam.resetCam) {
+            g_inspectDist = 0.62f;
+            g_objYawDeg   = g_baseYawDeg;
+            g_objPitchDeg = 0.0f;
+        }
+
+        if (auto* obj = (g_previewObjHandle > 0) ? sa::GetObjectFromHandle(g_previewObjHandle) : nullptr) {
+            reinterpret_cast<uint8_t*>(obj)[0x2F] = static_cast<uint8_t>(sa::GetActiveInterior()); // Keep visible inside Ammu-Nation interior!
+            sa::ScriptCmd(0x01BC) // SET_OBJECT_COORDINATES
+                .Int(g_previewObjHandle)
+                .Float(g_showcaseAnchor.x).Float(g_showcaseAnchor.y).Float(g_showcaseAnchor.z).Run();
+            sa::ScriptCmd(0x0453) // SET_OBJECT_ROTATION (rotates weapon model directly!)
+                .Int(g_previewObjHandle)
+                .Float(g_objPitchDeg).Float(0.0f).Float(g_objYawDeg).Run();
+        }
+
+        // Fixed immersive showcase camera looking at the floating weapon (shifted slightly left so weapon frames right of menu)
+        float camX = g_showcaseAnchor.x - g_showcaseFwd.x * g_inspectDist;
+        float camY = g_showcaseAnchor.y - g_showcaseFwd.y * g_inspectDist;
+        float camZ = g_showcaseAnchor.z + 0.03f;
+        float lookX = g_showcaseAnchor.x - g_showcaseRight.x * (g_inspectDist * 0.20f);
+        float lookY = g_showcaseAnchor.y - g_showcaseRight.y * (g_inspectDist * 0.20f);
+        float lookZ = g_showcaseAnchor.z;
+
+        sa::ScriptCmd(0x015F).Float(camX).Float(camY).Float(camZ).Float(0.0f).Float(0.0f).Float(0.0f).Run();
+        sa::ScriptCmd(0x0160).Float(lookX).Float(lookY).Float(lookZ).Int(2).Run();
     }
 }
 
@@ -911,8 +1033,9 @@ void Render2D() {
         const auto& cinfo = kCategories[std::clamp(g_catCursor, 0, kCategoryCount - 1)];
         menu.SetTitle(ui::Loc(cinfo.rus, cinfo.eng))
             .SetColumns(ui::Loc("ОРУЖИЕ", "WEAPON"), ui::Loc("ЦЕНА", "STATUS"))
-            .SetFooter(ui::StandardFooter("Выбрать", "Select", "Назад", "Back"))
+            .SetFooter(ui::StandardFooter("Выбрать", "Select", "Назад", "Back", "ЛКМ Вращ., Колесо Зум", "LMB Rotate, Wheel Zoom"))
             .SetSelected(g_weapCursor);
+        ui::PushStandardHints("Выбрать", "Select", "Назад", "Back", true, false, false);
 
         for (const auto* def : g_catWeapons) {
             std::string left = ui::Loc(def->nameRus, def->nameEng);
@@ -931,8 +1054,9 @@ void Render2D() {
         const auto& L = wstore::Store().Get(g_activeWeaponId);
         menu.SetTitle(def ? ui::Loc(def->nameRus, def->nameEng) : ui::Loc("ОРУЖИЕ", "WEAPON"))
             .SetColumns(ui::Loc("МОДУЛИ И ПАТРОНЫ", "MODS & AMMO"), ui::Loc("СТАТУС", "STATUS"))
-            .SetFooter(ui::StandardFooter("Выбрать", "Select", "Назад", "Back", "Q/E Кам., Z/X Прибл.", "Q/E Cam, Z/X Zoom"))
+            .SetFooter(ui::StandardFooter("Выбрать", "Select", "Назад", "Back", "ЛКМ Вращ., Колесо Зум", "LMB Rotate, Wheel Zoom"))
             .SetSelected(g_modCursor);
+        ui::PushStandardHints("Выбрать", "Select", "Назад", "Back", true, false, false);
 
         int curAmmo = def ? wstore::Store().GetWeaponAmmo(ped, def) : 0;
         for (ModSlot slot : g_modSlots) {
@@ -963,8 +1087,9 @@ void Render2D() {
     } else if (g_screen == Screen::ModSlotOptions) {
         menu.SetTitle(ModSlotTitle(g_activeModSlot))
             .SetColumns(ui::Loc("ВАРИАНТ", "PART"), ui::Loc("ЦЕНА", "PRICE"))
-            .SetFooter(ui::StandardFooter("Установить", "Equip", "Назад", "Back", "Q/E Кам., Z/X Прибл.", "Q/E Cam, Z/X Zoom"))
+            .SetFooter(ui::StandardFooter("Установить", "Equip", "Назад", "Back", "ЛКМ Вращ., Колесо Зум", "LMB Rotate, Wheel Zoom"))
             .SetSelected(g_optCursor);
+        ui::PushStandardHints("Установить", "Equip", "Назад", "Back", true, false, false);
 
         for (const auto& opt : g_slotOptions) {
             if (opt.equipped) {

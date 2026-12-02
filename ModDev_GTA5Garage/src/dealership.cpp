@@ -323,6 +323,7 @@ int32_t  g_previewVehHandle     = -1;
 int32_t  g_previewModelId       = 0;
 float    g_camAngle             = 0.75f;
 float    g_camDist              = 5.8f;
+float    g_camHeightOff         = 1.45f;
 
 bool     g_blipsPlaced          = false;
 int32_t  g_siteBlips[3]         = {0, 0, 0};
@@ -594,11 +595,13 @@ void UpdateShowroomCamera() {
     float dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
     auto cam = ui::ListInputController::PollCamera(dt, 1.45f, 2.6f);
     if (cam.orbitDelta != 0.0f) g_camAngle += cam.orbitDelta;
-    else                        g_camAngle += dt * 0.22f; // gentle showroom turntable rotation
+    else if (!cam.isDragging)   g_camAngle += dt * 0.22f; // gentle showroom turntable rotation
+    if (cam.pitchDelta != 0.0f) g_camHeightOff = std::clamp(g_camHeightOff + cam.pitchDelta * 2.5f, 0.55f, 3.30f);
     if (cam.zoomDelta != 0.0f)  g_camDist = std::clamp(g_camDist + cam.zoomDelta, 3.2f, 9.5f);
     if (cam.resetCam) {
-        g_camDist  = 5.8f;
-        g_camAngle = 0.75f;
+        g_camDist      = 5.8f;
+        g_camAngle     = 0.75f;
+        g_camHeightOff = 1.45f;
     }
 
     sa::CVector focus{site.px, site.py, site.pz + 0.45f};
@@ -609,14 +612,14 @@ void UpdateShowroomCamera() {
 
     float camX = focus.x + std::cos(g_camAngle) * g_camDist;
     float camY = focus.y + std::sin(g_camAngle) * g_camDist;
-    float camZ = focus.z + 1.45f;
+    float camZ = focus.z + g_camHeightOff;
 
     sa::ScriptCmd(0x015F).Float(camX).Float(camY).Float(camZ).Float(0.0f).Float(0.0f).Float(0.0f).Run();
     sa::ScriptCmd(0x0160).Float(focus.x).Float(focus.y).Float(focus.z).Int(2).Run();
 }
 
 void HandleMenuInput() {
-    auto in = ui::ListInput().Poll(true);
+    auto in = ui::ListInput().Poll(true, true, !g_remoteMode);
     const bool up     = in.up;
     const bool down   = in.down;
     const bool left   = in.left;
@@ -819,7 +822,7 @@ void Render2D() {
             .SetFooter(g_remoteMode
                            ? ui::StandardFooter("Купить", "Buy", "Назад", "Back", "A/D Цвет", "A/D Color")
                            : ui::StandardFooter("Купить", "Buy", "Назад", "Back",
-                                                "A/D Цвет, Q/E Кам., Z/X Прибл.", "A/D Color, Q/E Cam, Z/X Zoom"))
+                                                "A/D Цвет, ЛКМ Кам., Колесо Зум", "A/D Color, LMB Cam, Wheel Zoom"))
             .SetSelected(g_vehCursor);
 
         for (const auto* cv : g_catList) {

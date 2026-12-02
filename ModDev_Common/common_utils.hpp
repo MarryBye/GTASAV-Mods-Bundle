@@ -74,7 +74,7 @@ inline void IniWriteString(const char* path, const char* section, const char* ke
 // ----------------------------------------------------------------------------
 inline std::string FormatPrice(int price, bool useRus) {
     if (price <= 0) {
-        return useRus ? integrations::mskl::ToGameRussian("Бесплатно") : std::string("Free");
+        return useRus ? std::string("Бесплатно") : std::string("Free");
     }
     char buf[32];
     std::snprintf(buf, sizeof(buf), "$%d", price);

@@ -1,0 +1,1893 @@
+#include "imgui_host.hpp"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
+#include <windows.h>
+#include <windowsx.h>
+#include <d3d9.h>
+
+#include "imgui.h"
+#include "imgui_impl_dx9.h"
+#include "imgui_impl_win32.h"
+
+#include "common_utils.hpp"
+#include "integrations/mskl_rus.hpp"
+#include "integrations/sacoop.hpp"
+#include "integrations/widescreen_fix.hpp"
+#include "log.hpp"
+#include "mod_bus.hpp"
+#include "sa_sdk.hpp"
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+namespace uikit_imgui {
+
+namespace {
+
+using FnReset   = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+using FnPresent = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
+
+IDirect3DDevice9* g_device        = nullptr;
+void**            g_vtable        = nullptr;
+FnReset           g_origReset     = nullptr;
+FnPresent         g_origPresent   = nullptr;
+HWND              g_hwnd          = nullptr;
+WNDPROC           g_origWndProc   = nullptr;
+bool              g_imguiReady    = false;
+bool              g_hooksInstalled= false;
+bool              g_shuttingDown  = false;
+
+// Unicode TTF fonts (loaded once on ImGui init)
+ImFont* g_fontRegular  = nullptr;
+ImFont* g_fontBold     = nullptr;
+ImFont* g_fontTitle    = nullptr;
+ImFont* g_fontSubtitle = nullptr;
+ImFont* g_fontMono     = nullptr;
+
+// ============================================================================
+// Pluggable Localization (Auto .gxt Detection + Dynamic lang\*.ini Packs)
+// ============================================================================
+struct LangPack {
+    std::string code;         // e.g. "auto", "en", "ru", "uk", "de", ...
+    std::string displayName;  // e.g. "Auto (Game)", "English", "Русский", "Українська"
+    int         gameLangId = -1; // Optional GTA SA m_nPrefsLanguage mapping (0..4, -1 = none)
+    std::unordered_map<std::string, std::string> strings;
+};
+
+std::string           g_moduleDir;
+std::string           g_iniPath;
+std::vector<LangPack> g_langPacks;
+std::string           g_configuredLang = "auto";
+std::string           g_resolvedLang   = "en";
+int                   g_activePackIdx  = -1;
+uint32_t              g_lastLangSyncMs = 0;
+
+std::string ToLowerAscii(std::string s) {
+    for (char& ch : s) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return s;
+}
+
+std::string TrimStr(std::string s) {
+    size_t a = 0;
+    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+    size_t b = s.size();
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+    return s.substr(a, b - a);
+}
+
+std::string NormalizeLangCode(const char* raw) {
+    if (!raw || !raw[0]) return "auto";
+    std::string c = ToLowerAscii(TrimStr(raw));
+    if (c == "rus" || c == "russian") return "ru";
+    if (c == "eng" || c == "english") return "en";
+    if (c == "auto" || c == "game" || c == "default") return "auto";
+    return c;
+}
+
+void LoadLangIniFile(const std::string& path, LangPack& pack) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open()) return;
+    std::string section;
+    std::string line;
+    bool firstLine = true;
+    while (std::getline(f, line)) {
+        if (firstLine) {
+            firstLine = false;
+            if (line.size() >= 3 &&
+                static_cast<unsigned char>(line[0]) == 0xEF &&
+                static_cast<unsigned char>(line[1]) == 0xBB &&
+                static_cast<unsigned char>(line[2]) == 0xBF)
+            {
+                line.erase(0, 3);
+            }
+        }
+        std::string t = TrimStr(line);
+        if (t.empty() || t[0] == ';' || t[0] == '#') continue;
+        if (t.front() == '[' && t.back() == ']') {
+            section = ToLowerAscii(TrimStr(t.substr(1, t.size() - 2)));
+            continue;
+        }
+        size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = TrimStr(t.substr(0, eq));
+        std::string val = TrimStr(t.substr(eq + 1));
+        if (key.empty()) continue;
+
+        if (section == "meta") {
+            std::string lk = ToLowerAscii(key);
+            if (lk == "name" && !val.empty()) {
+                pack.displayName = val;
+            } else if (lk == "gamelangid") {
+                pack.gameLangId = std::atoi(val.c_str());
+            }
+        } else if (section == "strings" || section.empty()) {
+            // Convert escaped \n to ~n~ so custom translations wrap cleanly
+            std::string unesc;
+            unesc.reserve(val.size());
+            for (size_t i = 0; i < val.size(); ++i) {
+                if (val[i] == '\\' && i + 1 < val.size() && val[i + 1] == 'n') {
+                    unesc += "~n~";
+                    ++i;
+                } else {
+                    unesc.push_back(val[i]);
+                }
+            }
+            pack.strings[key] = std::move(unesc);
+        }
+    }
+}
+
+int FindLangPackIdx(const std::string& code) {
+    for (size_t i = 0; i < g_langPacks.size(); ++i) {
+        if (g_langPacks[i].code == code) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void ScanLanguageFiles() {
+    g_langPacks.clear();
+
+    // Index 0: Automatic game language detection from loaded .gxt + menu language
+    LangPack autoPack{};
+    autoPack.code        = "auto";
+    autoPack.displayName = "Auto (Game)";
+    g_langPacks.push_back(std::move(autoPack));
+
+    // Built-in baseline packs (may be enriched by lang\en.ini and lang\ru.ini)
+    LangPack enPack{};
+    enPack.code        = "en";
+    enPack.displayName = "English";
+    enPack.gameLangId  = 0;
+    g_langPacks.push_back(std::move(enPack));
+
+    LangPack ruPack{};
+    ruPack.code        = "ru";
+    ruPack.displayName = "\xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9"; // Русский
+    ruPack.gameLangId  = -1;
+    g_langPacks.push_back(std::move(ruPack));
+
+    if (!g_moduleDir.empty()) {
+        std::string langDir = g_moduleDir + "\\lang";
+        std::string pattern = langDir + "\\*.ini";
+        WIN32_FIND_DATAA fd{};
+        HANDLE hFind = FindFirstFileA(pattern.c_str(), &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                std::string fname = fd.cFileName;
+                size_t dot = fname.rfind('.');
+                if (dot == std::string::npos) continue;
+                std::string code = NormalizeLangCode(fname.substr(0, dot).c_str());
+                if (code.empty() || code == "auto") continue;
+
+                std::string fullPath = langDir + "\\" + fname;
+                int idx = FindLangPackIdx(code);
+                if (idx >= 0) {
+                    LoadLangIniFile(fullPath, g_langPacks[idx]);
+                } else {
+                    LangPack np{};
+                    np.code = code;
+                    np.displayName = code;
+                    for (char& ch : np.displayName) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                    LoadLangIniFile(fullPath, np);
+                    g_langPacks.push_back(std::move(np));
+                }
+            } while (FindNextFileA(hFind, &fd));
+            FindClose(hFind);
+        }
+    }
+    modlog::Info("[ImGuiHost] Discovered %d language entries (lang\\*.ini scanned).", static_cast<int>(g_langPacks.size()));
+}
+
+void ApplyResolvedLanguage(const std::string& resolved) {
+    g_resolvedLang  = resolved.empty() ? "en" : resolved;
+    g_activePackIdx = FindLangPackIdx(g_resolvedLang);
+    const bool isRus = (g_resolvedLang == "ru");
+
+    if (auto* bus = modbus::GetBus()) {
+        bus->useRussian   = isRus;
+        bus->autoLanguage = (g_configuredLang == "auto");
+        std::strncpy(bus->activeLangCode, g_resolvedLang.c_str(), sizeof(bus->activeLangCode) - 1);
+        bus->activeLangCode[sizeof(bus->activeLangCode) - 1] = '\0';
+    }
+}
+
+void SyncLanguageWithGame(bool forceNow = false) {
+    const uint32_t now = GetTickCount();
+    if (!forceNow && (now - g_lastLangSyncMs) < 350u) return;
+    g_lastLangSyncMs = now;
+
+    if (g_configuredLang == "auto") {
+        std::string detected = sa::hud_raw::DetectGameGxtLanguageCode();
+        if (detected != g_resolvedLang || forceNow) {
+            ApplyResolvedLanguage(detected);
+        }
+    } else if (g_resolvedLang != g_configuredLang || forceNow) {
+        ApplyResolvedLanguage(g_configuredLang);
+    }
+}
+
+// Helper: unpack our standard 0xRRGGBBAA or ABGR?
+// Convention across ImGuiApi: uint32_t rgba = (r << 24) | (g << 16) | (b << 8) | a
+inline ImU32 PackImCol(uint32_t rgba) {
+    uint8_t r = static_cast<uint8_t>((rgba >> 24) & 0xFFu);
+    uint8_t g = static_cast<uint8_t>((rgba >> 16) & 0xFFu);
+    uint8_t b = static_cast<uint8_t>((rgba >> 8)  & 0xFFu);
+    uint8_t a = static_cast<uint8_t>(rgba & 0xFFu);
+    return IM_COL32(r, g, b, a);
+}
+
+inline uint8_t AlphaOf(uint32_t rgba) {
+    return static_cast<uint8_t>(rgba & 0xFFu);
+}
+
+inline ImU32 WithAlphaIm(ImU32 col, uint8_t a) {
+    return (col & 0x00FFFFFFu) | (static_cast<ImU32>(a) << 24);
+}
+
+inline ImFont* GetFontForRole(uint8_t role) {
+    switch (static_cast<modbus::FontRole>(role)) {
+        case modbus::FontRole::Bold:     return g_fontBold     ? g_fontBold     : g_fontRegular;
+        case modbus::FontRole::Title:    return g_fontTitle    ? g_fontTitle    : (g_fontBold ? g_fontBold : g_fontRegular);
+        case modbus::FontRole::Subtitle: return g_fontSubtitle ? g_fontSubtitle : g_fontRegular;
+        case modbus::FontRole::Mono:     return g_fontMono     ? g_fontMono     : g_fontRegular;
+        default:                         return g_fontRegular;
+    }
+}
+
+// ============================================================================
+// Command Buffer (Z-Ordered Draw Queue flushed inside IDirect3DDevice9::Present)
+// ============================================================================
+enum class CmdKind : uint8_t {
+    Rect,
+    RectGrad,
+    Border,
+    Line,
+    Text,
+    WrappedText,
+    RwTexture,
+    Arc,
+    Disc,
+    Triangle,
+    VectorIcon,
+    KeyCap,
+    PushClip,
+    PopClip
+};
+
+struct DrawCmd {
+    int32_t  zLayer   = 0;
+    uint32_t seq      = 0;
+    CmdKind  kind     = CmdKind::Rect;
+    float    x = 0, y = 0, w = 0, h = 0;
+    float    a0 = 0, a1 = 0, rounding = 0, thickness = 1.0f;
+    uint32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+    uint8_t  role = 0, align = 1, iconId = 0;
+    bool     shadow = true;
+    int      steps = 16;
+    void*    rwTex = nullptr;
+    std::string text;
+};
+
+struct RectF {
+    float x, y, w, h;
+    bool Contains(float px, float py) const {
+        return px >= x && px <= (x + w) && py >= y && py <= (y + h);
+    }
+};
+
+struct RowRectF {
+    int32_t rowIdx;
+    float   x, y, w, h;
+    bool Contains(float px, float py) const {
+        return px >= x && px <= (x + w) && py >= y && py <= (y + h);
+    }
+};
+
+struct HintPillItem {
+    int32_t     actionId = 0;
+    uint8_t     iconId   = 0;
+    std::string keyText;
+    std::string label;
+};
+
+struct CustomToast {
+    std::string title;
+    std::string body;
+    uint8_t     tone       = 0;
+    uint32_t    startMs    = 0;
+    uint32_t    durationMs = 4000;
+};
+
+int32_t                   g_curLayer = static_cast<int32_t>(modbus::UiLayer::CustomMenu);
+uint32_t                  g_curSeq   = 0;
+std::vector<DrawCmd>      g_cmds;
+std::vector<RectF>        g_curMenuRects;
+std::vector<RectF>        g_prevMenuRects;
+std::vector<RowRectF>     g_curRowRects;
+std::vector<RowRectF>     g_prevRowRects;
+std::vector<HintPillItem> g_curHints;
+std::vector<int32_t>      g_clickedHints;
+CustomToast               g_customToast{};
+bool                      g_cursorRequested = false;
+bool                      g_mouseMovedFrame = false;
+int32_t                   g_hoveredRowFrame = -1;
+
+// WndProc + Mouse Input State
+float    g_mouseX            = 0.0f;
+float    g_mouseY            = 0.0f;
+float    g_prevMouseX        = 0.0f;
+float    g_prevMouseY        = 0.0f;
+float    g_wheelAccum        = 0.0f;
+float    g_wheelFrame        = 0.0f;
+bool     g_lmbDown           = false;
+bool     g_lmbPrev           = false;
+bool     g_lmbJustPressed    = false;
+bool     g_rmbDown           = false;
+bool     g_rmbPrev           = false;
+bool     g_rmbJustPressed    = false;
+bool     g_draggingWorld     = false;
+float    g_dragDx            = 0.0f;
+float    g_dragDy            = 0.0f;
+float    g_dragAccumDx       = 0.0f;
+float    g_dragAccumDy       = 0.0f;
+bool     g_overMenu          = false;
+uint32_t g_lastInputTickFrame= 0xFFFFFFFFu;
+std::vector<uint32_t> g_typedChars;
+
+// Check if cursor is inside any registered menu rect OR the bottom hint bar band
+bool IsPointOverAnyMenu(float x, float y) {
+    for (const auto& r : g_prevMenuRects) {
+        if (r.Contains(x, y)) return true;
+    }
+    return false;
+}
+
+// ============================================================================
+// Rich Text Parser & Renderer (Full Unicode UTF-8 + GTA ~r~/~g~/~y~/~w~/~n~)
+// ============================================================================
+struct TextSpan {
+    std::string text;
+    ImU32       col;
+};
+
+void ParseRichLine(std::string_view line, ImU32 baseCol, std::vector<TextSpan>& outSpans) {
+    outSpans.clear();
+    const uint8_t a = static_cast<uint8_t>((baseCol >> 24) & 0xFFu);
+    ImU32 curCol = baseCol;
+    std::string cur;
+
+    auto flush = [&]() {
+        if (!cur.empty()) {
+            outSpans.push_back({cur, curCol});
+            cur.clear();
+        }
+    };
+
+    size_t i = 0;
+    while (i < line.size()) {
+        if (line[i] == '~') {
+            size_t end = line.find('~', i + 1);
+            if (end != std::string_view::npos && (end - i) <= 24) {
+                std::string_view tok = line.substr(i + 1, end - i - 1);
+                if (tok.size() == 1) {
+                    char c = tok[0];
+                    if (c == 'r' || c == 'R')      { flush(); curCol = IM_COL32(238, 86,  86,  a); i = end + 1; continue; }
+                    else if (c == 'g' || c == 'G') { flush(); curCol = IM_COL32(110, 232, 128, a); i = end + 1; continue; }
+                    else if (c == 'b' || c == 'B') { flush(); curCol = IM_COL32(105, 178, 250, a); i = end + 1; continue; }
+                    else if (c == 'y' || c == 'Y') { flush(); curCol = IM_COL32(246, 212, 92,  a); i = end + 1; continue; }
+                    else if (c == 'w' || c == 'W' || c == 's' || c == 'S') { flush(); curCol = baseCol; i = end + 1; continue; }
+                    else if (c == 'p' || c == 'P') { flush(); curCol = IM_COL32(198, 134, 248, a); i = end + 1; continue; }
+                    else if (c == 'l' || c == 'L') { flush(); curCol = IM_COL32(150, 150, 158, a); i = end + 1; continue; }
+                    else if (c == 'h' || c == 'H') { flush(); curCol = IM_COL32(255, 255, 255, a); i = end + 1; continue; }
+                    else if (c == 'u') { cur += "\xE2\x96\xB2"; i = end + 1; continue; } // ▲
+                    else if (c == 'd') { cur += "\xE2\x96\xBC"; i = end + 1; continue; } // ▼
+                    else if (c == '<') { cur += "\xE2\x97\x80"; i = end + 1; continue; } // ◀
+                    else if (c == '>') { cur += "\xE2\x96\xB6"; i = end + 1; continue; } // ▶
+                    else if (c == 'k') {
+                        // ~k~~ACTION_NAME~ fallback cleanup if raw token wasn't expanded
+                        i = end + 1;
+                        if (i < line.size() && line[i] == '~') {
+                            size_t end2 = line.find('~', i + 1);
+                            if (end2 != std::string_view::npos) {
+                                flush();
+                                curCol = IM_COL32(246, 212, 92, a);
+                                std::string_view act = line.substr(i + 1, end2 - i - 1);
+                                cur.push_back('[');
+                                cur.append(act);
+                                cur.push_back(']');
+                                flush();
+                                curCol = baseCol;
+                                i = end2 + 1;
+                                continue;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                // Skip unknown short tags like ~z~ or ~x~
+                if (tok.size() <= 2) {
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        cur.push_back(line[i]);
+        ++i;
+    }
+    flush();
+}
+
+std::string StripGtaTags(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] == '~') {
+            size_t end = text.find('~', i + 1);
+            if (end != std::string_view::npos && (end - i) <= 24) {
+                std::string_view tok = text.substr(i + 1, end - i - 1);
+                if (tok == "n" || tok == "N") { out.push_back('\n'); i = end + 1; continue; }
+                if (tok == "u") { out += "\xE2\x96\xB2"; i = end + 1; continue; }
+                if (tok == "d") { out += "\xE2\x96\xBC"; i = end + 1; continue; }
+                if (tok == "<") { out += "\xE2\x97\x80"; i = end + 1; continue; }
+                if (tok == ">") { out += "\xE2\x96\xB6"; i = end + 1; continue; }
+                if (tok.size() <= 2) { i = end + 1; continue; }
+            }
+        }
+        out.push_back(text[i]);
+        ++i;
+    }
+    return out;
+}
+
+float MeasurePlainWidth(ImFont* font, float fontPx, std::string_view s) {
+    if (!font || s.empty()) return 0.0f;
+    ImVec2 sz = font->CalcTextSizeA(fontPx, FLT_MAX, 0.0f, s.data(), s.data() + s.size());
+    return sz.x;
+}
+
+void DrawRichSingleLine(ImDrawList* dl, ImFont* font, float fontPx, float x, float y,
+                        float maxW, const std::string& utf8, uint8_t align, ImU32 baseCol, bool shadow)
+{
+    if (!dl || !font || utf8.empty()) return;
+    if ((baseCol >> 24) == 0) return;
+
+    // Decode any stray 8-bit GXT text safely into UTF-8
+    const bool useRus = modbus::GetBus() ? modbus::GetBus()->useRussian : true;
+    std::string clean = integrations::mskl::DecodeGameTextToUtf8(utf8, useRus);
+
+    std::vector<TextSpan> spans;
+    ParseRichLine(clean, baseCol, spans);
+    if (spans.empty()) return;
+
+    float totalW = 0.0f;
+    for (const auto& sp : spans) {
+        totalW += MeasurePlainWidth(font, fontPx, sp.text);
+    }
+
+    float usePx = fontPx;
+    if (maxW > 4.0f && totalW > maxW && totalW > 1.0f) {
+        float ratio = std::clamp((maxW / totalW) * 0.98f, 0.45f, 1.0f);
+        usePx = std::max(9.0f, fontPx * ratio);
+        totalW = 0.0f;
+        for (const auto& sp : spans) {
+            totalW += MeasurePlainWidth(font, usePx, sp.text);
+        }
+    }
+
+    float curX = x;
+    if (align == 0)      curX = x - totalW * 0.5f;
+    else if (align == 2) curX = x - totalW;
+
+    // Vertical centering tweak when font shrank
+    float curY = y + (fontPx - usePx) * 0.32f;
+    const uint8_t a = static_cast<uint8_t>((baseCol >> 24) & 0xFFu);
+    const ImU32 shCol = IM_COL32(0, 0, 0, static_cast<uint8_t>(std::min<int>(255, static_cast<int>(a) * 85 / 100)));
+
+    for (const auto& sp : spans) {
+        const char* b = sp.text.data();
+        const char* e = b + sp.text.size();
+        if (shadow) {
+            dl->AddText(font, usePx, ImVec2(curX + 1.1f, curY + 1.1f), shCol, b, e);
+        }
+        dl->AddText(font, usePx, ImVec2(curX, curY), sp.col, b, e);
+        curX += MeasurePlainWidth(font, usePx, sp.text);
+    }
+}
+
+void WrapRichLines(ImFont* font, float fontPx, float maxW, const std::string& utf8,
+                   std::vector<std::string>& outLines)
+{
+    outLines.clear();
+    if (!font || utf8.empty()) return;
+    const bool useRus = modbus::GetBus() ? modbus::GetBus()->useRussian : true;
+    std::string decoded = integrations::mskl::DecodeGameTextToUtf8(utf8, useRus);
+
+    // Split explicit newlines (~n~ or '\n') first, carrying active color tag across wrapped lines!
+    std::string curColorTag;
+    std::string curLine;
+    float curLineW = 0.0f;
+
+    auto pushLine = [&]() {
+        outLines.push_back(curLine);
+        curLine = curColorTag;
+        curLineW = 0.0f;
+    };
+
+    size_t i = 0;
+    while (i < decoded.size()) {
+        if (decoded[i] == '\n') {
+            pushLine();
+            ++i;
+            continue;
+        }
+        if (decoded[i] == '~' && i + 2 < decoded.size() &&
+            (decoded[i + 1] == 'n' || decoded[i + 1] == 'N') && decoded[i + 2] == '~') {
+            pushLine();
+            i += 3;
+            continue;
+        }
+
+        // Gather one word (plus any leading spaces)
+        size_t start = i;
+        while (i < decoded.size() && decoded[i] == ' ') ++i;
+        while (i < decoded.size() && decoded[i] != ' ' && decoded[i] != '\n') {
+            if (decoded[i] == '~' && i + 2 < decoded.size() &&
+                (decoded[i + 1] == 'n' || decoded[i + 1] == 'N') && decoded[i + 2] == '~') {
+                break;
+            }
+            ++i;
+        }
+        std::string word = decoded.substr(start, i - start);
+        std::string stripped = StripGtaTags(word);
+        float wPx = MeasurePlainWidth(font, fontPx, stripped);
+
+        if (maxW > 16.0f && curLineW > 0.5f && (curLineW + wPx) > maxW) {
+            pushLine();
+            // Trim leading spaces on new line
+            size_t ns = 0;
+            while (ns < word.size() && word[ns] == ' ') ++ns;
+            if (ns > 0) {
+                word = word.substr(ns);
+                stripped = StripGtaTags(word);
+                wPx = MeasurePlainWidth(font, fontPx, stripped);
+            }
+        }
+        curLine += word;
+        curLineW += wPx;
+
+        // Track last color tag in word for next wrapped line
+        for (size_t k = 0; k + 2 < word.size(); ++k) {
+            if (word[k] == '~' && word[k + 2] == '~') {
+                char c = word[k + 1];
+                if (c == 'r' || c == 'g' || c == 'b' || c == 'y' || c == 'w' || c == 's' || c == 'p' || c == 'h') {
+                    curColorTag = (c == 'w' || c == 's') ? "" : word.substr(k, 3);
+                }
+            }
+        }
+    }
+    if (!curLine.empty() || outLines.empty()) {
+        outLines.push_back(curLine);
+    }
+}
+
+// ============================================================================
+// Crisp DPI-Independent Vector Icon Renderer (Zero External Icon Fonts!)
+// ============================================================================
+void DrawVectorIconImpl(ImDrawList* dl, uint8_t iconId, float cx, float cy, float sz, ImU32 col) {
+    if (!dl || sz <= 1.0f || (col >> 24) == 0) return;
+    const float r = sz * 0.5f;
+    const float th = std::max(1.2f, sz * 0.11f);
+    const uint8_t a = static_cast<uint8_t>((col >> 24) & 0xFFu);
+    const ImU32 dimCol = IM_COL32(180, 180, 188, static_cast<uint8_t>(a * 55 / 100));
+
+    switch (static_cast<modbus::VectorIcon>(iconId)) {
+        case modbus::VectorIcon::MouseLmb:
+        case modbus::VectorIcon::MouseRmb:
+        case modbus::VectorIcon::MouseWheel:
+        case modbus::VectorIcon::MouseDrag: {
+            float mw = sz * 0.68f;
+            float mh = sz * 0.96f;
+            ImVec2 p0(cx - mw * 0.5f, cy - mh * 0.5f);
+            ImVec2 p1(cx + mw * 0.5f, cy + mh * 0.5f);
+            float rnd = mw * 0.48f;
+            dl->AddRect(p0, p1, col, rnd, 0, th);
+            float midY = p0.y + mh * 0.42f;
+            dl->AddLine(ImVec2(p0.x + 1.0f, midY), ImVec2(p1.x - 1.0f, midY), dimCol, th * 0.85f);
+            dl->AddLine(ImVec2(cx, p0.y + 1.0f), ImVec2(cx, midY), dimCol, th * 0.85f);
+            if (iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseLmb) ||
+                iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseDrag)) {
+                dl->AddRectFilled(ImVec2(p0.x + th * 0.6f, p0.y + th * 0.6f),
+                                  ImVec2(cx - th * 0.3f, midY - th * 0.3f), col, rnd * 0.65f, ImDrawFlags_RoundCornersTopLeft);
+            } else if (iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseRmb)) {
+                dl->AddRectFilled(ImVec2(cx + th * 0.3f, p0.y + th * 0.6f),
+                                  ImVec2(p1.x - th * 0.6f, midY - th * 0.3f), col, rnd * 0.65f, ImDrawFlags_RoundCornersTopRight);
+            } else if (iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseWheel)) {
+                dl->AddRectFilled(ImVec2(cx - mw * 0.14f, p0.y + mh * 0.14f),
+                                  ImVec2(cx + mw * 0.14f, p0.y + mh * 0.38f), col, mw * 0.12f);
+            }
+            if (iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseDrag)) {
+                // Small horizontal orbit arrows on left/right of mouse
+                float ax = mw * 0.72f;
+                dl->AddTriangleFilled(ImVec2(cx - ax - sz * 0.16f, cy), ImVec2(cx - ax, cy - sz * 0.12f), ImVec2(cx - ax, cy + sz * 0.12f), col);
+                dl->AddTriangleFilled(ImVec2(cx + ax + sz * 0.16f, cy), ImVec2(cx + ax, cy - sz * 0.12f), ImVec2(cx + ax, cy + sz * 0.12f), col);
+            }
+            break;
+        }
+        case modbus::VectorIcon::ArrowUpDown: {
+            float w = r * 0.62f;
+            dl->AddTriangleFilled(ImVec2(cx, cy - r * 0.85f), ImVec2(cx - w, cy - r * 0.15f), ImVec2(cx + w, cy - r * 0.15f), col);
+            dl->AddTriangleFilled(ImVec2(cx, cy + r * 0.85f), ImVec2(cx - w, cy + r * 0.15f), ImVec2(cx + w, cy + r * 0.15f), col);
+            break;
+        }
+        case modbus::VectorIcon::ArrowLeftRight: {
+            float h = r * 0.62f;
+            dl->AddTriangleFilled(ImVec2(cx - r * 0.85f, cy), ImVec2(cx - r * 0.15f, cy - h), ImVec2(cx - r * 0.15f, cy + h), col);
+            dl->AddTriangleFilled(ImVec2(cx + r * 0.85f, cy), ImVec2(cx + r * 0.15f, cy - h), ImVec2(cx + r * 0.15f, cy + h), col);
+            break;
+        }
+        case modbus::VectorIcon::KeyEnter: {
+            // ↵ bent return arrow
+            ImVec2 pts[3] = {
+                ImVec2(cx + r * 0.65f, cy - r * 0.45f),
+                ImVec2(cx + r * 0.65f, cy + r * 0.25f),
+                ImVec2(cx - r * 0.45f, cy + r * 0.25f)
+            };
+            dl->AddPolyline(pts, 3, col, 0, th * 1.15f);
+            dl->AddTriangleFilled(ImVec2(cx - r * 0.78f, cy + r * 0.25f),
+                                  ImVec2(cx - r * 0.25f, cy - r * 0.15f),
+                                  ImVec2(cx - r * 0.25f, cy + r * 0.65f), col);
+            break;
+        }
+        case modbus::VectorIcon::KeyBack: {
+            // Left back arrow
+            dl->AddLine(ImVec2(cx + r * 0.65f, cy), ImVec2(cx - r * 0.35f, cy), col, th * 1.2f);
+            dl->AddTriangleFilled(ImVec2(cx - r * 0.78f, cy),
+                                  ImVec2(cx - r * 0.18f, cy - r * 0.48f),
+                                  ImVec2(cx - r * 0.18f, cy + r * 0.48f), col);
+            break;
+        }
+        case modbus::VectorIcon::StarFilled:
+        case modbus::VectorIcon::StarOutline: {
+            ImVec2 pts[10];
+            constexpr float kPi = 3.14159265f;
+            const float rIn = r * 0.42f;
+            for (int i = 0; i < 10; ++i) {
+                float ang = -kPi * 0.5f + static_cast<float>(i) * (kPi / 5.0f);
+                float rad = (i & 1) ? rIn : r * 0.95f;
+                pts[i] = ImVec2(cx + std::cos(ang) * rad, cy + std::sin(ang) * rad);
+            }
+            if (iconId == static_cast<uint8_t>(modbus::VectorIcon::StarFilled)) {
+                // Concave star: render 5 triangles from center to outer/inner vertices
+                ImVec2 c(cx, cy);
+                for (int i = 0; i < 10; ++i) {
+                    dl->AddTriangleFilled(c, pts[i], pts[(i + 1) % 10], col);
+                }
+            } else {
+                dl->AddPolyline(pts, 10, col, ImDrawFlags_Closed, th);
+            }
+            break;
+        }
+        case modbus::VectorIcon::Heart: {
+            float hr = r * 0.42f;
+            dl->AddCircleFilled(ImVec2(cx - hr * 0.78f, cy - hr * 0.32f), hr, col, 14);
+            dl->AddCircleFilled(ImVec2(cx + hr * 0.78f, cy - hr * 0.32f), hr, col, 14);
+            dl->AddTriangleFilled(ImVec2(cx - hr * 1.68f, cy - hr * 0.05f),
+                                  ImVec2(cx + hr * 1.68f, cy - hr * 0.05f),
+                                  ImVec2(cx, cy + r * 0.92f), col);
+            break;
+        }
+        case modbus::VectorIcon::Shield: {
+            ImVec2 pts[5] = {
+                ImVec2(cx, cy - r * 0.92f),
+                ImVec2(cx + r * 0.76f, cy - r * 0.55f),
+                ImVec2(cx + r * 0.62f, cy + r * 0.25f),
+                ImVec2(cx, cy + r * 0.92f),
+                ImVec2(cx - r * 0.62f, cy + r * 0.25f)
+            };
+            dl->AddConvexPolyFilled(pts, 5, col);
+            break;
+        }
+        case modbus::VectorIcon::Lungs: {
+            dl->AddCircleFilled(ImVec2(cx - r * 0.38f, cy + r * 0.12f), r * 0.38f, col, 14);
+            dl->AddCircleFilled(ImVec2(cx + r * 0.38f, cy + r * 0.12f), r * 0.38f, col, 14);
+            dl->AddLine(ImVec2(cx, cy - r * 0.78f), ImVec2(cx, cy + r * 0.05f), col, th * 1.2f);
+            break;
+        }
+        case modbus::VectorIcon::Clock: {
+            dl->AddCircle(ImVec2(cx, cy), r * 0.84f, col, 20, th);
+            dl->AddLine(ImVec2(cx, cy), ImVec2(cx, cy - r * 0.48f), col, th);
+            dl->AddLine(ImVec2(cx, cy), ImVec2(cx + r * 0.38f, cy + r * 0.12f), col, th);
+            break;
+        }
+        case modbus::VectorIcon::Check: {
+            ImVec2 pts[3] = {
+                ImVec2(cx - r * 0.65f, cy + r * 0.02f),
+                ImVec2(cx - r * 0.12f, cy + r * 0.55f),
+                ImVec2(cx + r * 0.72f, cy - r * 0.48f)
+            };
+            dl->AddPolyline(pts, 3, col, 0, th * 1.4f);
+            break;
+        }
+        case modbus::VectorIcon::Lock: {
+            dl->AddRectFilled(ImVec2(cx - r * 0.56f, cy - r * 0.08f),
+                              ImVec2(cx + r * 0.56f, cy + r * 0.78f), col, 2.0f);
+            dl->PathArcTo(ImVec2(cx, cy - r * 0.15f), r * 0.36f, 3.14159f, 6.28318f, 12);
+            dl->PathStroke(col, 0, th * 1.15f);
+            break;
+        }
+        case modbus::VectorIcon::Warning: {
+            dl->AddTriangle(ImVec2(cx, cy - r * 0.82f),
+                            ImVec2(cx - r * 0.82f, cy + r * 0.70f),
+                            ImVec2(cx + r * 0.82f, cy + r * 0.70f), col, th);
+            dl->AddLine(ImVec2(cx, cy - r * 0.30f), ImVec2(cx, cy + r * 0.24f), col, th * 1.1f);
+            dl->AddCircleFilled(ImVec2(cx, cy + r * 0.46f), th * 0.65f, col, 8);
+            break;
+        }
+        case modbus::VectorIcon::Camera: {
+            dl->AddRect(ImVec2(cx - r * 0.76f, cy - r * 0.46f),
+                        ImVec2(cx + r * 0.76f, cy + r * 0.58f), col, 2.5f, 0, th);
+            dl->AddCircle(ImVec2(cx, cy + r * 0.06f), r * 0.30f, col, 16, th);
+            break;
+        }
+        case modbus::VectorIcon::Reset: {
+            dl->PathArcTo(ImVec2(cx, cy), r * 0.66f, 0.4f, 5.4f, 18);
+            dl->PathStroke(col, 0, th * 1.1f);
+            dl->AddTriangleFilled(ImVec2(cx + r * 0.78f, cy - r * 0.45f),
+                                  ImVec2(cx + r * 0.24f, cy - r * 0.68f),
+                                  ImVec2(cx + r * 0.36f, cy - r * 0.12f), col);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+float MeasureKeyCapWidth(const char* keyLabelUtf8, uint8_t iconId, float hPx) {
+    ImFont* font = GetFontForRole(static_cast<uint8_t>(modbus::FontRole::Bold));
+    const float fontPx = std::max(10.0f, hPx * 0.62f);
+    const bool hasIcon = (iconId != static_cast<uint8_t>(modbus::VectorIcon::None) &&
+                          iconId != static_cast<uint8_t>(modbus::VectorIcon::KeyPill));
+    const bool hasText = (keyLabelUtf8 && keyLabelUtf8[0] != '\0');
+    float padX = std::max(5.0f, hPx * 0.30f);
+    float w = padX * 2.0f;
+    if (hasIcon) w += hPx * 0.76f;
+    if (hasIcon && hasText) w += 4.0f;
+    if (hasText && font) w += MeasurePlainWidth(font, fontPx, keyLabelUtf8);
+    return std::max(hPx * 1.05f, w);
+}
+
+void DrawKeyCapImpl(ImDrawList* dl, const char* keyLabelUtf8, uint8_t iconId,
+                    float x, float y, float hPx, ImU32 bgCol, ImU32 bdrCol, ImU32 txtCol)
+{
+    if (!dl || hPx <= 2.0f) return;
+    ImFont* font = GetFontForRole(static_cast<uint8_t>(modbus::FontRole::Bold));
+    const float fontPx = std::max(10.0f, hPx * 0.62f);
+    const bool hasIcon = (iconId != static_cast<uint8_t>(modbus::VectorIcon::None) &&
+                          iconId != static_cast<uint8_t>(modbus::VectorIcon::KeyPill));
+    const bool hasText = (keyLabelUtf8 && keyLabelUtf8[0] != '\0');
+    const float totalW = MeasureKeyCapWidth(keyLabelUtf8, iconId, hPx);
+    const float rnd    = std::min(5.0f, hPx * 0.26f);
+
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + totalW, y + hPx), bgCol, rnd);
+    if ((bdrCol >> 24) > 0) {
+        dl->AddRect(ImVec2(x, y), ImVec2(x + totalW, y + hPx), bdrCol, rnd, 0, 1.0f);
+    }
+
+    float contentW = 0.0f;
+    const float iconSz = hPx * 0.68f;
+    if (hasIcon) contentW += iconSz;
+    if (hasIcon && hasText) contentW += 4.0f;
+    if (hasText && font) contentW += MeasurePlainWidth(font, fontPx, keyLabelUtf8);
+
+    float cx = x + (totalW - contentW) * 0.5f;
+    if (hasIcon) {
+        DrawVectorIconImpl(dl, iconId, cx + iconSz * 0.5f, y + hPx * 0.5f, iconSz, txtCol);
+        cx += iconSz + 4.0f;
+    }
+    if (hasText && font) {
+        ImVec2 tsz = font->CalcTextSizeA(fontPx, FLT_MAX, 0.0f, keyLabelUtf8);
+        dl->AddText(font, fontPx, ImVec2(cx, y + (hPx - tsz.y) * 0.5f), txtCol, keyLabelUtf8);
+    }
+}
+
+// ============================================================================
+// GTA V-Style Clickable Bottom Control Hint Bar & Custom Help Toasts
+// ============================================================================
+void RenderHintBarAndCaptureClicks(ImDrawList* dl, float sw, float sh) {
+    if (!dl || g_curHints.empty()) return;
+
+    float sxScale = 1.0f, sy = 1.0f, dsw = sw, dsh = sh;
+    float uiScale = modbus::GetBus() ? modbus::GetBus()->uiScale : 1.0f;
+    integrations::widescreen::GetScreenScales(dsw, dsh, sxScale, sy, uiScale);
+
+    ImFont* font = GetFontForRole(static_cast<uint8_t>(modbus::FontRole::Regular));
+    if (!font) return;
+
+    const float pillH   = std::clamp(22.0f * sy * 0.55f, 22.0f, 34.0f);
+    const float fontPx  = std::clamp(pillH * 0.56f, 12.0f, 18.0f);
+    const float keyH    = pillH * 0.72f;
+    const float padX    = 8.0f;
+    const float gapPill = 7.0f;
+    const float marginX = 18.0f * sxScale;
+    const float marginY = 12.0f * sy;
+
+    struct PillLayout {
+        int32_t     actionId;
+        uint8_t     iconId;
+        std::string keyText;
+        std::string label;
+        float       w;
+        float       keyW;
+    };
+    std::vector<PillLayout> pills;
+    pills.reserve(g_curHints.size());
+
+    float totalW = 0.0f;
+    for (const auto& h : g_curHints) {
+        float kw = MeasureKeyCapWidth(h.keyText.c_str(), h.iconId, keyH);
+        float lw = h.label.empty() ? 0.0f : MeasurePlainWidth(font, fontPx, h.label);
+        float pw = padX + kw + (lw > 0.0f ? (6.5f + lw) : 0.0f) + padX;
+        pills.push_back({h.actionId, h.iconId, h.keyText, h.label, pw, kw});
+        totalW += pw;
+    }
+    if (!pills.empty()) totalW += gapPill * static_cast<float>(pills.size() - 1);
+
+    float startX = std::max(marginX, sw - marginX - totalW);
+    float y0     = sh - marginY - pillH;
+    // Register entire hint bar as interactive UI so clicking pills never triggers 3D camera drag!
+    g_curMenuRects.push_back({startX - 4.0f, y0 - 4.0f, totalW + 8.0f, pillH + 8.0f});
+
+    float curX = startX;
+    for (const auto& p : pills) {
+        RectF r{curX, y0, p.w, pillH};
+        bool hovered = r.Contains(g_mouseX, g_mouseY);
+
+        ImU32 bgCol  = hovered ? IM_COL32(36, 38, 46, 232) : IM_COL32(10, 11, 15, 206);
+        ImU32 bdrCol = hovered ? IM_COL32(235, 235, 242, 215) : IM_COL32(180, 182, 192, 108);
+        ImU32 txtCol = hovered ? IM_COL32(255, 255, 255, 255) : IM_COL32(222, 224, 230, 248);
+
+        dl->AddRectFilled(ImVec2(r.x, r.y), ImVec2(r.x + r.w, r.y + r.h), bgCol, 5.0f);
+        dl->AddRect(ImVec2(r.x, r.y), ImVec2(r.x + r.w, r.y + r.h), bdrCol, 5.0f, 0, 1.0f);
+
+        float ky = r.y + (r.h - keyH) * 0.5f;
+        DrawKeyCapImpl(dl, p.keyText.c_str(), p.iconId, r.x + padX, ky, keyH,
+                       hovered ? IM_COL32(245, 245, 250, 238) : IM_COL32(225, 228, 236, 215),
+                       IM_COL32(255, 255, 255, 190),
+                       IM_COL32(12, 13, 18, 255));
+
+        if (!p.label.empty()) {
+            ImVec2 tsz = font->CalcTextSizeA(fontPx, FLT_MAX, 0.0f, p.label.c_str());
+            dl->AddText(font, fontPx, ImVec2(r.x + padX + p.keyW + 6.5f, r.y + (r.h - tsz.y) * 0.5f),
+                        txtCol, p.label.c_str());
+        }
+
+        if (hovered && g_lmbJustPressed && p.actionId != modbus::HINT_NONE) {
+            g_clickedHints.push_back(p.actionId);
+        }
+        curX += p.w + gapPill;
+    }
+}
+
+void RenderCustomHelpToast(ImDrawList* dl, float sw, float sh) {
+    if (!dl || g_customToast.body.empty()) return;
+    const uint32_t now = GetTickCount();
+    const uint32_t elapsed = now - g_customToast.startMs;
+    if (elapsed >= g_customToast.durationMs) {
+        g_customToast.body.clear();
+        return;
+    }
+
+    float alpha = 1.0f;
+    if (elapsed < 160u) {
+        alpha = static_cast<float>(elapsed) / 160.0f;
+    } else if (elapsed > g_customToast.durationMs - 380u) {
+        alpha = static_cast<float>(g_customToast.durationMs - elapsed) / 380.0f;
+    }
+    alpha = std::clamp(alpha, 0.0f, 1.0f);
+    if (alpha <= 0.01f) return;
+
+    float dsw = sw, dsh = sh, sx = 1.0f, sy = 1.0f;
+    float uiScale = modbus::GetBus() ? modbus::GetBus()->uiScale : 1.0f;
+    integrations::widescreen::GetScreenScales(dsw, dsh, sx, sy, uiScale);
+
+    ImFont* fTitle = GetFontForRole(static_cast<uint8_t>(modbus::FontRole::Bold));
+    ImFont* fBody  = GetFontForRole(static_cast<uint8_t>(modbus::FontRole::Regular));
+    if (!fBody) return;
+
+    const float pw       = std::clamp(212.0f * sx, 250.0f, 430.0f);
+    const float accentW  = 3.5f;
+    const float padX     = 11.0f;
+    const float padY     = 8.0f;
+    const float hdrH     = g_customToast.title.empty() ? 0.0f : std::clamp(14.5f * sy, 22.0f, 34.0f);
+    const float titlePx  = std::clamp(hdrH * 0.56f, 12.0f, 18.0f);
+    const float bodyPx   = std::clamp(13.5f * sy * 0.55f, 13.0f, 19.0f);
+    const float textW    = pw - accentW - padX * 2.0f;
+
+    std::vector<std::string> lines;
+    WrapRichLines(fBody, bodyPx, textW, g_customToast.body, lines);
+    const float lineStep = bodyPx * 1.28f;
+    const float boxH     = hdrH + padY * 2.0f + static_cast<float>(lines.size()) * lineStep;
+
+    const float px = 20.0f * sx;
+    const float py = 22.0f * sy;
+
+    ImU32 accentCol = IM_COL32(238, 240, 245, static_cast<uint8_t>(255 * alpha));
+    if (g_customToast.tone == 1)      accentCol = IM_COL32(96,  230, 118, static_cast<uint8_t>(255 * alpha));
+    else if (g_customToast.tone == 2) accentCol = IM_COL32(245, 208, 86,  static_cast<uint8_t>(255 * alpha));
+    else if (g_customToast.tone == 3) accentCol = IM_COL32(238, 86,  86,  static_cast<uint8_t>(255 * alpha));
+
+    ImU32 bgCol  = IM_COL32(10, 11, 15, static_cast<uint8_t>(216 * alpha));
+    ImU32 hdrBg  = IM_COL32(6,  7,  10, static_cast<uint8_t>(240 * alpha));
+    ImU32 bdrCol = IM_COL32(185, 188, 196, static_cast<uint8_t>(128 * alpha));
+    ImU32 txtCol = IM_COL32(246, 246, 250, static_cast<uint8_t>(255 * alpha));
+
+    dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + boxH), bgCol, 5.0f);
+    if (hdrH > 0.0f) {
+        dl->AddRectFilled(ImVec2(px + accentW, py), ImVec2(px + pw, py + hdrH), hdrBg, 5.0f, ImDrawFlags_RoundCornersTopRight);
+        dl->AddLine(ImVec2(px + accentW, py + hdrH), ImVec2(px + pw, py + hdrH),
+                    IM_COL32(175, 178, 186, static_cast<uint8_t>(95 * alpha)), 1.0f);
+        DrawRichSingleLine(dl, fTitle ? fTitle : fBody, titlePx,
+                           px + accentW + padX, py + (hdrH - titlePx) * 0.48f,
+                           textW, g_customToast.title, 1, accentCol, true);
+    }
+    dl->AddRectFilled(ImVec2(px, py), ImVec2(px + accentW, py + boxH), accentCol, 5.0f, ImDrawFlags_RoundCornersLeft);
+    dl->AddRect(ImVec2(px, py), ImVec2(px + pw, py + boxH), bdrCol, 5.0f, 0, 1.0f);
+
+    float ty = py + hdrH + padY;
+    for (const auto& ln : lines) {
+        DrawRichSingleLine(dl, fBody, bodyPx, px + accentW + padX, ty, textW, ln, 1, txtCol, true);
+        ty += lineStep;
+    }
+}
+
+void RenderVectorCursor(ImDrawList* dl, float mx, float my) {
+    if (!dl) return;
+    const float s = 17.0f;
+    ImVec2 ptsShadow[4] = {
+        ImVec2(mx + 1.2f, my + 1.2f),
+        ImVec2(mx + s * 0.72f + 1.2f, my + s * 0.56f + 1.2f),
+        ImVec2(mx + s * 0.34f + 1.2f, my + s * 0.62f + 1.2f),
+        ImVec2(mx + s * 0.16f + 1.2f, my + s * 0.96f + 1.2f)
+    };
+    ImVec2 ptsFill[4] = {
+        ImVec2(mx, my),
+        ImVec2(mx + s * 0.72f, my + s * 0.56f),
+        ImVec2(mx + s * 0.34f, my + s * 0.62f),
+        ImVec2(mx + s * 0.16f, my + s * 0.96f)
+    };
+    dl->AddConvexPolyFilled(ptsShadow, 4, IM_COL32(0, 0, 0, 195));
+    dl->AddConvexPolyFilled(ptsFill, 4, IM_COL32(252, 252, 255, 250));
+    dl->AddPolyline(ptsFill, 4, IM_COL32(15, 16, 22, 240), ImDrawFlags_Closed, 1.3f);
+}
+
+// ============================================================================
+// C-ABI ImGuiApi Implementation Functions
+// ============================================================================
+void __cdecl ApiSetLayer(int32_t zLayer) {
+    if (!g_hooksInstalled) EnsureAttached();
+    g_curLayer = zLayer;
+}
+
+void __cdecl ApiDrawRect(float x, float y, float w, float h, uint32_t rgba, float rounding) {
+    if (!g_hooksInstalled) EnsureAttached();
+    if (w <= 0.0f || h <= 0.0f || AlphaOf(rgba) == 0) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::Rect;
+    c.x = x; c.y = y; c.w = w; c.h = h; c.c0 = rgba; c.rounding = rounding;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawRectGradient(float x, float y, float w, float h,
+                                 uint32_t cTL, uint32_t cTR, uint32_t cBR, uint32_t cBL) {
+    if (w <= 0.0f || h <= 0.0f) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::RectGrad;
+    c.x = x; c.y = y; c.w = w; c.h = h; c.c0 = cTL; c.c1 = cTR; c.c2 = cBR; c.c3 = cBL;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawBorder(float x, float y, float w, float h, float thickness, uint32_t rgba, float rounding) {
+    if (w <= 0.0f || h <= 0.0f || AlphaOf(rgba) == 0) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::Border;
+    c.x = x; c.y = y; c.w = w; c.h = h; c.thickness = std::max(0.75f, thickness);
+    c.c0 = rgba; c.rounding = rounding;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawLine(float x1, float y1, float x2, float y2, float thickness, uint32_t rgba) {
+    if (AlphaOf(rgba) == 0) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::Line;
+    c.x = x1; c.y = y1; c.w = x2; c.h = y2; c.thickness = std::max(0.75f, thickness); c.c0 = rgba;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawText(float x, float y, float maxW, const char* utf8,
+                         uint8_t role, float fontPx, uint8_t align, uint32_t rgba, bool shadow) {
+    if (!utf8 || !utf8[0] || AlphaOf(rgba) == 0) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::Text;
+    c.x = x; c.y = y; c.w = maxW; c.h = std::max(8.0f, fontPx);
+    c.role = role; c.align = align; c.c0 = rgba; c.shadow = shadow;
+    c.text = utf8;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawWrappedText(float x, float y, float maxW, const char* utf8,
+                                uint8_t role, float fontPx, uint32_t rgba, float lineGapPx) {
+    if (!utf8 || !utf8[0] || AlphaOf(rgba) == 0) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::WrappedText;
+    c.x = x; c.y = y; c.w = std::max(24.0f, maxW); c.h = std::max(8.0f, fontPx);
+    c.a0 = lineGapPx; c.role = role; c.align = 1; c.c0 = rgba;
+    c.text = utf8;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawWrappedTextAligned(float x, float y, float maxW, const char* utf8,
+                                       uint8_t role, float fontPx, uint8_t align,
+                                       uint32_t rgba, float lineGapPx) {
+    if (!utf8 || !utf8[0] || AlphaOf(rgba) == 0) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::WrappedText;
+    c.x = x; c.y = y; c.w = std::max(24.0f, maxW); c.h = std::max(8.0f, fontPx);
+    c.a0 = lineGapPx; c.role = role; c.align = align; c.c0 = rgba;
+    c.text = utf8;
+    g_cmds.push_back(std::move(c));
+}
+
+int __cdecl ApiMeasureWrappedBounds(float maxW, const char* utf8, uint8_t role,
+                                    float fontPx, float lineGapPx,
+                                    float* outMaxLineW, float* outTotalH)
+{
+    if (!utf8 || !utf8[0]) {
+        if (outMaxLineW) *outMaxLineW = 0.0f;
+        if (outTotalH)   *outTotalH   = 0.0f;
+        return 0;
+    }
+    const float px   = std::max(8.0f, fontPx);
+    const float step = px * 1.24f + lineGapPx;
+    ImFont* font = g_imguiReady ? GetFontForRole(role) : nullptr;
+    if (!font) {
+        int est = std::max(1, static_cast<int>(std::strlen(utf8) / std::max<size_t>(10, static_cast<size_t>(maxW / (px * 0.56f)))));
+        if (outMaxLineW) *outMaxLineW = std::min(maxW, static_cast<float>(std::strlen(utf8)) * px * 0.56f);
+        if (outTotalH)   *outTotalH   = static_cast<float>(est) * step;
+        return est;
+    }
+    std::vector<std::string> lines;
+    WrapRichLines(font, px, std::max(24.0f, maxW), utf8, lines);
+    float widest = 0.0f;
+    for (const auto& ln : lines) {
+        std::string plain = StripGtaTags(ln);
+        float lw = MeasurePlainWidth(font, px, plain);
+        if (lw > widest) widest = lw;
+    }
+    int n = std::max(1, static_cast<int>(lines.size()));
+    if (outMaxLineW) *outMaxLineW = std::min(maxW, widest);
+    if (outTotalH)   *outTotalH   = (n == 1) ? (px * 1.15f) : (static_cast<float>(n - 1) * step + px * 1.15f);
+    return n;
+}
+
+const char* __cdecl ApiTranslateText(const char* engKey, const char* rusFallback, const char* engFallback) {
+    if (g_activePackIdx >= 0 && g_activePackIdx < static_cast<int>(g_langPacks.size())) {
+        const auto& dict = g_langPacks[g_activePackIdx].strings;
+        if (!dict.empty() && engKey && engKey[0]) {
+            auto it = dict.find(engKey);
+            if (it != dict.end() && !it->second.empty()) {
+                return it->second.c_str();
+            }
+        }
+    }
+    if (g_resolvedLang == "ru") {
+        return (rusFallback && rusFallback[0]) ? rusFallback : (engFallback ? engFallback : "");
+    }
+    return (engFallback && engFallback[0]) ? engFallback : (rusFallback ? rusFallback : "");
+}
+
+int __cdecl ApiGetLanguageCount() {
+    return static_cast<int>(g_langPacks.size());
+}
+
+bool __cdecl ApiGetLanguageInfo(int idx, char* outCode, int codeCap, char* outNameUtf8, int nameCap) {
+    if (idx < 0 || idx >= static_cast<int>(g_langPacks.size())) return false;
+    const auto& lp = g_langPacks[idx];
+    if (outCode && codeCap > 0) {
+        std::strncpy(outCode, lp.code.c_str(), static_cast<size_t>(codeCap - 1));
+        outCode[codeCap - 1] = '\0';
+    }
+    if (outNameUtf8 && nameCap > 0) {
+        std::string name = lp.displayName;
+        if (lp.code == "auto") {
+            name = (g_resolvedLang == "ru")
+                ? "\xD0\x90\xD0\xB2\xD1\x82\xD0\xBE (\xD1\x8F\xD0\xB7\xD1\x8B\xD0\xBA \xD0\xB8\xD0\xB3\xD1\x80\xD1\x8B)" // Авто (язык игры)
+                : "Auto (Game Language)";
+        }
+        std::strncpy(outNameUtf8, name.c_str(), static_cast<size_t>(nameCap - 1));
+        outNameUtf8[nameCap - 1] = '\0';
+    }
+    return true;
+}
+
+const char* __cdecl ApiGetActiveLanguageCode() {
+    return g_resolvedLang.c_str();
+}
+
+const char* __cdecl ApiGetConfiguredLanguageCode() {
+    return g_configuredLang.c_str();
+}
+
+void __cdecl ApiSetLanguageCode(const char* code, bool persistIni) {
+    g_configuredLang = NormalizeLangCode(code);
+    // Rescan lang\ folder so newly dropped lang\*.ini files appear immediately!
+    ScanLanguageFiles();
+    SyncLanguageWithGame(true);
+    if (persistIni && !g_iniPath.empty()) {
+        WritePrivateProfileStringA("General", "Language", g_configuredLang.c_str(), g_iniPath.c_str());
+    }
+    modlog::Info("[ImGuiHost] Language switched to configured='%s' (resolved='%s').",
+                 g_configuredLang.c_str(), g_resolvedLang.c_str());
+}
+
+float __cdecl ApiMeasureTextWidth(const char* utf8, uint8_t role, float fontPx) {
+    if (!utf8 || !utf8[0] || !g_imguiReady) return 0.0f;
+    ImFont* font = GetFontForRole(role);
+    if (!font) return 0.0f;
+    const bool useRus = modbus::GetBus() ? modbus::GetBus()->useRussian : true;
+    std::string decoded = StripGtaTags(integrations::mskl::DecodeGameTextToUtf8(utf8, useRus));
+    return MeasurePlainWidth(font, std::max(8.0f, fontPx), decoded);
+}
+
+int __cdecl ApiMeasureWrappedLines(float maxW, const char* utf8, uint8_t role, float fontPx, float* outHeightPx) {
+    if (!utf8 || !utf8[0]) {
+        if (outHeightPx) *outHeightPx = 0.0f;
+        return 0;
+    }
+    const float px = std::max(8.0f, fontPx);
+    ImFont* font = g_imguiReady ? GetFontForRole(role) : nullptr;
+    if (!font) {
+        int est = std::max(1, static_cast<int>(std::strlen(utf8) / std::max<size_t>(12, static_cast<size_t>(maxW / (px * 0.55f)))));
+        if (outHeightPx) *outHeightPx = static_cast<float>(est) * px * 1.26f;
+        return est;
+    }
+    std::vector<std::string> lines;
+    WrapRichLines(font, px, std::max(24.0f, maxW), utf8, lines);
+    int n = std::max(1, static_cast<int>(lines.size()));
+    if (outHeightPx) *outHeightPx = static_cast<float>(n) * px * 1.26f;
+    return n;
+}
+
+void __cdecl ApiDrawRwTexture(void* rwTex, float x, float y, float w, float h, uint32_t tintRgba, float rounding) {
+    if (!rwTex || w <= 0.0f || h <= 0.0f || AlphaOf(tintRgba) == 0) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::RwTexture;
+    c.rwTex = rwTex; c.x = x; c.y = y; c.w = w; c.h = h; c.c0 = tintRgba; c.rounding = rounding;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawArc(float cx, float cy, float rIn, float rOut, float a0, float a1, int steps, uint32_t rgba) {
+    if (AlphaOf(rgba) == 0 || steps < 1 || rOut <= rIn) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::Arc;
+    c.x = cx; c.y = cy; c.w = rIn; c.h = rOut; c.a0 = a0; c.a1 = a1; c.steps = steps; c.c0 = rgba;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawDisc(float cx, float cy, float r, int steps, uint32_t rgba) {
+    if (AlphaOf(rgba) == 0 || r <= 0.5f) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::Disc;
+    c.x = cx; c.y = cy; c.w = r; c.steps = std::max(8, steps); c.c0 = rgba;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawTriangle(float x0, float y0, float x1, float y1, float x2, float y2, uint32_t rgba) {
+    if (AlphaOf(rgba) == 0) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::Triangle;
+    c.x = x0; c.y = y0; c.w = x1; c.h = y1; c.a0 = x2; c.a1 = y2; c.c0 = rgba;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawVectorIcon(uint8_t iconId, float cx, float cy, float sizePx, uint32_t rgba) {
+    if (AlphaOf(rgba) == 0 || sizePx <= 1.0f) return;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::VectorIcon;
+    c.iconId = iconId; c.x = cx; c.y = cy; c.w = sizePx; c.c0 = rgba;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiDrawKeyCap(const char* keyLabelUtf8, uint8_t iconId, float x, float y, float hPx,
+                           uint32_t bgRgba, uint32_t borderRgba, uint32_t textRgba, float* outWidthPx) {
+    float w = g_imguiReady ? MeasureKeyCapWidth(keyLabelUtf8, iconId, hPx) : std::max(hPx, 20.0f);
+    if (outWidthPx) *outWidthPx = w;
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::KeyCap;
+    c.iconId = iconId; c.x = x; c.y = y; c.h = hPx;
+    c.c0 = bgRgba; c.c1 = borderRgba; c.c2 = textRgba;
+    if (keyLabelUtf8) c.text = keyLabelUtf8;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiPushClipRect(float x, float y, float w, float h) {
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::PushClip;
+    c.x = x; c.y = y; c.w = w; c.h = h;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiPopClipRect() {
+    DrawCmd c{};
+    c.zLayer = g_curLayer; c.seq = g_curSeq++; c.kind = CmdKind::PopClip;
+    g_cmds.push_back(std::move(c));
+}
+
+void __cdecl ApiRegisterInteractiveRect(float x, float y, float w, float h) {
+    if (w > 0.0f && h > 0.0f) {
+        g_curMenuRects.push_back({x, y, w, h});
+    }
+}
+
+void __cdecl ApiRegisterRowRect(int32_t rowIdx, float x, float y, float w, float h) {
+    if (w > 0.0f && h > 0.0f) {
+        g_curRowRects.push_back({rowIdx, x, y, w, h});
+    }
+}
+
+bool __cdecl ApiGetHoveredRow(int32_t* outRowIdx, bool* outMouseMoved) {
+    if (outRowIdx)     *outRowIdx     = g_hoveredRowFrame;
+    if (outMouseMoved) *outMouseMoved = g_mouseMovedFrame;
+    return g_hoveredRowFrame >= 0;
+}
+
+void __cdecl ApiRequestCursor(bool show) {
+    if (show) g_cursorRequested = true;
+}
+
+void __cdecl ApiPushHintPill(int32_t actionId, uint8_t iconId, const char* keyTextUtf8, const char* labelUtf8) {
+    for (auto& existing : g_curHints) {
+        if (actionId != modbus::HINT_NONE && existing.actionId == actionId) {
+            existing.iconId  = iconId;
+            existing.keyText = keyTextUtf8 ? keyTextUtf8 : "";
+            existing.label   = labelUtf8 ? labelUtf8 : "";
+            return;
+        }
+    }
+    g_curHints.push_back({actionId, iconId, keyTextUtf8 ? keyTextUtf8 : "", labelUtf8 ? labelUtf8 : ""});
+}
+
+bool __cdecl ApiConsumeHintClick(int32_t actionId) {
+    for (auto it = g_clickedHints.begin(); it != g_clickedHints.end(); ++it) {
+        if (*it == actionId) {
+            g_clickedHints.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+void __cdecl ApiGetMouseState(float* outX, float* outY, float* outWheel,
+                              bool* outLmbDown, bool* outLmbJustPressed,
+                              bool* outRmbDown, bool* outRmbJustPressed,
+                              bool* outOverMenu,
+                              float* outDragDx, float* outDragDy, bool* outDraggingWorld)
+{
+    if (outX)              *outX              = g_mouseX;
+    if (outY)              *outY              = g_mouseY;
+    if (outWheel)          *outWheel          = g_wheelFrame;
+    if (outLmbDown)        *outLmbDown        = g_lmbDown;
+    if (outLmbJustPressed) *outLmbJustPressed = g_lmbJustPressed;
+    if (outRmbDown)        *outRmbDown        = g_rmbDown;
+    if (outRmbJustPressed) *outRmbJustPressed = g_rmbJustPressed;
+    if (outOverMenu)       *outOverMenu       = g_overMenu;
+    if (outDragDx)         *outDragDx         = g_dragDx;
+    if (outDragDy)         *outDragDy         = g_dragDy;
+    if (outDraggingWorld)  *outDraggingWorld  = g_draggingWorld;
+}
+
+void __cdecl ApiPushCustomHelpToast(const char* titleUtf8, const char* bodyUtf8,
+                                    uint8_t tone, uint32_t durationMs)
+{
+    if (!bodyUtf8 || !bodyUtf8[0]) return;
+    g_customToast.title      = titleUtf8 ? titleUtf8 : "";
+    g_customToast.body       = bodyUtf8;
+    g_customToast.tone       = tone;
+    g_customToast.startMs    = GetTickCount();
+    g_customToast.durationMs = std::clamp<uint32_t>(durationMs, 1500u, 12000u);
+}
+
+bool __cdecl ApiPopTypedChar(uint32_t* outCodepoint) {
+    if (g_typedChars.empty()) return false;
+    uint32_t cp = g_typedChars.front();
+    g_typedChars.erase(g_typedChars.begin());
+    if (outCodepoint) *outCodepoint = cp;
+    return true;
+}
+
+modbus::ImGuiApi g_api = {
+    false, {0, 0, 0},
+    &ApiSetLayer,
+    &ApiDrawRect,
+    &ApiDrawRectGradient,
+    &ApiDrawBorder,
+    &ApiDrawLine,
+    &ApiDrawText,
+    &ApiDrawWrappedText,
+    &ApiMeasureTextWidth,
+    &ApiMeasureWrappedLines,
+    &ApiDrawRwTexture,
+    &ApiDrawArc,
+    &ApiDrawDisc,
+    &ApiDrawTriangle,
+    &ApiDrawVectorIcon,
+    &ApiDrawKeyCap,
+    &ApiPushClipRect,
+    &ApiPopClipRect,
+    &ApiRegisterInteractiveRect,
+    &ApiRegisterRowRect,
+    &ApiGetHoveredRow,
+    &ApiRequestCursor,
+    &ApiPushHintPill,
+    &ApiConsumeHintClick,
+    &ApiGetMouseState,
+    &ApiPushCustomHelpToast,
+    &ApiPopTypedChar,
+    &ApiDrawWrappedTextAligned,
+    &ApiMeasureWrappedBounds,
+    &ApiTranslateText,
+    &ApiGetLanguageCount,
+    &ApiGetLanguageInfo,
+    &ApiGetActiveLanguageCode,
+    &ApiGetConfiguredLanguageCode,
+    &ApiSetLanguageCode
+};
+
+// ============================================================================
+// Execute Queued Draw Commands on ImGui Foreground DrawList
+// ============================================================================
+void FlushDrawCommands(ImDrawList* dl) {
+    if (!dl || g_cmds.empty()) return;
+
+    std::stable_sort(g_cmds.begin(), g_cmds.end(), [](const DrawCmd& a, const DrawCmd& b) {
+        if (a.zLayer != b.zLayer) return a.zLayer < b.zLayer;
+        return a.seq < b.seq;
+    });
+
+    int clipDepth = 0;
+    for (const auto& c : g_cmds) {
+        switch (c.kind) {
+            case CmdKind::Rect:
+                dl->AddRectFilled(ImVec2(c.x, c.y), ImVec2(c.x + c.w, c.y + c.h),
+                                  PackImCol(c.c0), c.rounding);
+                break;
+
+            case CmdKind::RectGrad:
+                dl->AddRectFilledMultiColor(ImVec2(c.x, c.y), ImVec2(c.x + c.w, c.y + c.h),
+                                            PackImCol(c.c0), PackImCol(c.c1), PackImCol(c.c2), PackImCol(c.c3));
+                break;
+
+            case CmdKind::Border:
+                dl->AddRect(ImVec2(c.x, c.y), ImVec2(c.x + c.w, c.y + c.h),
+                            PackImCol(c.c0), c.rounding, 0, c.thickness);
+                break;
+
+            case CmdKind::Line:
+                dl->AddLine(ImVec2(c.x, c.y), ImVec2(c.w, c.h), PackImCol(c.c0), c.thickness);
+                break;
+
+            case CmdKind::Text: {
+                ImFont* font = GetFontForRole(c.role);
+                DrawRichSingleLine(dl, font, c.h, c.x, c.y, c.w, c.text, c.align, PackImCol(c.c0), c.shadow);
+                break;
+            }
+
+            case CmdKind::WrappedText: {
+                ImFont* font = GetFontForRole(c.role);
+                if (font) {
+                    std::vector<std::string> lines;
+                    WrapRichLines(font, c.h, c.w, c.text, lines);
+                    float step = c.h * 1.24f + c.a0;
+                    float cy = c.y;
+                    ImU32 col = PackImCol(c.c0);
+                    float anchorX = c.x;
+                    if (c.align == 0)      anchorX = c.x + c.w * 0.5f;
+                    else if (c.align == 2) anchorX = c.x + c.w;
+                    for (const auto& ln : lines) {
+                        DrawRichSingleLine(dl, font, c.h, anchorX, cy, c.w, ln, c.align, col, true);
+                        cy += step;
+                    }
+                }
+                break;
+            }
+
+            case CmdKind::RwTexture: {
+                void* d3dTex = sa::rw::GetD3D9TextureFromRwTexture(c.rwTex);
+                if (d3dTex) {
+                    ImTextureID tid = reinterpret_cast<ImTextureID>(d3dTex);
+                    if (c.rounding > 0.5f) {
+                        dl->AddImageRounded(tid, ImVec2(c.x, c.y), ImVec2(c.x + c.w, c.y + c.h),
+                                            ImVec2(0, 0), ImVec2(1, 1), PackImCol(c.c0), c.rounding);
+                    } else {
+                        dl->AddImage(tid, ImVec2(c.x, c.y), ImVec2(c.x + c.w, c.y + c.h),
+                                     ImVec2(0, 0), ImVec2(1, 1), PackImCol(c.c0));
+                    }
+                }
+                break;
+            }
+
+            case CmdKind::Arc: {
+                const float rIn  = c.w;
+                const float rOut = c.h;
+                const int   st   = std::clamp(c.steps, 2, 64);
+                const ImU32 col  = PackImCol(c.c0);
+                for (int i = 0; i < st; ++i) {
+                    float t0 = c.a0 + (c.a1 - c.a0) * (static_cast<float>(i) / static_cast<float>(st));
+                    float t1 = c.a0 + (c.a1 - c.a0) * (static_cast<float>(i + 1) / static_cast<float>(st));
+                    ImVec2 p0(c.x + std::cos(t0) * rIn,  c.y + std::sin(t0) * rIn);
+                    ImVec2 p1(c.x + std::cos(t0) * rOut, c.y + std::sin(t0) * rOut);
+                    ImVec2 p2(c.x + std::cos(t1) * rOut, c.y + std::sin(t1) * rOut);
+                    ImVec2 p3(c.x + std::cos(t1) * rIn,  c.y + std::sin(t1) * rIn);
+                    dl->AddQuadFilled(p0, p1, p2, p3, col);
+                }
+                break;
+            }
+
+            case CmdKind::Disc:
+                dl->AddCircleFilled(ImVec2(c.x, c.y), c.w, PackImCol(c.c0), c.steps);
+                break;
+
+            case CmdKind::Triangle:
+                dl->AddTriangleFilled(ImVec2(c.x, c.y), ImVec2(c.w, c.h), ImVec2(c.a0, c.a1), PackImCol(c.c0));
+                break;
+
+            case CmdKind::VectorIcon:
+                DrawVectorIconImpl(dl, c.iconId, c.x, c.y, c.w, PackImCol(c.c0));
+                break;
+
+            case CmdKind::KeyCap:
+                DrawKeyCapImpl(dl, c.text.c_str(), c.iconId, c.x, c.y, c.h,
+                               PackImCol(c.c0), PackImCol(c.c1), PackImCol(c.c2));
+                break;
+
+            case CmdKind::PushClip:
+                dl->PushClipRect(ImVec2(c.x, c.y), ImVec2(c.x + c.w, c.y + c.h), true);
+                ++clipDepth;
+                break;
+
+            case CmdKind::PopClip:
+                if (clipDepth > 0) {
+                    dl->PopClipRect();
+                    --clipDepth;
+                }
+                break;
+        }
+    }
+    while (clipDepth > 0) {
+        dl->PopClipRect();
+        --clipDepth;
+    }
+}
+
+// ============================================================================
+// WndProc Hook & Font Loading & D3D9 Present / Reset Hooks
+// ============================================================================
+LRESULT CALLBACK HookedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (!g_shuttingDown && g_imguiReady) {
+        ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
+        switch (msg) {
+            case WM_MOUSEMOVE: {
+                float nx = static_cast<float>(GET_X_LPARAM(lParam));
+                float ny = static_cast<float>(GET_Y_LPARAM(lParam));
+                if (g_draggingWorld) {
+                    g_dragAccumDx += (nx - g_mouseX);
+                    g_dragAccumDy += (ny - g_mouseY);
+                }
+                g_mouseX = nx;
+                g_mouseY = ny;
+                break;
+            }
+            case WM_MOUSEWHEEL: {
+                float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / static_cast<float>(WHEEL_DELTA);
+                g_wheelAccum += delta;
+                break;
+            }
+            case WM_CHAR: {
+                uint32_t cp = static_cast<uint32_t>(wParam);
+                if (cp >= 0x20u && g_typedChars.size() < 32) {
+                    g_typedChars.push_back(cp);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    return g_origWndProc ? CallWindowProcA(g_origWndProc, hWnd, msg, wParam, lParam)
+                         : DefWindowProcA(hWnd, msg, wParam, lParam);
+}
+
+void LoadUnicodeFonts() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+
+    static const ImWchar kUnicodeRanges[] = {
+        0x0020, 0x017F, // Basic Latin + Latin-1 Supplement + Latin Extended-A (FR/DE/ES/IT/PL/CZ/TR)
+        0x0400, 0x052F, // Cyrillic + Cyrillic Supplement (RU/UK/BE/SR/BG incl. Ё/І/Ї/Є/Ґ)
+        0x2010, 0x203A, // Dashes, quotes, ellipsis
+        0x2116, 0x2116, // №
+        0x25A0, 0x25FF, // Geometric shapes (▲▼◀▶)
+        0x2605, 0x2606, // ★ ☆
+        0
+    };
+
+    char winDir[MAX_PATH] = {};
+    GetWindowsDirectoryA(winDir, MAX_PATH);
+    std::string winFontsDir    = std::string(winDir) + "\\Fonts\\";
+    std::string customFontsDir = g_moduleDir.empty() ? std::string() : (g_moduleDir + "\\fonts\\");
+
+    auto tryLoad = [&](const char* customFile, const char* const* winCandidates, float px, float densityBoost) -> ImFont* {
+        ImFontConfig cfg{};
+        cfg.OversampleH        = 2;
+        cfg.OversampleV        = 2;
+        cfg.PixelSnapH         = true;
+        cfg.RasterizerMultiply = densityBoost;
+        // 1. Optional user-provided custom TTF drop-in inside <modDir>/fonts/
+        if (customFile && !customFontsDir.empty()) {
+            std::string customPath = customFontsDir + customFile;
+            if (GetFileAttributesA(customPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                if (ImFont* f = io.Fonts->AddFontFromFileTTF(customPath.c_str(), px, &cfg, kUnicodeRanges)) {
+                    modlog::Info("[ImGuiHost] Loaded custom font '%s' (%.0fpx).", customPath.c_str(), px);
+                    return f;
+                }
+            }
+        }
+        // 2. Bold / Semibold modern system sans-serif fonts (crisp & substantial like GTA V Chalet!)
+        for (int i = 0; winCandidates[i] != nullptr; ++i) {
+            std::string path = winFontsDir + winCandidates[i];
+            if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                if (ImFont* f = io.Fonts->AddFontFromFileTTF(path.c_str(), px, &cfg, kUnicodeRanges)) {
+                    return f;
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    static constexpr const char* kRegFonts[]   = {"seguisb.ttf", "trebucbd.ttf", "segoeuib.ttf", "tahomabd.ttf", "arialbd.ttf", nullptr};
+    static constexpr const char* kBoldFonts[]  = {"segoeuib.ttf", "trebucbd.ttf", "arialbd.ttf", "tahomabd.ttf", nullptr};
+    static constexpr const char* kTitleFonts[] = {"segoeuib.ttf", "bahnschrift.ttf", "trebucbd.ttf", "arialbd.ttf", nullptr};
+    static constexpr const char* kMonoFonts[]  = {"consolab.ttf", "consola.ttf", "segoeuib.ttf", nullptr};
+
+    g_fontRegular  = tryLoad("regular.ttf",  kRegFonts,   24.0f, 1.14f);
+    g_fontBold     = tryLoad("bold.ttf",     kBoldFonts,  24.0f, 1.20f);
+    g_fontTitle    = tryLoad("title.ttf",    kTitleFonts, 38.0f, 1.22f);
+    g_fontSubtitle = tryLoad("subtitle.ttf", kBoldFonts,  28.0f, 1.16f);
+    g_fontMono     = tryLoad("mono.ttf",     kMonoFonts,  22.0f, 1.12f);
+
+    if (!g_fontRegular) {
+        g_fontRegular = io.Fonts->AddFontDefault();
+    }
+    if (!g_fontBold)     g_fontBold     = g_fontRegular;
+    if (!g_fontTitle)    g_fontTitle    = g_fontBold;
+    if (!g_fontSubtitle) g_fontSubtitle = g_fontBold;
+    if (!g_fontMono)     g_fontMono     = g_fontRegular;
+    io.FontDefault = g_fontRegular;
+}
+
+bool InitImGuiOnce(IDirect3DDevice9* dev) {
+    if (g_imguiReady) return true;
+    if (!dev) return false;
+
+    HWND hwnd = sa::rw::GetGameWindow();
+    if (!hwnd || !IsWindow(hwnd)) {
+        D3DDEVICE_CREATION_PARAMETERS cp{};
+        if (SUCCEEDED(dev->GetCreationParameters(&cp)) && cp.hFocusWindow) {
+            hwnd = cp.hFocusWindow;
+        }
+    }
+    if (!hwnd || !IsWindow(hwnd)) return false;
+
+    g_hwnd = hwnd;
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr; // Never clutter GTA SA directory with imgui.ini!
+    io.LogFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+
+    LoadUnicodeFonts();
+
+    if (!ImGui_ImplWin32_Init(g_hwnd)) return false;
+    if (!ImGui_ImplDX9_Init(dev)) {
+        ImGui_ImplWin32_Shutdown();
+        return false;
+    }
+
+    if (!g_origWndProc) {
+        g_origWndProc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrA(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&HookedWndProc)));
+    }
+
+    g_imguiReady  = true;
+    g_api.isReady = true;
+    if (auto* bus = modbus::GetBus()) {
+        bus->imguiApi = &g_api;
+    }
+    modlog::Info("[ImGuiHost] Initialized Dear ImGui DX9 + Unicode TTF fonts cleanly (hwnd=0x%p, dev=0x%p).", g_hwnd, dev);
+    return true;
+}
+
+void UpdateMouseSnapshot(float sw, float sh) {
+    const bool focused  = integrations::sacoop::IsGameWindowFocused();
+    const bool inLive3D = (sa::GetGameState() == 9) && !sa::IsPauseMenuActive();
+    const float prevX   = g_mouseX;
+    const float prevY   = g_mouseY;
+
+    if (g_mouseX <= 0.0f && g_mouseY <= 0.0f) {
+        g_mouseX = sw * 0.5f;
+        g_mouseY = sh * 0.5f;
+    }
+
+    if (focused) {
+        auto* dms = sa::GetNewMouseState();
+        if (inLive3D) {
+            // In live 3D gameplay (shops/phone/workshops), GTA SA recenters the Win32 cursor every frame via RsMouseSetPos,
+            // so integrate DirectInput mouse deltas cleanly for butter-smooth ImGui cursor + 3D world drag!
+            float dx = dms ? (dms->X * 1.45f) : 0.0f;
+            float dy = dms ? (-dms->Y * 1.45f) : 0.0f; // GTA SA DirectInput Y is positive UP
+            if (std::fabs(dx) > 0.001f || std::fabs(dy) > 0.001f) {
+                g_mouseX = std::clamp(g_mouseX + dx, 0.0f, sw);
+                g_mouseY = std::clamp(g_mouseY + dy, 0.0f, sh);
+                if (g_draggingWorld) {
+                    g_dragAccumDx += dx;
+                    g_dragAccumDy += dy;
+                }
+            }
+        } else if (g_hwnd) {
+            // In Main Menu / Pause Menu / Loading Screen, OS cursor moves freely -> use exact client coordinates!
+            POINT pt{};
+            if (GetCursorPos(&pt) && ScreenToClient(g_hwnd, &pt)) {
+                RECT rc{};
+                GetClientRect(g_hwnd, &rc);
+                float cw = static_cast<float>(std::max<LONG>(1, rc.right - rc.left));
+                float ch = static_cast<float>(std::max<LONG>(1, rc.bottom - rc.top));
+                g_mouseX = std::clamp(static_cast<float>(pt.x) * (sw / cw), 0.0f, sw);
+                g_mouseY = std::clamp(static_cast<float>(pt.y) * (sh / ch), 0.0f, sh);
+            }
+        }
+    }
+
+    g_mouseMovedFrame = (std::fabs(g_mouseX - prevX) > 0.35f || std::fabs(g_mouseY - prevY) > 0.35f);
+
+    const bool lmbNow = focused && ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+    const bool rmbNow = focused && ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
+
+    g_lmbJustPressed = lmbNow && !g_lmbPrev;
+    g_rmbJustPressed = rmbNow && !g_rmbPrev;
+    g_lmbDown        = lmbNow;
+    g_rmbDown        = rmbNow;
+    g_lmbPrev        = lmbNow;
+    g_rmbPrev        = rmbNow;
+
+    g_overMenu = IsPointOverAnyMenu(g_mouseX, g_mouseY);
+
+    g_hoveredRowFrame = -1;
+    for (const auto& rr : g_prevRowRects) {
+        if (rr.Contains(g_mouseX, g_mouseY)) {
+            g_hoveredRowFrame = rr.rowIdx;
+            break;
+        }
+    }
+
+    if (g_lmbJustPressed && !g_overMenu) {
+        g_draggingWorld = true;
+        g_dragAccumDx   = 0.0f;
+        g_dragAccumDy   = 0.0f;
+    } else if (!g_lmbDown) {
+        g_draggingWorld = false;
+    }
+
+    g_dragDx      = g_dragAccumDx;
+    g_dragDy      = g_dragAccumDy;
+    g_dragAccumDx = 0.0f;
+    g_dragAccumDy = 0.0f;
+
+    // Combine Win32 WM_MOUSEWHEEL + GTA SA DirectInput wheel fallback
+    if (std::fabs(g_wheelAccum) < 0.001f) {
+        if (auto* dms = sa::GetNewMouseState()) {
+            if (dms->wheelUp)        g_wheelAccum += 1.0f;
+            else if (dms->wheelDown) g_wheelAccum -= 1.0f;
+        }
+    }
+    g_wheelFrame = g_wheelAccum;
+    g_wheelAccum = 0.0f;
+    g_prevMouseX = g_mouseX;
+    g_prevMouseY = g_mouseY;
+}
+
+HRESULT STDMETHODCALLTYPE HookedReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
+    if (g_imguiReady) {
+        ImGui_ImplDX9_InvalidateDeviceObjects();
+    }
+    HRESULT hr = g_origReset ? g_origReset(dev, pp) : D3D_OK;
+    if (SUCCEEDED(hr) && g_imguiReady) {
+        ImGui_ImplDX9_CreateDeviceObjects();
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* dev, const RECT* src, const RECT* dst,
+                                        HWND hDestWnd, const RGNDATA* dirty)
+{
+    if (!g_shuttingDown && dev) {
+        if (!g_imguiReady) {
+            InitImGuiOnce(dev);
+        }
+        if (g_imguiReady) {
+            const float sw = static_cast<float>(std::max(640, sa::GetScreenWidth()));
+            const float sh = static_cast<float>(std::max(448, sa::GetScreenHeight()));
+
+            // Update mouse snapshot & auto .gxt language sync here too (covers loading screens & main menu!)
+            SyncLanguageWithGame(false);
+            const uint32_t frame = sa::GetFrameCounter();
+            if (g_lastInputTickFrame != frame) {
+                g_lastInputTickFrame = frame;
+                UpdateMouseSnapshot(sw, sh);
+            }
+
+            const bool hasContent = !g_cmds.empty() || !g_curHints.empty() || !g_customToast.body.empty() || g_cursorRequested;
+            if (hasContent) {
+                ImGui_ImplDX9_NewFrame();
+                ImGui_ImplWin32_NewFrame();
+                ImGuiIO& io = ImGui::GetIO();
+                io.DisplaySize = ImVec2(sw, sh);
+                ImGui::NewFrame();
+
+                ImDrawList* dl = ImGui::GetForegroundDrawList();
+                FlushDrawCommands(dl);
+                RenderCustomHelpToast(dl, sw, sh);
+                RenderHintBarAndCaptureClicks(dl, sw, sh);
+                if (g_cursorRequested && !integrations::sacoop::IsAnyCoopMenuVisible()) {
+                    RenderVectorCursor(dl, g_mouseX, g_mouseY);
+                }
+
+                ImGui::EndFrame();
+                ImGui::Render();
+
+                DWORD prevSrgb = 0;
+                dev->GetRenderState(D3DRS_SRGBWRITEENABLE, &prevSrgb);
+                dev->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+
+                if (SUCCEEDED(dev->BeginScene())) {
+                    ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
+                    dev->EndScene();
+                }
+
+                dev->SetRenderState(D3DRS_SRGBWRITEENABLE, prevSrgb);
+            }
+
+            // Commit interactive menu & row bounds for next tick and clear frame queues
+            g_prevMenuRects = g_curMenuRects;
+            g_curMenuRects.clear();
+            g_prevRowRects  = g_curRowRects;
+            g_curRowRects.clear();
+            g_cmds.clear();
+            g_curHints.clear();
+            g_curSeq          = 0;
+            g_curLayer        = static_cast<int32_t>(modbus::UiLayer::CustomMenu);
+            g_cursorRequested = false;
+        }
+    }
+    return g_origPresent ? g_origPresent(dev, src, dst, hDestWnd, dirty) : D3D_OK;
+}
+
+bool PatchVtableSlot(void** vt, size_t index, void* hookFn, void** outOrig) {
+    if (!vt) return false;
+    DWORD oldProt = 0;
+    if (!VirtualProtect(&vt[index], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProt)) {
+        return false;
+    }
+    *outOrig  = vt[index];
+    vt[index] = hookFn;
+    VirtualProtect(&vt[index], sizeof(void*), oldProt, &oldProt);
+    return true;
+}
+
+} // namespace
+
+void Init(HMODULE hModule, const char* configuredLangCode) {
+    g_moduleDir      = common::GetModuleDir(hModule);
+    g_iniPath        = g_moduleDir + "\\GTA5UIKit.ini";
+    g_configuredLang = NormalizeLangCode(configuredLangCode);
+    ScanLanguageFiles();
+    SyncLanguageWithGame(true);
+
+    g_api.isReady = true;
+    if (auto* bus = modbus::GetBus()) {
+        bus->imguiApi = &g_api;
+    }
+    EnsureAttached();
+}
+
+void EnsureAttached() {
+    if (g_hooksInstalled || g_shuttingDown) return;
+    auto* dev = reinterpret_cast<IDirect3DDevice9*>(sa::rw::GetD3D9Device());
+    if (!dev) return;
+
+    void** vt = *reinterpret_cast<void***>(dev);
+    if (!vt) return;
+
+    void* origR = nullptr;
+    void* origP = nullptr;
+    if (PatchVtableSlot(vt, 16, reinterpret_cast<void*>(&HookedReset), &origR) &&
+        PatchVtableSlot(vt, 17, reinterpret_cast<void*>(&HookedPresent), &origP))
+    {
+        g_device         = dev;
+        g_vtable         = vt;
+        g_origReset      = reinterpret_cast<FnReset>(origR);
+        g_origPresent    = reinterpret_cast<FnPresent>(origP);
+        g_hooksInstalled = true;
+        modlog::Info("[ImGuiHost] Hooked IDirect3DDevice9 Reset (0x%p) & Present (0x%p) cleanly.", origR, origP);
+    }
+}
+
+void BeginInputTick() {
+    EnsureAttached();
+    SyncLanguageWithGame(false);
+    const uint32_t frame = sa::GetFrameCounter();
+    if (g_lastInputTickFrame == frame) return;
+    g_lastInputTickFrame = frame;
+    const float sw = static_cast<float>(std::max(640, sa::GetScreenWidth()));
+    const float sh = static_cast<float>(std::max(448, sa::GetScreenHeight()));
+    UpdateMouseSnapshot(sw, sh);
+}
+
+void Shutdown() {
+    g_shuttingDown = true;
+    g_api.isReady  = false;
+    if (auto* bus = modbus::GetBus(); bus && bus->imguiApi == &g_api) {
+        bus->imguiApi = nullptr;
+    }
+    if (g_hwnd && g_origWndProc) {
+        SetWindowLongPtrA(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_origWndProc));
+        g_origWndProc = nullptr;
+    }
+    if (g_imguiReady) {
+        ImGui_ImplDX9_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        g_imguiReady = false;
+    }
+}
+
+} // namespace uikit_imgui

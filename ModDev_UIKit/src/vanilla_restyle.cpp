@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "imgui_host.hpp"
 #include "log.hpp"
 #include "memory.hpp"
 #include "mod_bus.hpp"
@@ -65,7 +66,7 @@ std::string ResolveGxtKey(const char* rawKey, int maxBytes = 10) {
 
     const char* txt = sa::TextGet(key);
     if (!txt || !txt[0]) return "";
-    return std::string(txt);
+    return ui::FromGxt(txt);
 }
 
 std::string FormatMenuCell(const sa::tMenuPanel* p, int col, int row) {
@@ -86,7 +87,7 @@ std::string FormatMenuCell(const sa::tMenuPanel* p, int col, int row) {
     buf[511] = '\0';
     sa::InsertPlayerControlKeysInString(buf);
     buf[511] = '\0';
-    return std::string(buf);
+    return ui::FromGxt(buf);
 }
 
 bool IsPanelRowSelectable(const sa::tMenuPanel* p, int row) {
@@ -110,10 +111,14 @@ bool IsConfirmOnlyVanillaPanel(const sa::tMenuPanel* p, bool helpVisible) {
     if (!IsPanelUnclaimed(p)) return false;
     if (!sa::IsPlayerControlsDisabled()) return false;
     if (std::strncmp(p->m_aaacRowItems[0][0], "BOUGHT", 6) == 0) return false;
+    // Never treat a non-interactive side info panel as a confirm dialog while another panel is interactive
+    const sa::tMenuPanel* other = (p == sa::GetMenuPanel(0)) ? sa::GetMenuPanel(1) : sa::GetMenuPanel(0);
+    if (other && other->m_bInteractive) return false;
     const bool isKnownShopConfirm =
         (std::strncmp(p->m_acTitle, "HAIR", 4) == 0) ||
         (std::strncmp(p->m_acTitle, "TATT", 4) == 0) ||
-        (std::strncmp(p->m_acTitle, "CLOT", 4) == 0);
+        (std::strncmp(p->m_acTitle, "CLOT", 4) == 0) ||
+        (std::strncmp(p->m_acTitle, "AMMU", 4) == 0);
     return isKnownShopConfirm || (helpVisible && g_lastHelpHasMenuControlTokens);
 }
 
@@ -121,7 +126,8 @@ bool SupportsVanillaOrbitCamera(const sa::tMenuPanel* p) {
     if (!p) return false;
     if (sa::camera::GetActiveCamMode() != 15) return false; // 15 = MODE_FIXED (shop preview camera)
     return (std::strncmp(p->m_acTitle, "HAIR", 4) == 0) ||
-           (std::strncmp(p->m_acTitle, "TATT", 4) == 0);
+           (std::strncmp(p->m_acTitle, "TATT", 4) == 0) ||
+           (std::strncmp(p->m_acTitle, "CLOT", 4) == 0);
 }
 
 sa::tMenuPanel* GetActiveUnclaimedVanillaPanel(bool helpVisible) {
@@ -167,6 +173,7 @@ void __cdecl HookedInsertHelpKeys(char* rawHelpText) {
 // and preserves exact CMenuSystem::InputStandardMenu m_nAcceptedRow semantics (0x0058094F) so 2-frame
 // press->release->GET_MENU_ITEM_ACCEPTED scripts (barber.scm, tattoo.scm) always read the chosen row!
 void __cdecl HookedScriptsProcess() {
+    uikit_imgui::BeginInputTick();
     const bool inWorld = (sa::GetGameState() == 9);
     const bool livePlay = inWorld && !sa::IsPauseMenuActive() && !sa::IsCutsceneRunning();
 
@@ -217,7 +224,8 @@ void __cdecl HookedScriptsProcess() {
                 }
 
                 // Poll unified ListInputController: Wheel/Arrows/WASD = Scroll, LMB/F/Enter = Select, RMB/Backspace = Back/Exit!
-                auto in = ui::ListInput().Poll(true);
+                // When in a 3D shop preview (Barber/Tattoo/Clothes), LMB drag & wheel OUTSIDE menu control the 3D orbit camera!
+                auto in = ui::ListInput().Poll(true, true, SupportsVanillaOrbitCamera(p));
 
                 if (p->m_bInteractive) {
                     // Match vanilla CMenuSystem::InputStandardMenu @ 0x0058094F: keep m_nAcceptedRow intact
@@ -238,6 +246,16 @@ void __cdecl HookedScriptsProcess() {
                             }
                             if (next != cur) {
                                 p->m_nSelectedRow = static_cast<int8_t>(next);
+                                p->m_nAcceptedRow = static_cast<int8_t>(-99);
+                                sa::PlayFrontendSound(sa::SFX_SCROLL);
+                            }
+                        } else if (auto* api = modbus::GetImGui()) {
+                            int32_t hovRow = -1;
+                            bool    moved  = false;
+                            if (api->getHoveredRow && api->getHoveredRow(&hovRow, &moved) && moved &&
+                                hovRow != cur && IsPanelRowSelectable(p, hovRow))
+                            {
+                                p->m_nSelectedRow = static_cast<int8_t>(hovRow);
                                 p->m_nAcceptedRow = static_cast<int8_t>(-99);
                                 sa::PlayFrontendSound(sa::SFX_SCROLL);
                             }
@@ -359,7 +377,7 @@ void __cdecl HookedScriptsProcess() {
 
                 const float dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
                 const auto camIn = ui::ListInputController::PollCamera(dt, 1.85f, 1.45f);
-                const bool wantsOrbit = (camIn.orbitDelta != 0.0f || camIn.zoomDelta != 0.0f);
+                const bool wantsOrbit = (camIn.orbitDelta != 0.0f || camIn.pitchDelta != 0.0f || camIn.zoomDelta != 0.0f);
 
                 if (!g_vanillaOrbit.active && wantsOrbit) {
                     // Use buildings-only horizontal wall probe at head height so seated chairs (even CBuilding chairs!)
@@ -420,8 +438,8 @@ void RenderStandardPanelWithUIKit(uint8_t panelId, uint8_t isActive) {
     const bool helpVisible = (*reinterpret_cast<const int32_t*>(0x00BAA474) != 0);
     const bool confirmOnly = IsConfirmOnlyVanillaPanel(p, helpVisible);
     const bool hasOrbitCam = SupportsVanillaOrbitCamera(p);
-    const char* camRus = hasOrbitCam ? "Q/E Кам. Z/X Прибл." : nullptr;
-    const char* camEng = hasOrbitCam ? "Q/E Cam Z/X Zoom"    : nullptr;
+    const char* camRus = hasOrbitCam ? "ЛКМ Кам., Колесо Зум" : nullptr;
+    const char* camEng = hasOrbitCam ? "LMB Cam, Wheel Zoom"  : nullptr;
 
     if (p->m_bInteractive) {
         menu.SetFooter(isActive ? ui::StandardFooter("Выбрать", "Select", "Выход", "Exit", camRus, camEng) : "");
@@ -528,6 +546,7 @@ void HandleInputMenu(uint8_t panelId, FnInputMenu origFn) {
 
 // Intercepts CFont::PrintString @ 0x0058C00F inside CHud::DrawHelpText (0x0058B6E0)!
 void __cdecl HookedHelpPrintString(float x, float y, const char* text) {
+    uikit_imgui::EnsureAttached();
     auto* bus = modbus::GetBus();
     const bool restyleHelp = (bus && bus->restyleHelpBoxes);
     const uint16_t statId  = *reinterpret_cast<const uint16_t*>(0x00BAA470);
@@ -543,11 +562,18 @@ void __cdecl HookedHelpPrintString(float x, float y, const char* text) {
             return;
         }
 
-        const int32_t state = *reinterpret_cast<const int32_t*>(0x00BAA474);
-        const int32_t fade  = *reinterpret_cast<const int32_t*>(0x00BAA478);
-        const float alpha   = (state == 1) ? 1.0f : std::clamp(static_cast<float>(fade) / 200.0f, 0.0f, 1.0f);
+        // CRITICAL: Read CFont::Details.color.a (0x00C71A63) directly!
+        // During in-engine cutscenes (TheCamera.m_bWideScreenOn == 1 @ 0x0058B875), GTA SA leaves
+        // m_nHelpMessageFadeTimer (0x00BAA478) at 0 while still passing full alpha=200 into CFont::SetColor!
+        const uint8_t cfontA = *reinterpret_cast<const uint8_t*>(0x00C71A63);
+        float alpha = std::clamp(static_cast<float>(cfontA) / 200.0f, 0.0f, 1.0f);
+        if (alpha <= 0.01f) {
+            const int32_t state = *reinterpret_cast<const int32_t*>(0x00BAA474);
+            const int32_t fade  = *reinterpret_cast<const int32_t*>(0x00BAA478);
+            alpha = (state == 1) ? 1.0f : std::clamp(static_cast<float>(fade) / 200.0f, 0.0f, 1.0f);
+        }
         const float rawW    = *reinterpret_cast<const float*>(0x008D0934);
-        const float boxW    = (rawW >= 120.0f && rawW <= 320.0f) ? std::clamp(rawW, 175.0f, 235.0f) : 198.0f;
+        const float boxW    = (rawW >= 120.0f && rawW <= 320.0f) ? std::clamp(rawW, 175.0f, 245.0f) : 206.0f;
 
         // Classify toast header & semantic tone cleanly outside dumb ui::HelpToast (Rule 1a & 1c!)
         std::string toastTitle;
@@ -573,7 +599,7 @@ void __cdecl HookedHelpPrintString(float x, float y, const char* text) {
         }
 
         ui::HelpToast toast;
-        toast.SetTitle(toastTitle).SetText(text).SetTone(tone).SetAlpha(alpha).SetWidth640(boxW);
+        toast.SetTitle(toastTitle).SetText(ui::FromGxt(text)).SetTone(tone).SetAlpha(alpha).SetWidth640(boxW);
         toast.Render();
         return;
     }

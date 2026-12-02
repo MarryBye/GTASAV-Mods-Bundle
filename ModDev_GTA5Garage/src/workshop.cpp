@@ -177,6 +177,7 @@ std::vector<MainEntry> g_mainEntries;
 std::vector<SubOption> g_subOptions;
 
 sa::tMenuPanel* GetVanillaCarmodMainPanel() {
+    if (sa::IsOnMission()) return nullptr; // Story Mission Safety (e.g. Cesar Vialpando): let GTA5UIKit restyle natively!
     sa::tMenuPanel* p = sa::GetMenuPanel(0);
     if (!p) return nullptr;
     if (p->m_nType != 0) return nullptr;
@@ -187,6 +188,7 @@ sa::tMenuPanel* GetVanillaCarmodMainPanel() {
 }
 
 bool IsAnyVanillaCarmodPanelOpen() {
+    if (sa::IsOnMission()) return false;
     sa::tMenuPanel* p = sa::GetMenuPanel(0);
     if (!p) return false;
     return std::strncmp(p->m_acTitle, "UPGRADE", 7) == 0;
@@ -1346,8 +1348,9 @@ void ProcessMenuInput(sa::tMenuPanel* vanillaPanel, sa::CVehicle* veh) {
         return;
     }
 
-    // Unified ListInputController: Wheel/Arrows/WASD = Scroll, F/Enter/LMB = Select, Backspace/Esc/RMB = Back/Exit
-    auto in = ui::ListInput().Poll(true);
+    // Unified ListInputController: Wheel/Arrows/WASD = Scroll, F/Enter/LMB = Select, Backspace/RMB = Back/Exit
+    // In standalone workshop mode, LMB drag & wheel OUTSIDE menu control the 3D orbit/zoom camera!
+    auto in = ui::ListInput().Poll(true, true, g_standaloneMode);
 
     if (g_inSubmenu) {
         int n = static_cast<int>(g_subOptions.size());
@@ -1543,6 +1546,11 @@ void PostScriptsTick() {
                 g_camTargetAngle = g_camOrbitAngle;
                 g_camAutoLerp    = false;
             }
+            if (cam.pitchDelta != 0.0f) {
+                g_camHeight       = std::clamp(g_camHeight + cam.pitchDelta * 2.1f, 0.38f, 2.45f);
+                g_camTargetHeight = g_camHeight;
+                g_camAutoLerp     = false;
+            }
             if (cam.zoomDelta != 0.0f) {
                 g_camTargetDist = std::clamp(g_camTargetDist + cam.zoomDelta, 2.05f, 5.45f);
                 g_camDist       = g_camTargetDist;
@@ -1693,7 +1701,7 @@ void Render2D() {
             .SetColumns(ui::Loc("КАТЕГОРИЯ", "CATEGORY"), ui::Loc("СТАТУС", "STATUS"))
             .SetFooter(g_standaloneMode
                            ? ui::StandardFooter("Выбрать", "Select", "Выход", "Exit",
-                                                "Q/E Кам., Z/X Прибл.", "Q/E Cam, Z/X Zoom")
+                                                "ЛКМ Кам., Колесо Зум", "LMB Cam, Wheel Zoom")
                            : ui::StandardFooter("Выбрать", "Select", "Выход", "Exit"))
             .SetSelected(g_mainCursor);
 
@@ -1713,7 +1721,7 @@ void Render2D() {
             .SetColumns(ui::Loc("УЛУЧШЕНИЕ", "UPGRADE"), ui::Loc("ЦЕНА", "PRICE"))
             .SetFooter(g_standaloneMode
                            ? ui::StandardFooter("Купить", "Buy", "Назад", "Back",
-                                                "Q/E Кам., Z/X Прибл.", "Q/E Cam, Z/X Zoom")
+                                                "ЛКМ Кам., Колесо Зум", "LMB Cam, Wheel Zoom")
                            : ui::StandardFooter("Купить", "Buy", "Назад", "Back"))
             .SetSelected(g_subCursor);
 

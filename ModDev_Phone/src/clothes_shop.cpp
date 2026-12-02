@@ -323,7 +323,7 @@ void HandleBack() {
 }
 
 void ProcessInput() {
-    auto in = ui::ListInput().Poll(true);
+    auto in = ui::ListInput().Poll(true, true, g_camRig.active);
     int* cur = (g_screen == Screen::Categories) ? &g_catCursor : &g_itemCursor;
     int  cnt = (g_screen == Screen::Categories)
         ? static_cast<int>(g_availSlots.size())
@@ -476,7 +476,7 @@ void Render2D() {
     if (g_screen == Screen::Categories) {
         menu.SetTitle(ui::Loc(g_activeShop->nameRus.c_str(), g_activeShop->nameEng.c_str()))
             .SetColumns(ui::Loc("КАТЕГОРИЯ", "CATEGORY"), ui::Loc("КУПЛЕНО", "OWNED"))
-            .SetFooter(ui::StandardFooter("Выбрать", "Select", "Выход", "Exit", "Q/E Кам. Z/X Прибл.", "Q/E Cam Z/X Zoom"));
+            .SetFooter(ui::StandardFooter("Выбрать", "Select", "Выход", "Exit", "ЛКМ Кам., Колесо Зум", "LMB Cam, Wheel Zoom"));
 
         for (int slotIdx : g_availSlots) {
             uint32_t bp = wardrobe::kSlotBodyParts[slotIdx];
@@ -497,7 +497,7 @@ void Render2D() {
         int slotIdx = g_availSlots[std::clamp(g_catCursor, 0, static_cast<int>(g_availSlots.size()) - 1)];
         menu.SetTitle(ui::Loc(wardrobe::SlotNameRus(slotIdx), wardrobe::SlotNameEng(slotIdx)))
             .SetColumns(ui::Loc("ОДЕЖДА", "ITEM"), ui::Loc("ЦЕНА", "PRICE"))
-            .SetFooter(ui::StandardFooter("Купить", "Buy", "Назад", "Back", "Q/E Кам. Z/X Прибл.", "Q/E Cam Z/X Zoom"));
+            .SetFooter(ui::StandardFooter("Купить", "Buy", "Назад", "Back", "ЛКМ Кам., Колесо Зум", "LMB Cam, Wheel Zoom"));
 
         for (int idx : g_slotItems) {
             const auto& item = cat[idx];

@@ -3,6 +3,8 @@
 #include <string>
 #include <windows.h>
 #include "common_utils.hpp"
+#include "hud_overhaul.hpp"
+#include "imgui_host.hpp"
 #include "log.hpp"
 #include "mod_bus.hpp"
 #include "sa_sdk.hpp"
@@ -13,12 +15,13 @@ namespace uikit {
 
 namespace {
 
-void LoadConfig(HMODULE hModule) {
+std::string LoadConfig(HMODULE hModule) {
     const std::string ini = common::GetModuleDir(hModule) + "\\GTA5UIKit.ini";
     const char* p = ini.c_str();
 
-    std::string lang = common::IniReadString(p, "General", "Language", "rus");
-    bool useRus = (_stricmp(lang.c_str(), "eng") != 0);
+    std::string lang = common::IniReadString(p, "General", "Language", "auto");
+    bool isAuto = (_stricmp(lang.c_str(), "auto") == 0 || lang.empty());
+    bool useRus = (_stricmp(lang.c_str(), "rus") == 0 || _stricmp(lang.c_str(), "ru") == 0);
 
     std::string unit = common::IniReadString(p, "General", "SpeedUnit", "mph");
     bool useMph = (_stricmp(unit.c_str(), "kmh") != 0);
@@ -27,9 +30,12 @@ void LoadConfig(HMODULE hModule) {
     if (rawScale <= 0.0f) rawScale = 1.0f;
     float uiScale = std::clamp(rawScale, 0.70f, 1.40f);
 
-    bool restyleVanilla = common::IniReadBool(p, "Features", "RestyleVanillaMenus", true);
-    bool restyleHelp    = common::IniReadBool(p, "Features", "RestyleHelpBoxes",    true);
-    bool enableLog      = common::IniReadBool(p, "General",  "EnableLog",           true);
+    bool restyleVanilla = common::IniReadBool(p, "Features", "RestyleVanillaMenus",  true);
+    bool restyleHelp    = common::IniReadBool(p, "Features", "RestyleHelpBoxes",     true);
+    bool restyleHud     = common::IniReadBool(p, "Features", "RestyleHud",           true);
+    bool restyleSubs    = common::IniReadBool(p, "Features", "RestyleSubtitles",     true);
+    bool restyleLoad    = common::IniReadBool(p, "Features", "RestyleLoadingScreen", true);
+    bool enableLog      = common::IniReadBool(p, "General",  "EnableLog",            true);
     std::string coopProf = common::IniReadString(p, "Coop", "ProfileName", "");
 
     modlog::Enabled() = enableLog;
@@ -39,34 +45,43 @@ void LoadConfig(HMODULE hModule) {
     ui::Theme().uiScale = uiScale;
 
     if (auto* bus = modbus::GetBus()) {
-        bus->uiKitInstalled      = true;
-        bus->useRussian          = useRus;
-        bus->useMph              = useMph;
-        bus->uiScale             = uiScale;
-        bus->restyleVanillaMenus = restyleVanilla;
-        bus->restyleHelpBoxes    = restyleHelp;
+        bus->uiKitInstalled       = true;
+        bus->useRussian           = useRus;
+        bus->autoLanguage         = isAuto;
+        bus->useMph               = useMph;
+        bus->uiScale              = uiScale;
+        bus->restyleVanillaMenus  = restyleVanilla;
+        bus->restyleHelpBoxes     = restyleHelp;
+        bus->restyleHud           = restyleHud;
+        bus->restyleSubtitles     = restyleSubs;
+        bus->restyleLoadingScreen = restyleLoad;
         std::strncpy(bus->coopProfileName, coopProf.c_str(), sizeof(bus->coopProfileName) - 1);
         bus->coopProfileName[sizeof(bus->coopProfileName) - 1] = '\0';
     }
 
-    modlog::Info("GTA5UIKit attached (Lang=%s, Unit=%s, Scale=%.2f, RestyleMenus=%d, RestyleHelp=%d, CoopProfile='%s').",
-                 useRus ? "rus" : "eng", useMph ? "mph" : "kmh", uiScale,
-                 restyleVanilla ? 1 : 0, restyleHelp ? 1 : 0,
+    modlog::Info("GTA5UIKit ImGui attached (Lang=%s, Unit=%s, Scale=%.2f, Menus=%d, Help=%d, Hud=%d, Subs=%d, Load=%d, CoopProfile='%s').",
+                 lang.c_str(), useMph ? "mph" : "kmh", uiScale,
+                 restyleVanilla ? 1 : 0, restyleHelp ? 1 : 0, restyleHud ? 1 : 0,
+                 restyleSubs ? 1 : 0, restyleLoad ? 1 : 0,
                  integrations::sacoop::GetPlayerProfileName(coopProf.c_str()).c_str());
+    return lang;
 }
 
 } // namespace
 
 void Init(HMODULE hModule) {
-    LoadConfig(hModule);
+    std::string configuredLang = LoadConfig(hModule);
     if (!sa::IsSA10US()) {
         modlog::Info("[UIKit] ERROR: Unsupported GTA SA exe! Requires 1.0 US (Hoodlum).");
         return;
     }
+    uikit_imgui::Init(hModule, configuredLang.c_str());
+    uikit_hud::InstallHooks();
     uikit_restyle::InstallHooks();
 }
 
 void Shutdown() {
+    uikit_imgui::Shutdown();
     if (auto* bus = modbus::GetBus()) {
         bus->vanillaMenuOpen    = false;
         bus->storyPhonePriority = false;

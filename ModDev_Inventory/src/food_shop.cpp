@@ -48,12 +48,11 @@ sa::tMenuPanel* GetFoodPanel() {
     if (!p) return nullptr;
     if (std::strncmp(p->m_acTitle, "FOOD", 4) != 0) return nullptr;
 
-    // Story Mission Safety: Mission 2 ("Ryder") requires buying vanilla pizza at Well Stacked Pizza (FDPIZA)
+    // Story Mission Safety: During ANY active story mission (e.g. Mission 2 "Ryder" at Well Stacked Pizza),
+    // yield the FOOD panel cleanly to GTA5UIKit's ImGui vanilla restyler so native food.sc runs its real
+    // purchase path and advances mission objectives immediately with zero double-purchase or delay!
     if (sa::IsOnMission()) {
-        const char* sname = sa::shopping::GetLoadedShopName();
-        if (sname && _strnicmp(sname, "FDPIZA", 6) == 0) {
-            return nullptr;
-        }
+        return nullptr;
     }
     return p;
 }

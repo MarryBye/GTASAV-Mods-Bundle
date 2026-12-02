@@ -1,16 +1,15 @@
 param(
     [string]$Version = "",
-    [switch]$SkipZip,
-    [switch]$NoDeploy,
+    [switch]$CreateZips,
     [switch]$Debug,
     [switch]$OverwriteIni,
-    [string]$GameDir = "",
     [string[]]$Only = @()
 )
 
 $ErrorActionPreference = "Stop"
-$RootDir = $PSScriptRoot
-$DistDir = Join-Path $RootDir "dist"
+$RootDir      = $PSScriptRoot
+$DistRoot     = Join-Path $RootDir "dist"
+$DistBundle   = Join-Path $DistRoot "GTASAV"
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
     try {
@@ -47,16 +46,18 @@ if ($Only.Count -gt 0) {
     $Mods = $AllMods
 }
 
-$deployLabel = if ($NoDeploy) { "NoDeploy" } else { "Auto-Deploy to modloader" }
-Write-Host "=== Building $($Mods.Count) GTA SA ASI plugin(s) ($Version | $deployLabel) ===" -ForegroundColor Cyan
+if ($Only.Count -eq 0 -and (Test-Path $DistBundle)) {
+    Remove-Item -Recurse -Force $DistBundle
+}
+New-Item -ItemType Directory -Force -Path $DistBundle | Out-Null
+
+Write-Host "=== Building $($Mods.Count) GTA SA ASI plugin(s) ($Version -> dist\GTASAV\) ===" -ForegroundColor Cyan
 
 foreach ($m in $Mods) {
     $script = Join-Path $RootDir "$($m.Folder)\build.ps1"
     $buildArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $script)
-    if ($NoDeploy) { $buildArgs += "-NoDeploy" }
     if ($Debug) { $buildArgs += "-Debug" }
     if ($OverwriteIni) { $buildArgs += "-OverwriteIni" }
-    if (-not [string]::IsNullOrWhiteSpace($GameDir)) { $buildArgs += @("-GameDir", $GameDir) }
 
     & powershell @buildArgs
     if ($LASTEXITCODE -ne 0) {
@@ -64,54 +65,11 @@ foreach ($m in $Mods) {
     }
 }
 
-if (-not $SkipZip) {
-    if ($Only.Count -eq 0 -and (Test-Path $DistDir)) {
-        Remove-Item -Recurse -Force $DistDir
-    }
-    New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
-
-    $BundleStage = Join-Path $DistDir "_bundle_stage"
-    if (Test-Path $BundleStage) { Remove-Item -Recurse -Force $BundleStage }
-    if ($Only.Count -eq 0) {
-        New-Item -ItemType Directory -Force -Path $BundleStage | Out-Null
-    }
-
-    foreach ($m in $Mods) {
-        $modStageRoot = Join-Path $DistDir "_stage_$($m.Name)"
-        $modSubDir    = Join-Path $modStageRoot $m.Name
-        New-Item -ItemType Directory -Force -Path $modSubDir | Out-Null
-
-        $builtAsi = Join-Path $RootDir "$($m.Folder)\build\$($m.Name).asi"
-        $defIni   = Join-Path $RootDir "$($m.Folder)\config\$($m.Name).ini"
-        $readme   = Join-Path $RootDir "$($m.Folder)\README.md"
-
-        Copy-Item -Force $builtAsi (Join-Path $modSubDir "$($m.Name).asi")
-        if (Test-Path $defIni) {
-            Copy-Item -Force $defIni (Join-Path $modSubDir "$($m.Name).ini")
-        }
-        if (Test-Path $readme) {
-            Copy-Item -Force $readme (Join-Path $modSubDir "README.md")
-        }
-
-        $zipPath = Join-Path $DistDir "$($m.Name)-$Version.zip"
-        Compress-Archive -Path $modSubDir -DestinationPath $zipPath -Force
-        Write-Host "[PACK] Created $zipPath" -ForegroundColor Green
-
-        if ($Only.Count -eq 0) {
-            Copy-Item -Recurse -Force $modSubDir (Join-Path $BundleStage $m.Name)
-        }
-        Remove-Item -Recurse -Force $modStageRoot
-    }
-
-    if ($Only.Count -eq 0) {
-        Copy-Item -Force (Join-Path $RootDir "README.md") (Join-Path $BundleStage "README.md")
-        Copy-Item -Force (Join-Path $RootDir "LICENSE")   (Join-Path $BundleStage "LICENSE")
-
-        $BundleZip = Join-Path $DistDir "GTASA-GTA5-Mods-Bundle-$Version.zip"
-        Compress-Archive -Path (Join-Path $BundleStage "*") -DestinationPath $BundleZip -Force
-        Remove-Item -Recurse -Force $BundleStage
-        Write-Host "[PACK] Created $BundleZip" -ForegroundColor Green
-    }
+if ($CreateZips) {
+    $BundleZip = Join-Path $DistRoot "GTASAV-$Version.zip"
+    if (Test-Path $BundleZip) { Remove-Item -Force $BundleZip }
+    Compress-Archive -Path $DistBundle -DestinationPath $BundleZip -Force
+    Write-Host "[PACK] Created $BundleZip" -ForegroundColor Green
 }
 
-Write-Host "=== Done! ($($Mods.Count) ASI plugin(s) built cleanly) ===" -ForegroundColor Cyan
+Write-Host "=== Done! ($($Mods.Count) ASI plugin(s) built into $DistBundle) ===" -ForegroundColor Cyan

@@ -1,8 +1,7 @@
-param(
-    [switch]$NoDeploy,
+﻿param(
     [switch]$Debug,
     [switch]$OverwriteIni,
-    [string]$GameDir = ""
+    [switch]$NoDist
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,34 +9,23 @@ $ErrorActionPreference = "Stop"
 $ProjectDir   = $PSScriptRoot
 $WorkspaceDir = Split-Path -Parent $ProjectDir
 $BuildDir     = Join-Path $ProjectDir "build"
+$DistDir      = Join-Path $WorkspaceDir "dist\GTASAV"
 $Compiler     = "C:\msys64\mingw32\bin\g++.exe"
 $ObjDump      = "C:\msys64\mingw32\bin\objdump.exe"
 $ModName      = "GTA5ModernMenu"
 $OutAsi       = Join-Path $BuildDir "$ModName.asi"
 
-# Resolve GTA SA directory: -GameDir -> $env:GTASA_DIR -> local.config.ps1 -> legacy parent\modloader
-$ResolvedGameDir = $GameDir
-if ([string]::IsNullOrWhiteSpace($ResolvedGameDir) -and -not [string]::IsNullOrWhiteSpace($env:GTASA_DIR)) {
-    $ResolvedGameDir = $env:GTASA_DIR
-}
 $LocalConfig = Join-Path $WorkspaceDir "local.config.ps1"
 if (Test-Path $LocalConfig) {
     $cfg = & {
-        $GameDir = $null
         $Compiler = $null
         . $LocalConfig
-        [PSCustomObject]@{ GameDir = $GameDir; Compiler = $Compiler }
-    }
-    if ([string]::IsNullOrWhiteSpace($ResolvedGameDir) -and -not [string]::IsNullOrWhiteSpace($cfg.GameDir)) {
-        $ResolvedGameDir = $cfg.GameDir
+        [PSCustomObject]@{ Compiler = $Compiler }
     }
     if (-not [string]::IsNullOrWhiteSpace($cfg.Compiler)) {
         $Compiler = $cfg.Compiler
         $ObjDump  = Join-Path (Split-Path -Parent $Compiler) "objdump.exe"
     }
-}
-if ([string]::IsNullOrWhiteSpace($ResolvedGameDir) -and (Test-Path (Join-Path $WorkspaceDir "modloader"))) {
-    $ResolvedGameDir = $WorkspaceDir
 }
 
 if (-not (Test-Path $Compiler)) {
@@ -88,25 +76,16 @@ if (Test-Path $ObjDump) {
     $Header = & $ObjDump -f $OutAsi | Select-String "file format"
     $Imports = & $ObjDump -p $OutAsi | Select-String "DLL Name:"
     Write-Host "[VERIFY] $Header" -ForegroundColor DarkGray
-    Write-Host "[VERIFY] Imports: $(($Imports | ForEach-Object { $_.ToString().Trim() }) -join ', ')" -ForegroundColor DarkGray
+    Write-Host "[VERIFY] Imports: $($Imports | ForEach-Object { $_.ToString().Trim() })" -ForegroundColor DarkGray
 }
 
-if (-not $NoDeploy) {
-    if ([string]::IsNullOrWhiteSpace($ResolvedGameDir) -or -not (Test-Path $ResolvedGameDir)) {
-        Write-Warning "[DEPLOY] Skipped: GTA SA folder not configured or not found ('$ResolvedGameDir'). Set `$GameDir in local.config.ps1 or pass -GameDir."
-    } else {
-        $DeployDir = Join-Path $ResolvedGameDir "modloader\$ModName"
-        New-Item -ItemType Directory -Force -Path $DeployDir | Out-Null
-        try {
-            Copy-Item -Force $OutAsi (Join-Path $DeployDir "$ModName.asi")
-            $DefaultIni = Join-Path $ProjectDir "config\$ModName.ini"
-            $TargetIni  = Join-Path $DeployDir "$ModName.ini"
-            if ((Test-Path $DefaultIni) -and ($OverwriteIni -or -not (Test-Path $TargetIni))) {
-                Copy-Item -Force $DefaultIni $TargetIni
-            }
-            Write-Host "[DEPLOY] Installed to $DeployDir" -ForegroundColor Yellow
-        } catch {
-            Write-Warning "[DEPLOY] Could not copy to $DeployDir (is gta_sa.exe running?): $_"
-        }
+if (-not $NoDist) {
+    New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+    Copy-Item -Force $OutAsi (Join-Path $DistDir "$ModName.asi")
+    $DefaultIni = Join-Path $ProjectDir "config\$ModName.ini"
+    $TargetIni  = Join-Path $DistDir "$ModName.ini"
+    if ((Test-Path $DefaultIni) -and ($OverwriteIni -or (-not (Test-Path $TargetIni)))) {
+        Copy-Item -Force $DefaultIni $TargetIni
     }
+    Write-Host "[DIST] Copied to $DistDir\$ModName.asi" -ForegroundColor Green
 }

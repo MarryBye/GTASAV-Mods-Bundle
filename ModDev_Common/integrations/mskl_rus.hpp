@@ -157,7 +157,13 @@ inline uint32_t MapAsciiHomoglyphToCyrillic(char c) {
 inline bool IsWordByte(uint8_t b) {
     if (b >= 'A' && b <= 'Z') return true;
     if (b >= 'a' && b <= 'z') return true;
+    if (b == '*')             return true; // MSKL Russian uses '*' (0x2A) for 'ё' / 'Ё' (e.g. Жив*т, вс*, e*)!
     return DecodeMsklHighByte(b) != 0;
+}
+
+inline bool IsMsklUppercaseByte(uint8_t b) {
+    if (b >= 'A' && b <= 'Z') return true;
+    return (b >= 0x80u && b <= 0x96u) || b == 0xADu;
 }
 
 // Verified GTA SA 1.0 PC Western Font Table (0x80..0xB0) used by french.gxt, german.gxt, italian.gxt, spanish.gxt!
@@ -188,19 +194,23 @@ inline uint32_t DecodeGtaWesternHighByte(uint8_t b) {
 inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian = false) {
     if (raw.empty()) return {};
 
+    // Fast path: pure ASCII? Check if MSKL '*' ('ё' as in "e*" = "её") is present in Russian text!
     bool hasHigh = false;
+    bool hasStar = false;
     int msklCount = 0;
     int cp1251Count = 0;
     for (size_t i = 0; i < raw.size(); ++i) {
         uint8_t b = static_cast<uint8_t>(raw[i]);
-        if (b >= 0x80u) {
+        if (b == '*') {
+            hasStar = true;
+        } else if (b >= 0x80u) {
             hasHigh = true;
             if (b >= 0x80u && b <= 0xAFu) ++msklCount;
             else if (b >= 0xC0u)          ++cp1251Count;
         }
     }
 
-    if (!hasHigh) {
+    if (!hasHigh && !(preferRussian && hasStar)) {
         return std::string(raw);
     }
 
@@ -238,7 +248,7 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
 
     // MSKL / SanLtd Russian .gxt decoding (ONLY when active game text is Russian!
     // Never run MSKL on Spanish/French/German/Italian .gxt which use the same 0x80..0xAF range for accents!)
-    if (preferRussian && msklCount > 0) {
+    if (preferRussian && (msklCount > 0 || hasStar)) {
         std::string out;
         out.reserve(raw.size() * 2);
         size_t i = 0;
@@ -267,26 +277,43 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
             // Scan contiguous word span (stopping before '~')
             size_t ws = i;
             bool wordHasMskl = false;
+            bool wordHasStar = false;
             bool wordAllHomoglyphOrMskl = true;
+            int  nonStarLetters = 0;
+            int  upperLetters   = 0;
             while (i < raw.size() && raw[i] != '~' && IsWordByte(static_cast<uint8_t>(raw[i]))) {
                 uint8_t wb = static_cast<uint8_t>(raw[i]);
-                if (DecodeMsklHighByte(wb) != 0) {
-                    wordHasMskl = true;
-                } else if (MapAsciiHomoglyphToCyrillic(static_cast<char>(wb)) == 0) {
-                    wordAllHomoglyphOrMskl = false;
+                if (wb == '*') {
+                    wordHasStar = true;
+                } else {
+                    ++nonStarLetters;
+                    if (IsMsklUppercaseByte(wb)) ++upperLetters;
+                    if (DecodeMsklHighByte(wb) != 0) {
+                        wordHasMskl = true;
+                    } else if (MapAsciiHomoglyphToCyrillic(static_cast<char>(wb)) == 0) {
+                        wordAllHomoglyphOrMskl = false;
+                    }
                 }
                 ++i;
             }
 
-            // Convert word to Cyrillic if it contains MSKL high bytes, OR if it's a short Russian preposition
-            // like "K"/"C"/"O"/"A"/"k"/"c"/"o"/"a"/"y" inside a Russian sentence (msklCount >= 2).
+            // Convert word to Cyrillic if it contains MSKL high bytes, or MSKL '*' ('ё') attached to letters (e.g. "e*" -> "её", "Жив*т" -> "Живёт"),
+            // OR if it's a short Russian preposition ("K"/"C"/"O"/"A"/"y") inside a Russian sentence.
             const size_t wlen = i - ws;
-            const bool convertWord = wordHasMskl ||
+            const bool starAsYo = wordHasStar && (wordHasMskl || (nonStarLetters >= 1 && wordAllHomoglyphOrMskl));
+            const bool allUpper = (nonStarLetters > 0 && upperLetters == nonStarLetters && nonStarLetters >= 2);
+            const bool convertWord = wordHasMskl || starAsYo ||
                 (wordAllHomoglyphOrMskl && msklCount >= 2 && wlen <= 2);
 
             for (size_t j = ws; j < i; ++j) {
                 uint8_t wb = static_cast<uint8_t>(raw[j]);
-                if (uint32_t cyr = DecodeMsklHighByte(wb)) {
+                if (wb == '*') {
+                    if (starAsYo) {
+                        AppendUtf8(out, allUpper ? 0x0401u : 0x0451u); // Ё or ё
+                    } else {
+                        out.push_back('*');
+                    }
+                } else if (uint32_t cyr = DecodeMsklHighByte(wb)) {
                     AppendUtf8(out, cyr);
                 } else if (convertWord) {
                     if (uint32_t homo = MapAsciiHomoglyphToCyrillic(static_cast<char>(wb))) {

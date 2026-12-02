@@ -234,6 +234,8 @@ void RenderModernPlayerHud() {
     auto* api = modbus::GetImGui();
     if (!api) return;
     if (!sa::hud_raw::IsHudVisible() || sa::IsPauseMenuActive() || sa::IsCutsceneRunning()) return;
+    // Never draw ImGui HUD over black screen fades (loading save, interior/mission transitions)!
+    if (sa::camera::GetFadeAlpha() >= 140.0f) return;
 
     float sw = 0, sh = 0, xScale = 1.0f, sy = 1.0f;
     float uiScale = modbus::GetBus() ? modbus::GetBus()->uiScale : 1.0f;
@@ -480,7 +482,7 @@ void __cdecl HookedDrawMissionTimers() {
     }
 
     const auto* ot = sa::hud_raw::GetOnscreenTimer();
-    if (!ot || !ot->m_bDisplay || sa::IsPauseMenuActive()) return;
+    if (!ot || !ot->m_bDisplay || sa::IsPauseMenuActive() || sa::camera::GetFadeAlpha() >= 140.0f) return;
     auto* api = modbus::GetImGui();
     if (!api) return;
 

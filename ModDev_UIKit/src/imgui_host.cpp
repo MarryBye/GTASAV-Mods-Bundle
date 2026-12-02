@@ -228,7 +228,8 @@ struct GameGxtEntry {
 };
 
 using FnOpenFile = int(__cdecl*)(const char*, const char*);
-FnOpenFile                g_origTextOpenFile   = nullptr;
+FnOpenFile                g_origTextOpenFile        = nullptr;
+FnOpenFile                g_origMissionTextOpenFile = nullptr;
 std::vector<FontChoice>   g_fonts;
 std::string               g_selectedFontId     = "preset:segoe";
 bool                      g_fontRebuildPending = false;
@@ -250,11 +251,22 @@ std::string GetGameRootDir() {
 
 int __cdecl HookedTextLoadOpenFile(const char* fileName, const char* mode) {
     if (!g_overrideGxtFile.empty()) {
-        modlog::Info("[ImGuiHost] CText::Load redirecting '%s' -> '%s'.",
-                     fileName ? fileName : "", g_overrideGxtFile.c_str());
-        return g_origTextOpenFile ? g_origTextOpenFile(g_overrideGxtFile.c_str(), mode) : 0;
+        int h = g_origTextOpenFile ? g_origTextOpenFile(g_overrideGxtFile.c_str(), mode) : 0;
+        if (h != 0) {
+            modlog::Info("[ImGuiHost] CText::Load redirecting '%s' -> '%s'.",
+                         fileName ? fileName : "", g_overrideGxtFile.c_str());
+            return h;
+        }
     }
     return g_origTextOpenFile ? g_origTextOpenFile(fileName, mode) : 0;
+}
+
+int __cdecl HookedMissionTextOpenFile(const char* fileName, const char* mode) {
+    if (!g_overrideGxtFile.empty()) {
+        int h = g_origMissionTextOpenFile ? g_origMissionTextOpenFile(g_overrideGxtFile.c_str(), mode) : 0;
+        if (h != 0) return h;
+    }
+    return g_origMissionTextOpenFile ? g_origMissionTextOpenFile(fileName, mode) : 0;
 }
 
 std::string NormalizeFontId(const char* raw) {
@@ -2200,9 +2212,12 @@ void Init(HMODULE hModule, const char* configuredLangCode, const char* configure
     g_configuredLang = NormalizeLangCode(configuredLangCode);
     g_selectedFontId = NormalizeFontId(configuredFontId);
 
-    // Hook CFileMgr::OpenFile inside CText::Load (0x006A0228) so russian.gxt & any custom text\*.gxt load natively!
+    // Hook CFileMgr::OpenFile inside BOTH CText::Load (0x006A0228) AND CText::LoadMissionText (0x0069FD5A)
+    // so russian.gxt & any custom text\*.gxt load cleanly for both main & mission GXT tables!
     g_origTextOpenFile = reinterpret_cast<FnOpenFile>(
         mem::HookCall(0x006A0228, reinterpret_cast<uintptr_t>(&HookedTextLoadOpenFile)));
+    g_origMissionTextOpenFile = reinterpret_cast<FnOpenFile>(
+        mem::HookCall(0x0069FD5A, reinterpret_cast<uintptr_t>(&HookedMissionTextOpenFile)));
 
     ScanLanguageFiles();
     ScanAvailableFonts();
@@ -2212,10 +2227,13 @@ void Init(HMODULE hModule, const char* configuredLangCode, const char* configure
         std::string tgt = ToLowerAscii(TrimStr(configuredGameGxt));
         for (const auto& ge : g_gameGxts) {
             if (ge.fileName == tgt) {
-                g_startupGxtTarget  = tgt;
-                g_startupGxtPending = true;
                 if (ge.nativeId < 0) {
-                    g_overrideGxtFile = tgt; // Ensure initial CText::Load already picks it up if possible!
+                    // Custom .gxt (e.g. russian.gxt): set override immediately so GTA SA's own initial CText::Load loads it once cleanly!
+                    g_overrideGxtFile = tgt;
+                    g_activeGxtFile   = tgt;
+                } else {
+                    g_startupGxtTarget  = tgt;
+                    g_startupGxtPending = true;
                 }
                 break;
             }

@@ -34,29 +34,29 @@ std::vector<TopTabDef> BuildActiveTabs(bool inGame) {
     const bool hasMods = integrations::modloader::IsLoaded();
     std::vector<TopTabDef> tabs;
     if (inGame) {
-        tabs.push_back({41, "ПАУЗА",      "PAUSE"});
-        tabs.push_back({5,  "КАРТА",      "MAP"});
-        tabs.push_back({1,  "ИГРА",       "GAME"});
-        tabs.push_back({0,  "СТАТИСТИКА", "STATS"});
-        tabs.push_back({2,  "БРИФИНГ",    "BRIEF"});
+        tabs.push_back({41, "Пауза",      "Pause"});
+        tabs.push_back({5,  "Карта",      "Map"});
+        tabs.push_back({1,  "Игра",       "Game"});
+        tabs.push_back({0,  "Статистика", "Stats"});
+        tabs.push_back({2,  "Сводка",     "Brief"});
         if (hasMods) {
-            tabs.push_back({kPageMods, "МОДЫ", "MODS"});
+            tabs.push_back({kPageMods, "Моды", "Mods"});
         }
-        tabs.push_back({33, "НАСТРОЙКИ",  "OPTIONS"});
-        tabs.push_back({35, "ВЫХОД",      "QUIT"});
+        tabs.push_back({33, "Настройки",  "Options"});
+        tabs.push_back({35, "Выход",      "Quit"});
         return tabs;
     }
 
-    tabs.push_back({34, "ГЛАВНОЕ МЕНЮ", "MAIN MENU"});
-    tabs.push_back({1,  "НАЧАТЬ ИГРУ",  "START GAME"});
+    tabs.push_back({34, "Главное меню", "Main Menu"});
+    tabs.push_back({1,  "Начать игру",  "Start Game"});
     if (integrations::sacoop::IsLoaded()) {
-        tabs.push_back({kPageMultiplayer, "МУЛЬТИПЛЕЕР", "MULTIPLAYER"});
+        tabs.push_back({kPageMultiplayer, "Мультиплеер", "Multiplayer"});
     }
     if (hasMods) {
-        tabs.push_back({kPageMods, "МОДЫ", "MODS"});
+        tabs.push_back({kPageMods, "Моды", "Mods"});
     }
-    tabs.push_back({33, "НАСТРОЙКИ",    "OPTIONS"});
-    tabs.push_back({35, "ВЫХОД",        "QUIT"});
+    tabs.push_back({33, "Настройки",    "Options"});
+    tabs.push_back({35, "Выход",        "Quit"});
     return tabs;
 }
 
@@ -180,12 +180,14 @@ std::string GetPageBreadcrumb(bool inGame, int8_t effectivePage, uint8_t* mm) {
     }
 }
 
+std::string NormalizeMenuLabelCase(const std::string& utf8);
+
 std::string GetPageHeaderTitle(int8_t effectivePage, uint8_t* mm = nullptr) {
     if (effectivePage == kPageMods) {
-        return ui::Loc("МЕНЕДЖЕР МОДОВ", "MODLOADER MANAGER");
+        return NormalizeMenuLabelCase(ui::Loc("МЕНЕДЖЕР МОДОВ", "MODLOADER MANAGER"));
     }
     if (effectivePage == kPageMultiplayer) {
-        return ui::Loc("МУЛЬТИПЛЕЕР SA-COOP", "SA-COOP MULTIPLAYER");
+        return NormalizeMenuLabelCase(ui::Loc("МУЛЬТИПЛЕЕР SA-COOP", "SA-COOP MULTIPLAYER"));
     }
 
     // Prefer GTA SA's active .gxt title for all native pages so the menu automatically matches the game's language!
@@ -194,49 +196,165 @@ std::string GetPageHeaderTitle(int8_t effectivePage, uint8_t* mm = nullptr) {
             std::string k = sdk::ReadGxtKey8(scr->titleGxt);
             if (!k.empty() && k.rfind("ML_", 0) != 0) {
                 std::string gxtTitle = sdk::GetGxtText(k.c_str());
-                if (!gxtTitle.empty()) return gxtTitle;
+                if (!gxtTitle.empty()) return NormalizeMenuLabelCase(gxtTitle);
             }
         }
     }
 
     switch (effectivePage) {
-        case 41: return ui::Loc("ПАУЗА", "PAUSE");
-        case 34: return ui::Loc("ГЛАВНОЕ МЕНЮ", "MAIN MENU");
-        case 1:  return ui::Loc("НАЧАТЬ ИГРУ", "START GAME");
-        case 9:  return ui::Loc("ЗАГРУЗИТЬ ИГРУ", "LOAD GAME");
-        case 10: return ui::Loc("УДАЛИТЬ ИГРУ", "DELETE GAME");
-        case 16: return ui::Loc("СОХРАНИТЬ ИГРУ", "SAVE GAME");
-        case 0:  return ui::Loc("КАТЕГОРИИ", "CATEGORIES");
-        case 2:  return ui::Loc("БРИФИНГ", "BRIEF");
-        case 33: return ui::Loc("НАСТРОЙКИ", "OPTIONS");
-        case 3:  return ui::Loc("ЗВУК", "AUDIO");
-        case 26: return ui::Loc("СВОЯ МУЗЫКА", "USER TRACKS");
-        case 4:  return ui::Loc("ДИСПЛЕЙ", "DISPLAY");
-        case 27: return ui::Loc("ДОПОЛНИТЕЛЬНО", "ADVANCED DISPLAY");
-        case 28: return ui::Loc("ЯЗЫК", "LANGUAGE");
-        case 36: return ui::Loc("УПРАВЛЕНИЕ", "CONTROLS");
-        case 37: return ui::Loc("НАЗНАЧЕНИЕ КЛАВИШ", "REDEFINE CONTROLS");
+        case 41: return NormalizeMenuLabelCase(ui::Loc("ПАУЗА", "PAUSE"));
+        case 34: return NormalizeMenuLabelCase(ui::Loc("ГЛАВНОЕ МЕНЮ", "MAIN MENU"));
+        case 1:  return NormalizeMenuLabelCase(ui::Loc("НАЧАТЬ ИГРУ", "START GAME"));
+        case 9:  return NormalizeMenuLabelCase(ui::Loc("ЗАГРУЗИТЬ ИГРУ", "LOAD GAME"));
+        case 10: return NormalizeMenuLabelCase(ui::Loc("УДАЛИТЬ ИГРУ", "DELETE GAME"));
+        case 16: return NormalizeMenuLabelCase(ui::Loc("СОХРАНИТЬ ИГРУ", "SAVE GAME"));
+        case 0:  return NormalizeMenuLabelCase(ui::Loc("КАТЕГОРИИ", "CATEGORIES"));
+        case 2:  return NormalizeMenuLabelCase(ui::Loc("БРИФИНГ", "BRIEF"));
+        case 33: return NormalizeMenuLabelCase(ui::Loc("НАСТРОЙКИ", "OPTIONS"));
+        case 3:  return NormalizeMenuLabelCase(ui::Loc("ЗВУК", "AUDIO"));
+        case 26: return NormalizeMenuLabelCase(ui::Loc("СВОЯ МУЗЫКА", "USER TRACKS"));
+        case 4:  return NormalizeMenuLabelCase(ui::Loc("ДИСПЛЕЙ", "DISPLAY"));
+        case 27: return NormalizeMenuLabelCase(ui::Loc("ДОПОЛНИТЕЛЬНО", "ADVANCED DISPLAY"));
+        case 28: return NormalizeMenuLabelCase(ui::Loc("ЯЗЫК", "LANGUAGE"));
+        case 36: return NormalizeMenuLabelCase(ui::Loc("УПРАВЛЕНИЕ", "CONTROLS"));
+        case 37: return NormalizeMenuLabelCase(ui::Loc("НАЗНАЧЕНИЕ КЛАВИШ", "REDEFINE CONTROLS"));
         case 38: {
             const bool isVeh = (mm && sdk::ControlSubMode(mm) != 0);
             std::string gxt = sdk::GetGxtText(isVeh ? "FET_CCR" : "FET_CFT");
-            if (!gxt.empty()) return gxt;
-            return isVeh ? ui::Loc("КЛАВИШИ В ТРАНСПОРТЕ", "VEHICLE CONTROLS")
-                         : ui::Loc("КЛАВИШИ ПЕШКОМ", "FOOT CONTROLS");
+            if (!gxt.empty()) return NormalizeMenuLabelCase(gxt);
+            return NormalizeMenuLabelCase(isVeh ? ui::Loc("КЛАВИШИ В ТРАНСПОРТЕ", "VEHICLE CONTROLS")
+                                                : ui::Loc("КЛАВИШИ ПЕШКОМ", "FOOT CONTROLS"));
         }
-        case 39: return ui::Loc("НАСТРОЙКИ МЫШИ", "MOUSE SETTINGS");
-        case 40: return ui::Loc("НАСТРОЙКИ ГЕЙМПАДА", "JOYPAD SETTINGS");
-        case 35: return ui::Loc("ВЫХОД ИЗ ИГРЫ", "QUIT GAME");
-        case 6:  return ui::Loc("НОВАЯ ИГРА", "NEW GAME");
-        case 8:  return ui::Loc("ЗАГРУЗКА МИССИИ", "LOAD MISSION");
-        case 11: return ui::Loc("ЗАГРУЗКА СОХРАНЕНИЯ", "LOAD SAVE");
-        case 12: return ui::Loc("УДАЛЕНИЕ СОХРАНЕНИЯ", "DELETE SAVE");
-        case 15: return ui::Loc("УДАЛЕНИЕ ЗАВЕРШЕНО", "DELETE COMPLETE");
-        case 17: return ui::Loc("ПЕРЕЗАПИСЬ", "OVERWRITE SAVE");
+        case 39: return NormalizeMenuLabelCase(ui::Loc("НАСТРОЙКИ МЫШИ", "MOUSE SETTINGS"));
+        case 40: return NormalizeMenuLabelCase(ui::Loc("НАСТРОЙКИ ГЕЙМПАДА", "JOYPAD SETTINGS"));
+        case 35: return NormalizeMenuLabelCase(ui::Loc("ВЫХОД ИЗ ИГРЫ", "QUIT GAME"));
+        case 6:  return NormalizeMenuLabelCase(ui::Loc("НОВАЯ ИГРА", "NEW GAME"));
+        case 8:  return NormalizeMenuLabelCase(ui::Loc("ЗАГРУЗКА МИССИИ", "LOAD MISSION"));
+        case 11: return NormalizeMenuLabelCase(ui::Loc("ЗАГРУЗКА СОХРАНЕНИЯ", "LOAD SAVE"));
+        case 12: return NormalizeMenuLabelCase(ui::Loc("УДАЛЕНИЕ СОХРАНЕНИЯ", "DELETE SAVE"));
+        case 15: return NormalizeMenuLabelCase(ui::Loc("УДАЛЕНИЕ ЗАВЕРШЕНО", "DELETE COMPLETE"));
+        case 17: return NormalizeMenuLabelCase(ui::Loc("ПЕРЕЗАПИСЬ", "OVERWRITE SAVE"));
         case 23:
         case 24:
-        case 25: return ui::Loc("СБРОС НАСТРОЕК", "RESTORE DEFAULTS");
-        default: return ui::Loc("МЕНЮ", "MENU");
+        case 25: return NormalizeMenuLabelCase(ui::Loc("СБРОС НАСТРОЕК", "RESTORE DEFAULTS"));
+        default: return NormalizeMenuLabelCase(ui::Loc("МЕНЮ", "MENU"));
     }
+}
+
+// ============================================================================
+// Unicode-Aware Case Normalizer (Turns shouting ALL-CAPS .gxt menu rows like
+// "НАЧАТЬ НОВУЮ ИГРУ" / "RESOLUTION" into crisp natural Sentence/Title case
+// while preserving acronyms like HUD, SFX, GPS, FPS, OK, SA-COOP, GTA!)
+// ============================================================================
+std::string NormalizeMenuLabelCase(const std::string& utf8) {
+    if (utf8.empty()) return utf8;
+
+    struct CpInfo { uint32_t cp; size_t pos; size_t len; };
+    std::vector<CpInfo> cps;
+    cps.reserve(utf8.size());
+
+    int upperCnt = 0;
+    int lowerCnt = 0;
+    bool hasCyrillic = false;
+
+    auto isUpperCp = [](uint32_t cp) -> bool {
+        if (cp >= 'A' && cp <= 'Z') return true;
+        if (cp >= 0x0410u && cp <= 0x042Fu) return true; // А..Я
+        if (cp == 0x0401u) return true;                  // Ё
+        if ((cp >= 0x00C0u && cp <= 0x00D6u) || (cp >= 0x00D8u && cp <= 0x00DEu)) return true;
+        return false;
+    };
+    auto isLowerCp = [](uint32_t cp) -> bool {
+        if (cp >= 'a' && cp <= 'z') return true;
+        if (cp >= 0x0430u && cp <= 0x044Fu) return true; // а..я
+        if (cp == 0x0451u) return true;                  // ё
+        if ((cp >= 0x00E0u && cp <= 0x00F6u) || (cp >= 0x00F8u && cp <= 0x00FEu)) return true;
+        return false;
+    };
+    auto toLowerCp = [](uint32_t cp) -> uint32_t {
+        if (cp >= 'A' && cp <= 'Z') return cp + 32u;
+        if (cp >= 0x0410u && cp <= 0x042Fu) return cp + 0x20u;
+        if (cp == 0x0401u) return 0x0451u;
+        if ((cp >= 0x00C0u && cp <= 0x00D6u) || (cp >= 0x00D8u && cp <= 0x00DEu)) return cp + 0x20u;
+        return cp;
+    };
+
+    size_t i = 0;
+    while (i < utf8.size()) {
+        uint8_t c0 = static_cast<uint8_t>(utf8[i]);
+        uint32_t cp = c0;
+        size_t len = 1;
+        if ((c0 & 0xE0u) == 0xC0u && i + 1 < utf8.size()) {
+            cp = ((c0 & 0x1Fu) << 6) | (static_cast<uint8_t>(utf8[i + 1]) & 0x3Fu);
+            len = 2;
+        } else if ((c0 & 0xF0u) == 0xE0u && i + 2 < utf8.size()) {
+            cp = ((c0 & 0x0Fu) << 12) | ((static_cast<uint8_t>(utf8[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<uint8_t>(utf8[i + 2]) & 0x3Fu);
+            len = 3;
+        } else if ((c0 & 0xF8u) == 0xF0u && i + 3 < utf8.size()) {
+            cp = ((c0 & 0x07u) << 18) | ((static_cast<uint8_t>(utf8[i + 1]) & 0x3Fu) << 12) |
+                 ((static_cast<uint8_t>(utf8[i + 2]) & 0x3Fu) << 6) | (static_cast<uint8_t>(utf8[i + 3]) & 0x3Fu);
+            len = 4;
+        }
+        if (cp >= 0x0400u && cp <= 0x04FFu) hasCyrillic = true;
+        if (isUpperCp(cp)) ++upperCnt;
+        else if (isLowerCp(cp)) ++lowerCnt;
+        cps.push_back({cp, i, len});
+        i += len;
+    }
+
+    // Only normalize genuine ALL-CAPS labels (e.g. >= 4 uppercase letters, zero lowercase)
+    if (lowerCnt > 0 || upperCnt < 4) return utf8;
+
+    auto isAcronymWord = [](const std::string& w) -> bool {
+        static constexpr const char* kAcro[] = {
+            "HUD", "SFX", "FPS", "GPS", "EQ", "TV", "FX", "AA", "OK", "GTA", "SA", "COOP", "SA-COOP",
+            "PC", "CD", "DVD", "USB", "2D", "3D", "MP3", "MP5", "AK", "MSKL", "ON", "OFF",
+            "\xD0\x9E\xD0\x9A", "\xD0\x92\xD0\x9A\xD0\x9B", "\xD0\x92\xD0\xAB\xD0\x9A\xD0\x9B" // ОК, ВКЛ, ВЫКЛ
+        };
+        for (const char* a : kAcro) {
+            if (w == a) return true;
+        }
+        return false;
+    };
+
+    std::string out;
+    out.reserve(utf8.size());
+    bool isFirstLetterOfString = true;
+    size_t idx = 0;
+    while (idx < cps.size()) {
+        if (!isUpperCp(cps[idx].cp) && !isLowerCp(cps[idx].cp)) {
+            out.append(utf8, cps[idx].pos, cps[idx].len);
+            ++idx;
+            continue;
+        }
+        size_t ws = idx;
+        while (idx < cps.size() && (isUpperCp(cps[idx].cp) || isLowerCp(cps[idx].cp) || cps[idx].cp == '-')) {
+            ++idx;
+        }
+        size_t byteStart = cps[ws].pos;
+        size_t byteEnd   = cps[idx - 1].pos + cps[idx - 1].len;
+        std::string word = utf8.substr(byteStart, byteEnd - byteStart);
+
+        if (isAcronymWord(word)) {
+            out += word;
+            isFirstLetterOfString = false;
+            continue;
+        }
+
+        // Cyrillic uses natural Sentence case ("Начать новую игру"), Latin uses clean Title case ("New Game")
+        bool keepFirstUpper = isFirstLetterOfString || !hasCyrillic;
+        for (size_t k = ws; k < idx; ++k) {
+            uint32_t cp = cps[k].cp;
+            if (k == ws && keepFirstUpper) {
+                integrations::mskl::AppendUtf8(out, cp);
+            } else {
+                integrations::mskl::AppendUtf8(out, toLowerCp(cp));
+            }
+        }
+        isFirstLetterOfString = false;
+    }
+    return out;
 }
 
 // ============================================================================
@@ -263,12 +381,12 @@ std::string GetCleanEntryLabel(uint8_t* mm, const std::string& gxtKey, uint8_t a
     }
     if (actionType == 56) {
         std::string gxt = sdk::GetGxtText("FED_RES");
-        return !gxt.empty() ? gxt : ui::Loc("Разрешение экрана", "Resolution");
+        return !gxt.empty() ? NormalizeMenuLabelCase(gxt) : ui::Loc("Разрешение экрана", "Resolution");
     }
     if (actionType == 7) {
         const char* k = (sdk::ControlMethod(mm) == 0) ? "FEC_MOU" : "FEC_JOY";
         std::string gxt = sdk::GetGxtText(k);
-        if (!gxt.empty()) return gxt;
+        if (!gxt.empty()) return NormalizeMenuLabelCase(gxt);
         return (sdk::ControlMethod(mm) == 0)
                    ? ui::Loc("Настройки мыши", "Mouse Settings")
                    : ui::Loc("Настройки геймпада", "Joypad Settings");
@@ -277,7 +395,7 @@ std::string GetCleanEntryLabel(uint8_t* mm, const std::string& gxtKey, uint8_t a
     // 2. For ALL vanilla GTA SA menu entries, read directly from the game's active .gxt file!
     if (!gxtKey.empty()) {
         std::string gxt = sdk::GetGxtText(gxtKey.c_str());
-        if (!gxt.empty()) return gxt;
+        if (!gxt.empty()) return NormalizeMenuLabelCase(gxt);
     }
 
     // 3. Clean fallback if a GXT key was absent
@@ -3050,8 +3168,10 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         if (justEsc) ConsumeNativeEscKey();
         if (sdk::SelectedItem(mm) < 0) sdk::SelectedItem(mm) = 0;
         if (inGame && page == 41) {
-            sdk::MenuActive(mm) = 0;
-            g_st.wasMenuActive  = false;
+            // CRITICAL: Trigger GTA SA's EXACT native Resume/Close flag (mm[0x32] = 1, verified @ 0x00577340 & 0x00576BC7)!
+            // Never set MenuActive(mm) = 0 directly — that skips CTimer::EndUserPause (0x00561B00), freezing the entire world!
+            mm[0x32] = 1;
+            g_st.wasMenuActive = false;
             ui::TriggerPostCloseShield(220);
             sa::PlayFrontendSound(sa::SFX_BACK);
         } else if (page != 34) {

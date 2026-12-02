@@ -328,6 +328,11 @@ inline float GetActiveCamFov() {
     return *reinterpret_cast<const float*>(GetActiveCam() + 0xA0);
 }
 
+// Verified at 0x0050AE20 (CCamera::GetScreenFadeStatus): TheCamera.m_fFadeAlpha @ +0xBFC (0.0 = visible, 255.0 = black)
+inline float GetFadeAlpha() {
+    return *reinterpret_cast<const float*>(GetTheCamera() + 0xBFC);
+}
+
 // Verified at 0x0050D280: void __thiscall CCamera::LerpFOV(float from, float to, float timeMs, bool bKeepAfterFinish)
 inline void LerpFOV(float fromFov, float toFov, float timeMs, bool keepAfterFinish) {
     using Fn = void(__thiscall*)(void*, float, float, float, bool);

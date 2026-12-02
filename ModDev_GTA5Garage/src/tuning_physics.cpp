@@ -304,26 +304,17 @@ void BuildTunedHandling(const sa::tHandlingData& base, bool isFourWheel,
     out.m_fTractionMultiplier *= kTraction[gIdx];
     out.m_fTractionLoss       *= kTracLoss[gIdx];
 
-    // 6. Armor / Body (0..5 = 0..100%)
-    static constexpr float kCollDmg[6]  = {1.00f, 0.78f, 0.58f, 0.40f, 0.25f, 0.14f};
-    static constexpr float kArmorMass[6] = {1.00f, 1.12f, 1.25f, 1.40f, 1.56f, 1.74f};
-    int aIdx = std::clamp<int>(c.armorLevel, 0, 5);
-    out.m_fCollisionDamageMultiplier *= kCollDmg[aIdx];
-    if (aIdx > 0 && out.m_fMass > 10.0f) {
-        float mm = kArmorMass[aIdx];
-        out.m_fMass     *= mm;
-        out.m_fInvMass   = 1.0f / out.m_fMass;
-        out.m_fTurnMass *= (1.0f + (mm - 1.0f) * 0.50f);
-    }
+    // 6. Armor / Body: NEVER touch m_fCollisionDamageMultiplier, m_fMass, m_fTurnMass, or vehicle deformation!
+    // Armor protection is handled strictly via clean engine HP refund in TickAll(), leaving native vehicle
+    // collision and body deformation physics 100% untouched.
 
-    // 7. ETS 2-Style Mechanical Wear Degradation (Strongly degrades real vehicle performance!)
+    // 7. Mechanical Wear Degradation (performance-only; never alters collision deformation or mass!)
     if (mod::Config().enableWearSystem && wear.HasAnyWear()) {
         const float wE  = std::clamp(wear.engine,       0.0f, 100.0f) * 0.01f;
         const float wTr = std::clamp(wear.transmission, 0.0f, 100.0f) * 0.01f;
         const float wB  = std::clamp(wear.brakes,       0.0f, 100.0f) * 0.01f;
         const float wTi = std::clamp(wear.tires,        0.0f, 100.0f) * 0.01f;
         const float wS  = std::clamp(wear.suspension,   0.0f, 100.0f) * 0.01f;
-        const float wC  = std::clamp(wear.chassis,      0.0f, 100.0f) * 0.01f;
 
         // Engine + Transmission wear kill Top Speed & Acceleration
         float wearTopMult   = std::max(0.58f, 1.0f - 0.36f * wE - 0.06f * wTr);
@@ -351,9 +342,6 @@ void BuildTunedHandling(const sa::tHandlingData& base, bool isFourWheel,
             out.m_fSuspensionDampingLevel       *= std::max(0.48f, 1.0f - 0.48f * wS);
             out.m_fSuspensionAntiDiveMultiplier *= std::max(0.50f, 1.0f - 0.45f * wS);
         }
-
-        // Chassis wear makes body take heavier impact damage
-        out.m_fCollisionDamageMultiplier *= (1.0f + 0.85f * wC);
     }
 
     // 8. CJ Vehicle Skill Mastery (Driving / Bike / Cycling / Flying — gentle realistic bonus over stock + tuning + wear!)
@@ -374,13 +362,26 @@ void BuildTunedHandling(const sa::tHandlingData& base, bool isFourWheel,
     }
 }
 
+inline bool HasHandlingTuningUpgrades(const mod::PerformanceTuning& c) {
+    return c.engineLevel > 0 || c.transmissionLevel > 0 || c.suspensionLevel > 0 ||
+           c.brakesLevel > 0 || c.tiresGripLevel > 0 || c.turbo;
+}
+
 void RebuildHandling(TrackedVehicle& tv, float driverSkill01) {
     if (!tv.origHandling || !sa::IsVehicleValid(tv.veh)) return;
 
     tv.wear.ClampAll();
     tv.appliedSkill01 = std::clamp(driverSkill01, 0.0f, 1.0f);
-    BuildTunedHandling(tv.baseHandling, tv.veh->IsFourWheelLike(), tv.cfg, tv.wear, tv.appliedSkill01, tv.customHandling);
-    tv.veh->HandlingData() = &tv.customHandling;
+
+    // Leave ordinary untuned stock vehicles on their untouched native handling pointer
+    // so vanilla & external vehicle deformation / physics mods never see unexpected handling swaps!
+    const bool useCustomHandling = HasHandlingTuningUpgrades(tv.cfg);
+    if (useCustomHandling) {
+        BuildTunedHandling(tv.baseHandling, tv.veh->IsFourWheelLike(), tv.cfg, tv.wear, tv.appliedSkill01, tv.customHandling);
+        tv.veh->HandlingData() = &tv.customHandling;
+    } else {
+        tv.veh->HandlingData() = tv.origHandling;
+    }
     tv.lastAppliedWear = tv.wear;
 
     // Bulletproof Tires flag
@@ -736,8 +737,12 @@ void TickAll() {
             RebuildHandling(tv, targetSkill);
         }
 
-        if (v->HandlingData() != &tv.customHandling && tv.origHandling != nullptr) {
-            v->HandlingData() = &tv.customHandling;
+        if (HasHandlingTuningUpgrades(tv.cfg)) {
+            if (v->HandlingData() != &tv.customHandling && tv.origHandling != nullptr) {
+                v->HandlingData() = &tv.customHandling;
+            }
+        } else if (tv.origHandling != nullptr && v->HandlingData() == &tv.customHandling) {
+            v->HandlingData() = tv.origHandling;
         }
 
         // 1. Bulletproof Tires continuous guard
@@ -756,7 +761,7 @@ void TickAll() {
             }
         }
 
-        // 2. Armor / Body damage mitigation + Impact Mechanical Wear (Proper Vehicle Damage compatible!)
+        // 2. Armor HP mitigation + Impact Mechanical Wear (never modifies collision deformation or body physics!)
         float curHp = v->Health();
         if (curHp > 0.0f && curHp < tv.lastHealth && tv.lastHealth <= 1050.0f) {
             float dmg = tv.lastHealth - curHp;

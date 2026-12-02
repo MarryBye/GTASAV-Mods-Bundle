@@ -44,7 +44,7 @@ constexpr ModShopGarage kModShops[5] = {
      1, 617.536f, -1.990f, 999.980f, 90.0f,
      1041.8f, -1034.8f, 32.1f, 180.0f},
     {"MODLAST", "Loco Low Co.", "Loco Low Co.",
-     2639.5f, 2650.5f, -2051.5f, -2038.0f, 11.5f, 17.5f, 2644.9f, -2044.8f, 13.5f,
+     2638.8f, 2651.2f, -2052.0f, -2037.2f, 11.2f, 17.8f, 2644.9f, -2044.8f, 13.5f,
      2, 616.783f, -74.815f, 997.014f, 90.0f,
      2644.9f, -2031.0f, 13.55f, 0.0f},
     {"MDSSFSE", "TransFender", "TransFender",
@@ -1407,22 +1407,77 @@ void __cdecl HookedMenuSystemProcess(int8_t panelId) {
     if (g_origMenuProcess) g_origMenuProcess(panelId);
 }
 
-// Hooks BOTH CGarage::Update calls to CGarage::CanThisGarageModifyCar (0x0044C62E & 0x0044C6CB)
-// chaining each site's original function pointer independently (SilentPatch safe!).
-bool HandleCanGarageModifyCar(FnCanGarageMod origFn, uint8_t* garage, sa::CVehicle* veh) {
-    if (!garage || !sa::IsVehicleValid(veh)) return false;
+int FindModShopIndexForGarage(const uint8_t* garage) {
+    if (!garage) return -1;
+    const char* gname = reinterpret_cast<const char*>(garage + 0x44);
+    for (int i = 0; i < 5; ++i) {
+        if (_strnicmp(gname, kModShops[i].name, 8) == 0) {
+            return i;
+        }
+    }
     float gx = (*reinterpret_cast<const float*>(garage + 0x28) + *reinterpret_cast<const float*>(garage + 0x2C)) * 0.5f;
     float gy = (*reinterpret_cast<const float*>(garage + 0x30) + *reinterpret_cast<const float*>(garage + 0x34)) * 0.5f;
     for (int i = 0; i < 5; ++i) {
         float dx = gx - kModShops[i].cx;
         float dy = gy - kModShops[i].cy;
-        if (dx * dx + dy * dy < 400.0f) {
-            if (i == g_doorBlockedShopIdx) return false;
-            if (sa::IsOnMission()) {
-                return origFn ? origFn(garage, veh) : false;
-            }
-            return veh->IsLandVehicle();
+        if (dx * dx + dy * dy < 625.0f) {
+            return i;
         }
+    }
+    return -1;
+}
+
+uint8_t ExpectedGarageTypeForShop(int shopIdx) {
+    if (shopIdx == 1) return 36; // Loco Low Co. (MODLAST)
+    if (shopIdx == 3) return 37; // Wheel Arch Angels (MDS1SFS)
+    return 38;                   // TransFender (BODLAWN, MDSSFSE, VECMOD)
+}
+
+// Proactively guarantees that ANY mod shop door (including Loco Low Co. / Wheel Arch Angels!)
+// opens for EVERY land vehicle (Greenwood, bikes, sedans, trucks) when CJ approaches in free roam!
+void EnsureNearbyModShopDoorOpen(const sa::CVector& vehPos) {
+    if (sa::IsOnMission() || sa::GetActiveInterior() != 0) return;
+    const int32_t gCount = sa::garages::GetCount();
+    for (int i = 0; i < 5; ++i) {
+        if (i == g_doorBlockedShopIdx) continue;
+        const auto& s = kModShops[i];
+        float dx = vehPos.x - s.cx;
+        float dy = vehPos.y - s.cy;
+        float distSq = dx * dx + dy * dy;
+        if (distSq > 26.0f * 26.0f) continue;
+
+        for (int32_t gi = 0; gi < gCount; ++gi) {
+            uint8_t* g = sa::garages::GetGarageAt(gi);
+            if (!g) continue;
+            if (FindModShopIndexForGarage(g) != i) continue;
+
+            // Ensure garage isn't stuck in locked/closed type (e.g. type 1 before Cesar Vialpando!)
+            const uint8_t wantType = ExpectedGarageTypeForShop(i);
+            if (g[0x4C] != wantType && (g[0x4C] == 0 || g[0x4C] == 1)) {
+                sa::ScriptCmd(0x02FA).Str8(s.name).Int(wantType).Run();
+                sa::ScriptCmd(0x0299).Str8(s.name).Run();
+                g[0x4C] = wantType;
+            }
+            // Directly command door to open (m_nDoorState = 3) when CJ pulls up within 15m!
+            if (distSq <= 15.0f * 15.0f && (g[0x4D] == 0 || g[0x4D] == 2)) {
+                g[0x4D] = 3; // GARAGE_DOOR_OPENING
+            }
+            break;
+        }
+    }
+}
+
+// Hooks BOTH CGarage::Update calls to CGarage::CanThisGarageModifyCar (0x0044C62E & 0x0044C6CB)
+// chaining each site's original function pointer independently (SilentPatch safe!).
+bool HandleCanGarageModifyCar(FnCanGarageMod origFn, uint8_t* garage, sa::CVehicle* veh) {
+    if (!garage || !sa::IsVehicleValid(veh)) return false;
+    int shopIdx = FindModShopIndexForGarage(garage);
+    if (shopIdx >= 0) {
+        if (shopIdx == g_doorBlockedShopIdx) return false;
+        if (sa::IsOnMission()) {
+            return origFn ? origFn(garage, veh) : false;
+        }
+        return veh->IsLandVehicle();
     }
     return origFn ? origFn(garage, veh) : false;
 }
@@ -1622,6 +1677,9 @@ void PostScriptsTick() {
         }
     }
 
+    // Guarantee ANY mod shop (including Loco Low Co. & Wheel Arch Angels) opens its door for ANY land vehicle!
+    EnsureNearbyModShopDoorOpen(p);
+
     for (int i = 0; i < 5; ++i) {
         const auto& s = kModShops[i];
         if (p.x >= s.minX && p.x <= s.maxX &&
@@ -1657,7 +1715,7 @@ void PostScriptsTick() {
         return;
     }
 
-    if (sa::GetTimeMs() - g_insideStartMs >= 420 && veh->Speed() < 0.12f) {
+    if (sa::GetTimeMs() - g_insideStartMs >= 320 && veh->Speed() < 0.22f) {
         EnterStandaloneWorkshop(foundInside, veh);
     }
 }

@@ -603,12 +603,31 @@ bool IsPointOverAnyMenu(float x, float y) {
 }
 
 // ============================================================================
-// Rich Text Parser & Renderer (Full Unicode UTF-8 + GTA ~r~/~g~/~y~/~w~/~n~)
+// Rich Text Parser & Renderer (Full Unicode UTF-8 + GTA ~r~/~g~/~y~/~w~/~n~ + Inline ~key:...~ Icons!)
 // ============================================================================
 struct TextSpan {
     std::string text;
-    ImU32       col;
+    ImU32       col      = 0xFFFFFFFFu;
+    bool        isKeyCap = false;
+    uint8_t     keyIcon  = 0;
 };
+
+float MeasureKeyCapWidth(const char* keyLabelUtf8, uint8_t iconId, float hPx);
+void  DrawKeyCapImpl(ImDrawList* dl, const char* keyLabelUtf8, uint8_t iconId,
+                     float x, float y, float hPx, ImU32 bgCol, ImU32 bdrCol, ImU32 txtCol);
+
+void ResolveInlineKeyToken(std::string_view token, std::string& outLabel, uint8_t& outIcon) {
+    outLabel.clear();
+    outIcon = static_cast<uint8_t>(modbus::VectorIcon::KeyPill);
+    if (token == "LMB")            { outIcon = static_cast<uint8_t>(modbus::VectorIcon::MouseLmb);       return; }
+    if (token == "RMB")            { outIcon = static_cast<uint8_t>(modbus::VectorIcon::MouseRmb);       return; }
+    if (token == "WHEEL")          { outIcon = static_cast<uint8_t>(modbus::VectorIcon::MouseWheel);     return; }
+    if (token == "ENTER")          { outIcon = static_cast<uint8_t>(modbus::VectorIcon::KeyEnter);       return; }
+    if (token == "BKSP")           { outIcon = static_cast<uint8_t>(modbus::VectorIcon::KeyBack);        return; }
+    if (token == "UPDOWN")         { outIcon = static_cast<uint8_t>(modbus::VectorIcon::ArrowUpDown);    return; }
+    if (token == "LEFTRIGHT")      { outIcon = static_cast<uint8_t>(modbus::VectorIcon::ArrowLeftRight); return; }
+    outLabel.assign(token.data(), token.size());
+}
 
 void ParseRichLine(std::string_view line, ImU32 baseCol, std::vector<TextSpan>& outSpans) {
     outSpans.clear();
@@ -618,7 +637,7 @@ void ParseRichLine(std::string_view line, ImU32 baseCol, std::vector<TextSpan>& 
 
     auto flush = [&]() {
         if (!cur.empty()) {
-            outSpans.push_back({cur, curCol});
+            outSpans.push_back({cur, curCol, false, 0});
             cur.clear();
         }
     };
@@ -627,8 +646,18 @@ void ParseRichLine(std::string_view line, ImU32 baseCol, std::vector<TextSpan>& 
     while (i < line.size()) {
         if (line[i] == '~') {
             size_t end = line.find('~', i + 1);
-            if (end != std::string_view::npos && (end - i) <= 24) {
+            if (end != std::string_view::npos && (end - i) <= 32) {
                 std::string_view tok = line.substr(i + 1, end - i - 1);
+                // Inline vector keycap / mouse icon pill: ~key:LMB~, ~key:RMB~, ~key:SPACE~, ~key:F~, ~key:TAB~, etc.
+                if (tok.size() > 4 && tok.substr(0, 4) == "key:") {
+                    flush();
+                    std::string label;
+                    uint8_t iconId = 0;
+                    ResolveInlineKeyToken(tok.substr(4), label, iconId);
+                    outSpans.push_back({std::move(label), baseCol, true, iconId});
+                    i = end + 1;
+                    continue;
+                }
                 if (tok.size() == 1) {
                     char c = tok[0];
                     if (c == 'r' || c == 'R')      { flush(); curCol = IM_COL32(238, 86,  86,  a); i = end + 1; continue; }
@@ -650,13 +679,8 @@ void ParseRichLine(std::string_view line, ImU32 baseCol, std::vector<TextSpan>& 
                             size_t end2 = line.find('~', i + 1);
                             if (end2 != std::string_view::npos) {
                                 flush();
-                                curCol = IM_COL32(246, 212, 92, a);
                                 std::string_view act = line.substr(i + 1, end2 - i - 1);
-                                cur.push_back('[');
-                                cur.append(act);
-                                cur.push_back(']');
-                                flush();
-                                curCol = baseCol;
+                                outSpans.push_back({std::string(act), baseCol, true, static_cast<uint8_t>(modbus::VectorIcon::KeyPill)});
                                 i = end2 + 1;
                                 continue;
                             }
@@ -677,20 +701,25 @@ void ParseRichLine(std::string_view line, ImU32 baseCol, std::vector<TextSpan>& 
     flush();
 }
 
-std::string StripGtaTags(std::string_view text) {
+[[maybe_unused]] std::string StripGtaTags(std::string_view text) {
     std::string out;
     out.reserve(text.size());
     size_t i = 0;
     while (i < text.size()) {
         if (text[i] == '~') {
             size_t end = text.find('~', i + 1);
-            if (end != std::string_view::npos && (end - i) <= 24) {
+            if (end != std::string_view::npos && (end - i) <= 32) {
                 std::string_view tok = text.substr(i + 1, end - i - 1);
                 if (tok == "n" || tok == "N") { out.push_back('\n'); i = end + 1; continue; }
                 if (tok == "u") { out += "\xE2\x96\xB2"; i = end + 1; continue; }
                 if (tok == "d") { out += "\xE2\x96\xBC"; i = end + 1; continue; }
                 if (tok == "<") { out += "\xE2\x97\x80"; i = end + 1; continue; }
                 if (tok == ">") { out += "\xE2\x96\xB6"; i = end + 1; continue; }
+                if (tok.size() > 4 && tok.substr(0, 4) == "key:") {
+                    out.append(tok.substr(4));
+                    i = end + 1;
+                    continue;
+                }
                 if (tok.size() <= 2) { i = end + 1; continue; }
             }
         }
@@ -704,6 +733,24 @@ float MeasurePlainWidth(ImFont* font, float fontPx, std::string_view s) {
     if (!font || s.empty()) return 0.0f;
     ImVec2 sz = font->CalcTextSizeA(fontPx, FLT_MAX, 0.0f, s.data(), s.data() + s.size());
     return sz.x;
+}
+
+float MeasureSpanWidth(ImFont* font, float fontPx, const TextSpan& sp) {
+    if (sp.isKeyCap) {
+        return MeasureKeyCapWidth(sp.text.c_str(), sp.keyIcon, fontPx * 1.12f) + 4.0f;
+    }
+    return MeasurePlainWidth(font, fontPx, sp.text);
+}
+
+float MeasureRichWidth(ImFont* font, float fontPx, std::string_view richText) {
+    if (!font || richText.empty()) return 0.0f;
+    std::vector<TextSpan> spans;
+    ParseRichLine(richText, 0xFFFFFFFFu, spans);
+    float w = 0.0f;
+    for (const auto& sp : spans) {
+        w += MeasureSpanWidth(font, fontPx, sp);
+    }
+    return w;
 }
 
 void DrawRichSingleLine(ImDrawList* dl, ImFont* font, float fontPx, float x, float y,
@@ -721,7 +768,7 @@ void DrawRichSingleLine(ImDrawList* dl, ImFont* font, float fontPx, float x, flo
 
     float totalW = 0.0f;
     for (const auto& sp : spans) {
-        totalW += MeasurePlainWidth(font, fontPx, sp.text);
+        totalW += MeasureSpanWidth(font, fontPx, sp);
     }
 
     float usePx = fontPx;
@@ -730,7 +777,7 @@ void DrawRichSingleLine(ImDrawList* dl, ImFont* font, float fontPx, float x, flo
         usePx = std::max(9.0f, fontPx * ratio);
         totalW = 0.0f;
         for (const auto& sp : spans) {
-            totalW += MeasurePlainWidth(font, usePx, sp.text);
+            totalW += MeasureSpanWidth(font, usePx, sp);
         }
     }
 
@@ -738,12 +785,23 @@ void DrawRichSingleLine(ImDrawList* dl, ImFont* font, float fontPx, float x, flo
     if (align == 0)      curX = x - totalW * 0.5f;
     else if (align == 2) curX = x - totalW;
 
-    // Vertical centering tweak when font shrank
-    float curY = y + (fontPx - usePx) * 0.32f;
+    // Exact vertical centering preservation even when font auto-shrinks horizontally
+    float curY = y + (fontPx - usePx) * 0.50f;
     const uint8_t a = static_cast<uint8_t>((baseCol >> 24) & 0xFFu);
     const ImU32 shCol = IM_COL32(0, 0, 0, static_cast<uint8_t>(std::min<int>(255, static_cast<int>(a) * 85 / 100)));
 
     for (const auto& sp : spans) {
+        if (sp.isKeyCap) {
+            const float capH = usePx * 1.12f;
+            const float capW = MeasureKeyCapWidth(sp.text.c_str(), sp.keyIcon, capH);
+            const float capY = curY + (usePx - capH) * 0.5f;
+            const ImU32 kBg  = IM_COL32(236, 238, 244, static_cast<uint8_t>(std::min<int>(255, static_cast<int>(a) * 94 / 100)));
+            const ImU32 kBdr = IM_COL32(255, 255, 255, a);
+            const ImU32 kTxt = IM_COL32(16,  18,  24,  a);
+            DrawKeyCapImpl(dl, sp.text.c_str(), sp.keyIcon, curX + 2.0f, capY, capH, kBg, kBdr, kTxt);
+            curX += capW + 4.0f;
+            continue;
+        }
         const char* b = sp.text.data();
         const char* e = b + sp.text.size();
         if (shadow) {
@@ -786,19 +844,25 @@ void WrapRichLines(ImFont* font, float fontPx, float maxW, const std::string& ut
             continue;
         }
 
-        // Gather one word (plus any leading spaces)
+        // Gather one word (plus any leading spaces; keep ~key:...~ intact even if key contains spaces!)
         size_t start = i;
         while (i < decoded.size() && decoded[i] == ' ') ++i;
         while (i < decoded.size() && decoded[i] != ' ' && decoded[i] != '\n') {
-            if (decoded[i] == '~' && i + 2 < decoded.size() &&
-                (decoded[i + 1] == 'n' || decoded[i + 1] == 'N') && decoded[i + 2] == '~') {
-                break;
+            if (decoded[i] == '~') {
+                if (i + 2 < decoded.size() &&
+                    (decoded[i + 1] == 'n' || decoded[i + 1] == 'N') && decoded[i + 2] == '~') {
+                    break;
+                }
+                size_t endTag = decoded.find('~', i + 1);
+                if (endTag != std::string::npos && (endTag - i) <= 32) {
+                    i = endTag + 1;
+                    continue;
+                }
             }
             ++i;
         }
         std::string word = decoded.substr(start, i - start);
-        std::string stripped = StripGtaTags(word);
-        float wPx = MeasurePlainWidth(font, fontPx, stripped);
+        float wPx = MeasureRichWidth(font, fontPx, word);
 
         if (maxW > 16.0f && curLineW > 0.5f && (curLineW + wPx) > maxW) {
             pushLine();
@@ -807,8 +871,7 @@ void WrapRichLines(ImFont* font, float fontPx, float maxW, const std::string& ut
             while (ns < word.size() && word[ns] == ' ') ++ns;
             if (ns > 0) {
                 word = word.substr(ns);
-                stripped = StripGtaTags(word);
-                wPx = MeasurePlainWidth(font, fontPx, stripped);
+                wPx = MeasureRichWidth(font, fontPx, word);
             }
         }
         curLine += word;
@@ -1318,13 +1381,12 @@ int __cdecl ApiMeasureWrappedBounds(float maxW, const char* utf8, uint8_t role,
     WrapRichLines(font, px, std::max(24.0f, maxW), utf8, lines);
     float widest = 0.0f;
     for (const auto& ln : lines) {
-        std::string plain = StripGtaTags(ln);
-        float lw = MeasurePlainWidth(font, px, plain);
+        float lw = MeasureRichWidth(font, px, ln);
         if (lw > widest) widest = lw;
     }
     int n = std::max(1, static_cast<int>(lines.size()));
-    if (outMaxLineW) *outMaxLineW = std::min(maxW, widest);
-    if (outTotalH)   *outTotalH   = (n == 1) ? (px * 1.15f) : (static_cast<float>(n - 1) * step + px * 1.15f);
+    if (outMaxLineW) *outMaxLineW = std::min(maxW, widest + 4.0f);
+    if (outTotalH)   *outTotalH   = (n == 1) ? (px * 1.22f) : (static_cast<float>(n - 1) * step + px * 1.22f);
     return n;
 }
 
@@ -1473,8 +1535,8 @@ float __cdecl ApiMeasureTextWidth(const char* utf8, uint8_t role, float fontPx) 
     if (!utf8 || !utf8[0] || !g_imguiReady) return 0.0f;
     ImFont* font = GetFontForRole(role);
     if (!font) return 0.0f;
-    std::string decoded = StripGtaTags(integrations::mskl::DecodeGameTextToUtf8(utf8, g_loadedGxtIsRussian));
-    return MeasurePlainWidth(font, std::max(8.0f, fontPx), decoded);
+    std::string decoded = integrations::mskl::DecodeGameTextToUtf8(utf8, g_loadedGxtIsRussian);
+    return MeasureRichWidth(font, std::max(8.0f, fontPx), decoded);
 }
 
 int __cdecl ApiMeasureWrappedLines(float maxW, const char* utf8, uint8_t role, float fontPx, float* outHeightPx) {
@@ -1605,12 +1667,24 @@ bool __cdecl ApiConsumeHintClick(int32_t actionId) {
     return false;
 }
 
+void UpdateMouseSnapshot(float sw, float sh);
+
 void __cdecl ApiGetMouseState(float* outX, float* outY, float* outWheel,
                               bool* outLmbDown, bool* outLmbJustPressed,
                               bool* outRmbDown, bool* outRmbJustPressed,
                               bool* outOverMenu,
                               float* outDragDx, float* outDragDy, bool* outDraggingWorld)
 {
+    // CRITICAL (ModLoader load-order safety): Capture live DirectInput mouse deltas on the VERY FIRST
+    // query of each game frame BEFORE any feature mod (Ammu-Nation, Workshop, Phone) calls ClearPadModalInputs()!
+    const uint32_t frame = *reinterpret_cast<const uint32_t*>(0x00B7CB4C);
+    if (g_lastInputTickFrame != frame) {
+        g_lastInputTickFrame = frame;
+        const float sw = static_cast<float>(std::max(640, sa::GetScreenWidth()));
+        const float sh = static_cast<float>(std::max(448, sa::GetScreenHeight()));
+        UpdateMouseSnapshot(sw, sh);
+    }
+
     if (outX)              *outX              = g_mouseX;
     if (outY)              *outY              = g_mouseY;
     if (outWheel)          *outWheel          = g_wheelFrame;

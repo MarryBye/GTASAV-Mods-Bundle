@@ -78,6 +78,9 @@ float    g_inspectDist        = 0.78f;
 float    g_objYawDeg          = 0.0f;
 float    g_objPitchDeg        = 0.0f;
 float    g_baseYawDeg         = 0.0f;
+float    g_camOrbitYaw        = 0.0f;
+float    g_camOrbitPitch      = 0.0f;
+ui::OrbitCameraRig g_shopOrbit{};
 int32_t  g_previewObjHandle   = -1;
 int32_t  g_previewObjModelId  = 0;
 uint32_t g_previewObjWeaponId = 0;
@@ -318,11 +321,15 @@ void EnsurePreviewWeaponObject(const sa::CPed* ped, uint32_t weaponId) {
 void InitShowcaseAnchor(const sa::CPed* ped) {
     // Anchor the floating 3D weapon in guaranteed unobstructed space right in front of the active Ammu-Nation camera!
     const auto* camMat = *reinterpret_cast<const sa::CMatrix* const*>(0x00B6F03C);
+    const auto* liveMat = reinterpret_cast<const sa::CMatrix*>(0x00B6F99C); // TheCamera.m_mCameraMatrix
     sa::CVector origin{};
     sa::CVector fwd{0.0f, 1.0f, 0.0f};
-    if (camMat) {
+    if (camMat && (std::fabs(camMat->pos.x) > 0.01f || std::fabs(camMat->pos.y) > 0.01f)) {
         origin = camMat->pos;
         fwd    = camMat->up; // GTA SA CMatrix: up (+Y) is forward
+    } else if (liveMat && (std::fabs(liveMat->pos.x) > 0.01f || std::fabs(liveMat->pos.y) > 0.01f)) {
+        origin = liveMat->pos;
+        fwd    = liveMat->up;
     } else if (sa::IsPedValid(ped)) {
         origin = ped->GetPosition();
         origin.z += 0.56f;
@@ -340,6 +347,8 @@ void InitShowcaseAnchor(const sa::CPed* ped) {
     g_baseYawDeg       = std::atan2(-g_showcaseFwd.x, g_showcaseFwd.y) * (180.0f / 3.14159265f) + 90.0f;
     g_objYawDeg        = g_baseYawDeg;
     g_objPitchDeg      = 0.0f;
+    g_camOrbitYaw      = 0.0f;
+    g_camOrbitPitch    = 0.0f;
     g_inspectDist      = 0.62f;
     g_inspectCamActive = true;
 }
@@ -379,9 +388,12 @@ void BeginInspectCam(const sa::CPed* ped) {
 
 void EndInspectCam() {
     DestroyPreviewWeaponObject();
+    g_shopOrbit.Reset();
     if (g_inspectCamActive) {
         g_inspectCamActive = false;
         g_inspectDist      = 0.78f;
+        g_camOrbitYaw      = 0.0f;
+        g_camOrbitPitch    = 0.0f;
         sa::ScriptCmd(0x02EB).Run();
     }
 }
@@ -659,7 +671,8 @@ void HandleBack() {
 }
 
 void ProcessMenuInput() {
-    auto in = ui::ListInput().Poll(true, true, g_inspectCamActive);
+    // Allow 3D mouse drag / wheel camera control on ALL Ammu-Nation screens (weapon showcase & CJ orbit!)
+    auto in = ui::ListInput().Poll(true, true, true);
 
     int* curPtr = nullptr;
     int  count  = 0;
@@ -877,22 +890,24 @@ void PreScriptsTick() {
 void PostScriptsTick() {
     if (!g_shopActive || sa::IsPauseMenuActive() || sa::IsCutsceneRunning()) return;
 
+    float dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
+
     if (g_inspectCamActive) {
-        float dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
+        g_shopOrbit.Reset();
         auto cam = ui::ListInputController::PollCamera(dt, 1.75f, 0.95f);
 
         // Rotate the 3D weapon model ITSELF when holding LMB and dragging outside the menu!
         if (cam.orbitDelta != 0.0f) {
-            g_objYawDeg += cam.orbitDelta * (180.0f / 3.14159265f);
+            g_objYawDeg -= cam.orbitDelta * (180.0f / 3.14159265f);
         } else if (!cam.isDragging) {
-            // Subtle slow showcase sway/spin when idle
+            // Subtle slow showcase spin when idle
             g_objYawDeg += dt * 14.0f;
         }
         if (cam.pitchDelta != 0.0f) {
-            g_objPitchDeg = std::clamp(g_objPitchDeg + cam.pitchDelta * (180.0f / 3.14159265f), -55.0f, 55.0f);
+            g_objPitchDeg = std::clamp(g_objPitchDeg + cam.pitchDelta * (180.0f / 3.14159265f), -58.0f, 58.0f);
         }
         if (cam.zoomDelta != 0.0f) {
-            g_inspectDist = std::clamp(g_inspectDist + cam.zoomDelta * 0.55f, 0.32f, 1.20f);
+            g_inspectDist = std::clamp(g_inspectDist + cam.zoomDelta * 0.55f, 0.30f, 1.25f);
         }
         if (cam.resetCam) {
             g_inspectDist = 0.62f;
@@ -920,6 +935,21 @@ void PostScriptsTick() {
 
         sa::ScriptCmd(0x015F).Float(camX).Float(camY).Float(camZ).Float(0.0f).Float(0.0f).Float(0.0f).Run();
         sa::ScriptCmd(0x0160).Float(lookX).Float(lookY).Float(lookZ).Int(2).Run();
+    } else {
+        // On Categories / ArmorShop screens, allow smooth LMB-drag 360° orbit camera around CJ!
+        if (sa::CPed* ped = sa::FindPlayerPed(0); sa::IsPedValid(ped)) {
+            auto cam = ui::ListInputController::PollCamera(dt, 1.75f, 1.4f);
+            sa::CVector focus = ped->GetPosition();
+            focus.z += 0.35f;
+            const bool anyCamInput = cam.isDragging || cam.orbitDelta != 0.0f || cam.pitchDelta != 0.0f || cam.zoomDelta != 0.0f;
+            if (!g_shopOrbit.active && anyCamInput) {
+                g_shopOrbit.BeginFromCurrentCamera(focus, 0.72f, 2.55f, 0.14f, true);
+            }
+            if (g_shopOrbit.active) {
+                g_shopOrbit.Update(cam);
+                g_shopOrbit.Apply(focus, 0.0f, 0.0f);
+            }
+        }
     }
 }
 

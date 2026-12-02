@@ -52,6 +52,95 @@ ui::OrbitCameraRig    g_vanillaOrbit{};
 // Captured right BEFORE CHud::SetHelpMessage substitutes ~k~~...~ control tokens into localized text!
 bool                  g_lastHelpIsStoryPhone          = false;
 bool                  g_lastHelpHasMenuControlTokens  = false;
+std::string           g_lastHelpSubstituted;
+std::string           g_lastHelpRichUtf8;
+
+// Maps GTA SA internal ~k~~ACTION_NAME~ tokens into sleek inline ~key:...~ vector keycap/mouse icons!
+// Works identically across EVERY language (.gxt) because all GTA SA translations share the exact same action tokens!
+std::string ResolveGtaActionToKeyToken(std::string_view act) {
+    if (act == "PED_FIREWEAPON" || act == "VEHICLE_FIREWEAPON" || act == "PED_FIREWEAPON_ALT") return "~key:LMB~";
+    if (act == "PED_LOCK_TARGET" || act == "VEHICLE_FIREWEAPON_ALT") return "~key:RMB~";
+    if (act == "PED_CYCLE_WEAPON_RIGHT" || act == "PED_CYCLE_WEAPON_LEFT" ||
+        act == "VEHICLE_RADIO_STATION_UP" || act == "VEHICLE_RADIO_STATION_DOWN" ||
+        act == "PED_SNIPER_ZOOM_IN" || act == "PED_SNIPER_ZOOM_OUT") return "~key:WHEEL~";
+    if (act == "VEHICLE_ENTER_EXIT") return "~key:F~";
+    if (act == "PED_SPRINT" || act == "VEHICLE_HANDBRAKE") return "~key:SPACE~";
+    if (act == "PED_JUMPING") return "~key:SHIFT~";
+    if (act == "PED_DUCK") return "~key:C~";
+    if (act == "PED_ANSWER_PHONE") return "~key:TAB~";
+    if (act == "CONVERSATION_YES") return "~key:Y~";
+    if (act == "CONVERSATION_NO")  return "~key:N~";
+    if (act == "GO_FORWARD" || act == "VEHICLE_ACCELERATE" || act == "VEHICLE_STEERUP") return "~key:W~";
+    if (act == "GO_BACK"    || act == "VEHICLE_BRAKE"      || act == "VEHICLE_STEERDOWN") return "~key:S~";
+    if (act == "GO_LEFT"    || act == "VEHICLE_STEERLEFT")  return "~key:A~";
+    if (act == "GO_RIGHT"   || act == "VEHICLE_STEERRIGHT") return "~key:D~";
+    if (act == "VEHICLE_HORN" || act == "GROUP_CONTROL_BWD") return "~key:H~";
+    if (act == "GROUP_CONTROL_FWD") return "~key:G~";
+    if (act == "VEHICLE_LOOKLEFT"  || act == "PED_CYCLE_TARGET_LEFT")  return "~key:Q~";
+    if (act == "VEHICLE_LOOKRIGHT" || act == "PED_CYCLE_TARGET_RIGHT") return "~key:E~";
+    if (act == "VEHICLE_LOOKBEHIND" || act == "PED_LOOKBEHIND") return "~key:MMB~";
+    if (act == "CAMERA_CHANGE_VIEW_ALL_SITUATIONS") return "~key:V~";
+    if (act == "TOGGLE_SUBMISSIONS") return "~key:2~";
+    if (act == "PED_WALK") return "~key:ALT~";
+    if (act == "VEHICLE_TURRETLEFT")  return "~key:NUM4~";
+    if (act == "VEHICLE_TURRETRIGHT") return "~key:NUM6~";
+    if (act == "VEHICLE_TURRETUP")    return "~key:NUM8~";
+    if (act == "VEHICLE_TURRETDOWN")  return "~key:NUM2~";
+
+    // Dynamic fallback: ask GTA SA itself what key is bound, decode to UTF-8, and wrap in a crisp ~key:...~ pill!
+    char tmp[128] = {};
+    if (act.size() < 60 && g_origInsertHelpKeys) {
+        std::snprintf(tmp, sizeof(tmp), "~k~~%.*s~", static_cast<int>(act.size()), act.data());
+        g_origInsertHelpKeys(tmp);
+        std::string resolved = ui::FromGxt(tmp);
+        // Strip ~...~ or whitespace
+        std::string clean;
+        for (size_t i = 0; i < resolved.size(); ++i) {
+            if (resolved[i] == '~') {
+                size_t e = resolved.find('~', i + 1);
+                if (e != std::string::npos && (e - i) <= 12) { i = e; continue; }
+            }
+            clean.push_back(resolved[i]);
+        }
+        while (!clean.empty() && clean.front() == ' ') clean.erase(clean.begin());
+        while (!clean.empty() && clean.back() == ' ')  clean.pop_back();
+        if (!clean.empty() && clean.size() <= 18) {
+            return "~key:" + clean + "~";
+        }
+    }
+    return {};
+}
+
+std::string BuildRichHelpWithKeyIcons(const char* rawHelpText) {
+    if (!rawHelpText || !rawHelpText[0]) return {};
+    if (std::strstr(rawHelpText, "~k~~") == nullptr) return {};
+
+    // First decode the entire GXT string to UTF-8 (preserving ~k~~ACTION~ verbatim!), then swap tokens -> ~key:...~!
+    std::string utf8 = ui::FromGxt(rawHelpText);
+    std::string out;
+    out.reserve(utf8.size() + 32);
+
+    size_t i = 0;
+    while (i < utf8.size()) {
+        if (i + 4 < utf8.size() && utf8[i] == '~' && (utf8[i + 1] == 'k' || utf8[i + 1] == 'K') &&
+            utf8[i + 2] == '~' && utf8[i + 3] == '~')
+        {
+            size_t end2 = utf8.find('~', i + 4);
+            if (end2 != std::string::npos && (end2 - (i + 4)) <= 40) {
+                std::string_view act(utf8.data() + i + 4, end2 - (i + 4));
+                std::string pill = ResolveGtaActionToKeyToken(act);
+                if (!pill.empty()) {
+                    out += pill;
+                    i = end2 + 1;
+                    continue;
+                }
+            }
+        }
+        out.push_back(utf8[i]);
+        ++i;
+    }
+    return out;
+}
 
 std::string ResolveGxtKey(const char* rawKey, int maxBytes = 10) {
     if (!rawKey || !rawKey[0]) return "";
@@ -150,6 +239,8 @@ sa::tMenuPanel* GetActiveUnclaimedVanillaPanel(bool helpVisible) {
 void __cdecl HookedInsertHelpKeys(char* rawHelpText) {
     g_lastHelpIsStoryPhone         = false;
     g_lastHelpHasMenuControlTokens = false;
+    g_lastHelpSubstituted.clear();
+    g_lastHelpRichUtf8.clear();
 
     if (rawHelpText && rawHelpText[0]) {
         if (std::strstr(rawHelpText, "PED_ANSWER_PHONE") != nullptr) {
@@ -163,9 +254,14 @@ void __cdecl HookedInsertHelpKeys(char* rawHelpText) {
                    std::strstr(rawHelpText, "PED_CYCLE_WEAPON") != nullptr) {
             g_lastHelpHasMenuControlTokens = true;
         }
+        g_lastHelpRichUtf8 = BuildRichHelpWithKeyIcons(rawHelpText);
     }
 
     if (g_origInsertHelpKeys) g_origInsertHelpKeys(rawHelpText);
+
+    if (rawHelpText && rawHelpText[0] && !g_lastHelpRichUtf8.empty()) {
+        g_lastHelpSubstituted = rawHelpText;
+    }
 }
 
 // Unified Controls Injector for ALL Unclaimed Vanilla CMenuSystem Menus (Gym, Tattoo, Barber, Betting, Mission Menus, Color Grids!):
@@ -598,8 +694,12 @@ void __cdecl HookedHelpPrintString(float x, float y, const char* text) {
             tone       = ui::ToastTone::Neutral;
         }
 
+        const std::string bodyUtf8 = (!g_lastHelpRichUtf8.empty() && g_lastHelpSubstituted == text)
+            ? g_lastHelpRichUtf8
+            : ui::FromGxt(text);
+
         ui::HelpToast toast;
-        toast.SetTitle(toastTitle).SetText(ui::FromGxt(text)).SetTone(tone).SetAlpha(alpha).SetWidth640(boxW);
+        toast.SetTitle(toastTitle).SetText(bodyUtf8).SetTone(tone).SetAlpha(alpha).SetWidth640(boxW);
         toast.Render();
         return;
     }

@@ -607,8 +607,8 @@ void __cdecl HookedPrintSubtitles(float x, float y, const char* text) {
         widestW = std::min(maxW, api->measureTextWidth(utf8.c_str(),
                                                        static_cast<uint8_t>(modbus::FontRole::Subtitle), fontPx));
     }
-    const float pillW = std::clamp(widestW + padX * 2.0f, 110.0f, maxW + padX * 2.0f);
-    const float pillH = std::max(fontPx + padY * 2.0f, textH + padY * 2.0f);
+    const float pillW = std::clamp(widestW + padX * 2.0f + 16.0f, 120.0f, maxW + padX * 2.0f + 16.0f);
+    const float pillH = std::max(fontPx * 1.24f + padY * 2.0f, textH + padY * 2.0f);
     const float px    = (sw - pillW) * 0.5f;
     const float py    = sh - pillH - 36.0f * sy;
 
@@ -678,36 +678,47 @@ void RenderCenterBanner(const char* rawText, float yNorm, float scaleBoost, bool
     integrations::widescreen::GetScreenScales(sw, sh, xScale, sy, uiScale);
 
     std::string utf8 = DecodeGxt(rawText);
-    const float fontPx    = std::clamp(25.0f * scaleBoost * sy * 0.56f, 19.0f, 44.0f);
-    const float lineGap   = 3.0f;
-    const float padX      = 28.0f;
-    const float padY      = 14.0f;
-    const float maxInnerW = std::min(sw * 0.72f, 820.0f);
+    float fontPx          = std::clamp(24.0f * scaleBoost * sy * 0.56f, 18.0f, 40.0f);
+    const float lineGap   = 4.0f;
+    const float padX      = 32.0f;
+    const float padY      = 16.0f;
+    const float maxInnerW = std::min(sw * 0.80f, 920.0f);
+    const float maxBoxH   = sh * 0.36f;
     const uint32_t col    = PackCFontColor(0);
 
     float widestW = 0.0f, totalH = 0.0f;
-    if (api->measureWrappedBounds) {
-        api->measureWrappedBounds(maxInnerW, utf8.c_str(),
-                                  static_cast<uint8_t>(modbus::FontRole::Title), fontPx, lineGap,
-                                  &widestW, &totalH);
-    } else {
-        widestW = std::min(maxInnerW, api->measureTextWidth(utf8.c_str(),
-                                                            static_cast<uint8_t>(modbus::FontRole::Title), fontPx));
-        totalH  = fontPx * 1.15f;
+    auto measure = [&]() {
+        if (api->measureWrappedBounds) {
+            api->measureWrappedBounds(maxInnerW, utf8.c_str(),
+                                      static_cast<uint8_t>(modbus::FontRole::Title), fontPx, lineGap,
+                                      &widestW, &totalH);
+        } else {
+            widestW = std::min(maxInnerW, api->measureTextWidth(utf8.c_str(),
+                                                                static_cast<uint8_t>(modbus::FontRole::Title), fontPx));
+            totalH  = fontPx * 1.20f;
+        }
+    };
+    measure();
+    // Auto-adapt child text scale if a huge multi-line banner would exceed max container height!
+    while ((totalH + padY * 2.0f) > maxBoxH && fontPx > 14.0f) {
+        fontPx *= 0.88f;
+        measure();
     }
 
-    // Parent container strictly sizes around all child lines with guaranteed inner margin!
-    const float bw     = std::clamp(widestW + padX * 2.0f, 220.0f, maxInnerW + padX * 2.0f);
-    const float bh     = std::max(fontPx + padY * 2.0f, totalH + padY * 2.0f);
-    const float bx     = (sw - bw) * 0.5f;
-    const float by     = std::clamp(sh * yNorm - bh * 0.5f, 18.0f, sh - bh - 18.0f);
-    const float innerW = bw - padX * 2.0f;
-    const float textY  = by + (bh - totalH) * 0.5f;
+    // Parent container strictly sizes around all child lines with guaranteed slack (+22px)
+    // so WrapRichLines on render NEVER re-wraps words onto extra lines due to kerning rounding!
+    const float innerSlack = 22.0f;
+    const float bw         = std::clamp(widestW + innerSlack + padX * 2.0f, 220.0f, sw * 0.88f);
+    const float bh         = std::max(fontPx * 1.24f + padY * 2.0f, totalH + padY * 2.0f);
+    const float bx         = (sw - bw) * 0.5f;
+    const float by         = std::clamp(sh * yNorm - bh * 0.5f, 18.0f, sh - bh - 18.0f);
+    const float innerW     = bw - padX * 2.0f;
+    const float textY      = by + (bh - totalH) * 0.5f;
 
     api->setLayer(static_cast<int32_t>(modbus::UiLayer::Subtitles));
     if (drawBacking) {
-        api->drawRect(bx, by, bw, bh, PackRgba(8, 9, 14, static_cast<uint8_t>(a * 78 / 100)), 6.0f);
-        api->drawBorder(bx, by, bw, bh, 1.2f, PackRgba(210, 214, 224, static_cast<uint8_t>(a * 48 / 100)), 6.0f);
+        api->drawRect(bx, by, bw, bh, PackRgba(8, 9, 14, static_cast<uint8_t>(a * 82 / 100)), 7.0f);
+        api->drawBorder(bx, by, bw, bh, 1.2f, PackRgba(210, 214, 224, static_cast<uint8_t>(a * 52 / 100)), 7.0f);
     }
     if (api->drawWrappedTextAligned) {
         api->drawWrappedTextAligned(bx + padX, textY, innerW, utf8.c_str(),
@@ -719,11 +730,11 @@ void RenderCenterBanner(const char* rawText, float yNorm, float scaleBoost, bool
 }
 
 void __cdecl HookedPrintSuccess1(float x, float y, const char* text) {
-    if (ShouldUseImGuiSubtitles()) { RenderCenterBanner(text, 0.34f, 1.35f, true); return; }
+    if (ShouldUseImGuiSubtitles()) { RenderCenterBanner(text, 0.34f, 1.22f, true); return; }
     if (g_origPrintSuccess1) g_origPrintSuccess1(x, y, text);
 }
 void __cdecl HookedPrintSuccess2(float x, float y, const char* text) {
-    if (ShouldUseImGuiSubtitles()) { RenderCenterBanner(text, 0.34f, 1.35f, true); return; }
+    if (ShouldUseImGuiSubtitles()) { RenderCenterBanner(text, 0.34f, 1.22f, true); return; }
     if (g_origPrintSuccess2) g_origPrintSuccess2(x, y, text);
 }
 void __cdecl HookedPrintMissionTitle(float x, float y, const char* text) {

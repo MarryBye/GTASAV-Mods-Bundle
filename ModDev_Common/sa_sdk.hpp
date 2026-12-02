@@ -480,16 +480,16 @@ struct tHandlingData {
     float    m_fSuspensionUpperLimit;
     float    m_fSuspensionLowerLimit;
     float    m_fSuspensionBiasBetweenFrontAndRear;
-    float    m_fSuspensionAntiDiveMultiplier;
-    float    m_fCollisionDamageMultiplier;
-    uint32_t m_nModelFlags;
-    uint32_t m_nHandlingFlags;
-    float    m_fSeatOffsetDistance;
-    uint32_t m_nMonetaryValue;
-    uint8_t  m_nFrontLights;
-    uint8_t  m_nRearLights;
-    uint8_t  m_nAnimGroup;
-    uint8_t  _padDF;
+    float    m_fSuspensionAntiDiveMultiplier; // +0xC4
+    float    m_fCollisionDamageMultiplier;    // +0xC8 (verified @ 0x006F50DD)
+    uint32_t m_nModelFlags;                   // +0xCC
+    uint32_t m_nHandlingFlags;                // +0xD0 (verified @ 0x006F5178)
+    float    m_fSeatOffsetDistance;           // +0xD4
+    uint32_t m_nMonetaryValue;                // +0xD8
+    uint8_t  m_nFrontLights;                  // +0xDC
+    uint8_t  m_nRearLights;                   // +0xDD
+    uint8_t  m_nAnimGroup;                    // +0xDE
+    uint8_t  _padDF;                          // +0xDF
 };
 static_assert(sizeof(tHandlingData) == 0xE0, "tHandlingData must be 0xE0 bytes");
 #pragma pack(pop)

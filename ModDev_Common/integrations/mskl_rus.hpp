@@ -189,12 +189,48 @@ inline uint32_t DecodeGtaWesternHighByte(uint8_t b) {
     return static_cast<uint32_t>(b);
 }
 
+inline bool IsKeepAsciiAcronym(std::string_view w) {
+    // Genuine uppercase English/technical abbreviations composed solely of homoglyph letters
+    static constexpr const char* kKeep[] = {
+        "OK", "PC", "XP", "AK", "CC", "CO", "EX", "XX", "XXX",
+        "AC", "OC", "EC", "AP", "PA", "CA", "KC", "KY", "AA", "EA", "EO"
+    };
+    for (const char* s : kKeep) {
+        if (w == s) return true;
+    }
+    return false;
+}
+
+inline bool IsStandalonePureHomoglyphRussianWord(std::string_view w) {
+    if (w.size() < 2 || w.size() > 10) return false;
+    char low[12] = {};
+    for (size_t i = 0; i < w.size(); ++i) {
+        char c = w[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        low[i] = c;
+    }
+    std::string_view lw(low, w.size());
+    static constexpr const char* kRusWords[] = {
+        "kak", "kycok", "poka", "cok", "koca", "koka", "oko", "oka",
+        "koc", "kac", "kacca", "kap", "kope", "kopa", "kop", "kok",
+        "coka", "ceko", "ceka", "cyka", "xaka", "xak", "xox", "xop",
+        "yxa", "yxo", "yko", "yca", "yc", "okoc", "okop", "pak", "pok",
+        "poca", "poco", "peka", "peko", "paco", "paca", "pac", "pec",
+        "cyp", "cak", "cap", "cek", "cep", "cop", "coc", "cyk", "kyp",
+        "kypc", "kyc", "kyca", "kyco", "ko", "co", "ka", "pa", "po", "xa"
+    };
+    for (const char* s : kRusWords) {
+        if (lw == s) return true;
+    }
+    return false;
+}
+
 // Decodes any GTA SA .gxt / MSKL / SanLtd / CP1251 / Western GXT / UTF-8 string into pure Unicode UTF-8!
 // Preserves GTA color/control tokens (~r~, ~g~, ~y~, ~w~, ~n~, ~k~~...~).
 inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian = false) {
     if (raw.empty()) return {};
 
-    // Fast path: pure ASCII? Check if MSKL '*' ('ё' as in "e*" = "её") is present in Russian text!
+    // Scan for high bytes, MSKL '*' ('ё'), and pure-homoglyph Russian words
     bool hasHigh = false;
     bool hasStar = false;
     int msklCount = 0;
@@ -210,12 +246,31 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
         }
     }
 
-    if (!hasHigh && !(preferRussian && hasStar)) {
+    // Already valid UTF-8 (e.g. modern ui::Loc / lang/*.ini strings): return untouched!
+    if (hasHigh && HasValidMultiByteUtf8(raw)) {
         return std::string(raw);
     }
 
-    // Already valid UTF-8 (e.g. modern ui::Loc / lang/*.ini strings): return untouched!
-    if (HasValidMultiByteUtf8(raw)) {
+    // Check if a pure-ASCII Russian GXT string contains standalone MSKL homoglyph words (e.g. "Kak", "Kycok")
+    bool hasPureAsciiRusHomoglyph = false;
+    if (!hasHigh && preferRussian && !hasStar) {
+        size_t i = 0;
+        while (i < raw.size()) {
+            if (raw[i] == '~') {
+                size_t end = raw.find('~', i + 1);
+                if (end != std::string_view::npos && (end - i) <= 32) { i = end + 1; continue; }
+            }
+            if (!IsWordByte(static_cast<uint8_t>(raw[i]))) { ++i; continue; }
+            size_t ws = i;
+            while (i < raw.size() && raw[i] != '~' && IsWordByte(static_cast<uint8_t>(raw[i]))) ++i;
+            if (IsStandalonePureHomoglyphRussianWord(raw.substr(ws, i - ws))) {
+                hasPureAsciiRusHomoglyph = true;
+                break;
+            }
+        }
+    }
+
+    if (!hasHigh && !(preferRussian && (hasStar || hasPureAsciiRusHomoglyph))) {
         return std::string(raw);
     }
 
@@ -248,7 +303,7 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
 
     // MSKL / SanLtd Russian .gxt decoding (ONLY when active game text is Russian!
     // Never run MSKL on Spanish/French/German/Italian .gxt which use the same 0x80..0xAF range for accents!)
-    if (preferRussian && (msklCount > 0 || hasStar)) {
+    if (preferRussian && (msklCount > 0 || hasStar || hasPureAsciiRusHomoglyph)) {
         std::string out;
         out.reserve(raw.size() * 2);
         size_t i = 0;
@@ -297,13 +352,19 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
                 ++i;
             }
 
-            // Convert word to Cyrillic if it contains MSKL high bytes, or MSKL '*' ('ё') attached to letters (e.g. "e*" -> "её", "Жив*т" -> "Живёт"),
-            // OR if it's a short Russian preposition ("K"/"C"/"O"/"A"/"y") inside a Russian sentence.
-            const size_t wlen = i - ws;
+            // Convert word to Cyrillic if:
+            //   1. It contains any MSKL high byte (0x80..0xAF), OR
+            //   2. It contains MSKL '*' ('ё'/'Ё') attached to letters (e.g. "e*" -> "её", "Жив*т" -> "Живёт"), OR
+            //   3. Inside an MSKL Russian string (msklCount >= 1 || hasStar), ANY pure-homoglyph word of ANY length
+            //      (e.g. "Kak" -> "Как", "Kycok" -> "Кусок", "Cok" -> "Сок", "K"/"C"/"O"/"A"/"y") except tiny English acronyms ("OK","PC","XP","AK"), OR
+            //   4. Even in a pure-ASCII string when active GXT is Russian, known Russian homoglyph words ("Kak", "Kycok", "Poka", etc.)!
+            const std::string_view wordView = raw.substr(ws, i - ws);
             const bool starAsYo = wordHasStar && (wordHasMskl || (nonStarLetters >= 1 && wordAllHomoglyphOrMskl));
             const bool allUpper = (nonStarLetters > 0 && upperLetters == nonStarLetters && nonStarLetters >= 2);
+            const bool keepAcronym = !wordHasMskl && !wordHasStar && IsKeepAsciiAcronym(wordView);
             const bool convertWord = wordHasMskl || starAsYo ||
-                (wordAllHomoglyphOrMskl && msklCount >= 2 && wlen <= 2);
+                (!keepAcronym && wordAllHomoglyphOrMskl && (msklCount >= 1 || hasStar)) ||
+                (!keepAcronym && wordAllHomoglyphOrMskl && IsStandalonePureHomoglyphRussianWord(wordView));
 
             for (size_t j = ws; j < i; ++j) {
                 uint8_t wb = static_cast<uint8_t>(raw[j]);

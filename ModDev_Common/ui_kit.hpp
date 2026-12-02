@@ -836,6 +836,28 @@ inline void Label(float x, float y, float maxWidthPx, const char* gameText,
     sa::font::PrintString(x, y, gameText);
 }
 
+// 6b. LabelInBox: Parent-fitted text atom — automatically scales font size proportionally to parent
+//     container height (and auto-fits maxWidthPx), and centers text vertically inside [boxY .. boxY + boxH]!
+//     align: 0 = Center (anchorX = box center X), 1 = Left (anchorX = left X), 2 = Right (anchorX = right X)
+inline void LabelInBox(float anchorX, float boxY, float boxH, float maxWidthPx,
+                       const char* gameText, uint8_t fontStyle,
+                       float heightRatio, float minPx, float maxPx,
+                       uint8_t align, sa::CRGBA color)
+{
+    if (!gameText || !gameText[0] || color.a == 0 || boxH <= 1.0f) return;
+    const float targetPx = std::clamp(boxH * heightRatio, minPx, maxPx);
+    if (auto* api = modbus::GetImGui()) {
+        const float textY = boxY + (boxH - targetPx) * 0.50f;
+        api->drawText(anchorX, textY, maxWidthPx, gameText,
+                      FontStyleToRole(fontStyle), targetPx, align, PackRgba(color), true);
+        return;
+    }
+    const float syApprox = targetPx / 14.2f;
+    const float sxApprox = syApprox * 0.55f;
+    const float textY    = boxY + std::max(0.0f, (boxH - targetPx) * 0.42f);
+    Label(anchorX, textY, maxWidthPx, gameText, fontStyle, sxApprox, syApprox, align, color);
+}
+
 // 7. MeasureWrappedLines & WrappedText: Multi-line Unicode auto-wrapping paragraph atom
 inline int MeasureWrappedLines(float x, float y, float maxWidthPx, const char* gameText,
                                uint8_t fontStyle, float scaleX, float scaleY)
@@ -947,7 +969,7 @@ inline void Disc(float cx, float cy, float r, int steps, sa::CRGBA col) {
 // ============================================================================
 namespace widget {
 
-// Header: Dark title bar with optional right badge/counter + bottom divider
+// Header: Dark title bar with optional right badge/counter + bottom divider (vertically centered & parent-fitted!)
 inline void Header(float x, float y, float w, float h, float padX,
                    const std::string& title, const std::string& rightBadge,
                    float titleSx, float titleSy, float badgeSx, float badgeSy,
@@ -955,21 +977,22 @@ inline void Header(float x, float y, float w, float h, float padX,
                    sa::CRGBA bgCol, sa::CRGBA divCol, sa::CRGBA titleCol, sa::CRGBA badgeCol,
                    bool drawDivider = true, float badgeReserveRatio = 0.36f)
 {
+    (void)titleSx; (void)titleSy; (void)badgeSx; (void)badgeSy;
     prim::Rect(x, y, w, h, bgCol);
     const float gapX     = rightBadge.empty() ? 0.0f : (5.0f * xScale);
     const float badgeRes = rightBadge.empty() ? 0.0f : (w * badgeReserveRatio);
     const float titleW   = std::max(16.0f * xScale, w - padX * 2.0f - badgeRes - gapX);
-    prim::Label(x + padX, y + 2.2f * sy, titleW, title.c_str(), 2, titleSx, titleSy, 1, titleCol);
+    prim::LabelInBox(x + padX, y, h, titleW, title.c_str(), 2, 0.52f, 13.5f, 26.0f, 1, titleCol);
     if (!rightBadge.empty()) {
-        prim::Label(x + w - padX, y + 3.2f * sy, std::max(16.0f * xScale, badgeRes - gapX * 0.5f),
-                    rightBadge.c_str(), 1, badgeSx, badgeSy, 2, badgeCol);
+        prim::LabelInBox(x + w - padX, y, h, std::max(16.0f * xScale, badgeRes - gapX * 0.5f),
+                         rightBadge.c_str(), 2, 0.42f, 11.5f, 20.0f, 2, badgeCol);
     }
     if (drawDivider && divCol.a > 0) {
         prim::Divider(x + 2.5f * xScale, y + h - 0.7f * sy, w - 5.0f * xScale, 0.7f * sy, divCol);
     }
 }
 
-// Row: Interactive list row with selection highlight + auto-fit left & right labels
+// Row: Interactive list row with selection highlight + vertically centered, parent-fitted left & right labels
 inline void Row(float x, float y, float w, float h, float padX,
                 const std::string& leftText, const std::string& rightText,
                 bool selected, bool enabled,
@@ -977,6 +1000,7 @@ inline void Row(float x, float y, float w, float h, float padX,
                 sa::CRGBA selFill, sa::CRGBA leftCol, sa::CRGBA rightCol,
                 sa::CRGBA selTextCol, sa::CRGBA disTextCol)
 {
+    (void)fontSx; (void)fontSy;
     if (selected && selFill.a > 0) {
         prim::Rect(x + 1.8f * xScale, y + 0.4f * sy, w - 3.6f * xScale, h - 0.8f * sy, selFill);
     }
@@ -984,29 +1008,31 @@ inline void Row(float x, float y, float w, float h, float padX,
     const float leftMaxW = w - padX * 2.0f - rightRes - (rightText.empty() ? 0.0f : 3.8f * xScale);
 
     sa::CRGBA lCol = selected ? selTextCol : (enabled ? leftCol : disTextCol);
-    prim::Label(x + padX, y + 1.4f * sy, leftMaxW, leftText.c_str(), 1, fontSx, fontSy, 1, lCol);
+    prim::LabelInBox(x + padX, y, h, leftMaxW, leftText.c_str(), selected ? 2 : 1,
+                     0.56f, 13.0f, 22.0f, 1, lCol);
 
     if (!rightText.empty()) {
         sa::CRGBA rCol = selected ? selTextCol : (enabled ? rightCol : disTextCol);
-        prim::Label(x + w - padX, y + 1.4f * sy, rightRes, rightText.c_str(),
-                    1, fontSx * 0.96f, fontSy * 0.96f, 2, rCol);
+        prim::LabelInBox(x + w - padX, y, h, rightRes, rightText.c_str(), selected ? 2 : 1,
+                         0.52f, 12.0f, 20.5f, 2, rCol);
     }
 }
 
-// Footer: Minimalist framed bottom control hint bar
+// Footer: Minimalist framed bottom control hint bar (vertically centered & parent-fitted!)
 inline void Footer(float x, float y, float w, float h, float padX,
                    const std::string& text, float fontSx, float fontSy,
                    float xScale, float sy,
                    sa::CRGBA bgCol, sa::CRGBA textCol, sa::CRGBA borderCol = {0, 0, 0, 0},
                    sa::CRGBA topDivCol = {0, 0, 0, 0})
 {
+    (void)fontSx; (void)fontSy;
     const float bth = Theme().borderThickness;
     prim::Panel(x, y, w, h, bgCol, borderCol, bth * xScale, bth * sy);
     if (topDivCol.a > 0) {
         prim::Divider(x + 2.0f * xScale, y, w - 4.0f * xScale, 0.6f * sy, topDivCol);
     }
     if (!text.empty()) {
-        prim::Label(x + padX, y + 2.1f * sy, w - padX * 2.0f, text.c_str(), 1, fontSx, fontSy, 1, textCol);
+        prim::LabelInBox(x + padX, y, h, w - padX * 2.0f, text.c_str(), 1, 0.48f, 11.5f, 18.0f, 1, textCol);
     }
 }
 
@@ -1118,28 +1144,29 @@ inline void TextField(float x, float y, float w, float h,
 
     if (text.empty()) {
         std::string ph = placeholder.empty() ? std::string("_") : (placeholder + (blink ? "_" : ""));
-        prim::Label(x + 4.5f * xScale, y + 3.2f * sy, textMaxW, ph.c_str(),
-                    1, th.fontRowX * xScale, th.fontRowY * sy, 1, phCol);
+        prim::LabelInBox(x + 4.5f * xScale, y, h, textMaxW, ph.c_str(),
+                         1, 0.50f, 13.0f, 22.0f, 1, phCol);
     } else {
         std::string shown = text;
         if (static_cast<int>(shown.size()) < maxLen && blink) shown.push_back('_');
-        prim::Label(x + 4.5f * xScale, y + 2.6f * sy, textMaxW, shown.c_str(),
-                    2, th.fontInputX * xScale, th.fontInputY * sy, 1, textCol);
+        prim::LabelInBox(x + 4.5f * xScale, y, h, textMaxW, shown.c_str(),
+                         2, 0.56f, 14.0f, 24.0f, 1, textCol);
     }
 
     char cntBuf[16];
     std::snprintf(cntBuf, sizeof(cntBuf), "%d/%d", static_cast<int>(text.size()), maxLen);
-    prim::Label(x + w - 4.0f * xScale, y + 4.2f * sy, cntW, cntBuf,
-                1, th.fontBadgeX * xScale, th.fontBadgeY * sy, 2, cntCol);
+    prim::LabelInBox(x + w - 4.0f * xScale, y, h, cntW, cntBuf,
+                     1, 0.42f, 11.0f, 17.0f, 2, cntCol);
 }
 
-// Banner: Centered status strip built from prim::Rect + prim::Label
+// Banner: Centered status strip built from prim::Rect + prim::LabelInBox
 inline void Banner(float x, float y, float w, float h, float padX,
                    const std::string& text, float fontSx, float fontSy,
                    float xScale, float sy, sa::CRGBA bgCol, sa::CRGBA textCol)
 {
+    (void)fontSx; (void)fontSy;
     prim::Rect(x + 2.0f * xScale, y + 0.8f * sy, w - 4.0f * xScale, h - 1.6f * sy, bgCol);
-    prim::Label(x + w * 0.5f, y + 1.8f * sy, w - padX * 2.0f, text.c_str(), 1, fontSx, fontSy, 0, textCol);
+    prim::LabelInBox(x + w * 0.5f, y, h, w - padX * 2.0f, text.c_str(), 2, 0.52f, 12.5f, 20.0f, 0, textCol);
 }
 
 // Swatch: Color tile built strictly from prim::Panel
@@ -1159,13 +1186,12 @@ inline void Swatch(float x, float y, float w, float h, sa::CRGBA fillCol,
 inline void Badge(const RectBox& box, const std::string& text,
                   float xScale, float sy, sa::CRGBA bgCol, sa::CRGBA borderCol, sa::CRGBA textCol)
 {
-    const auto& th = Theme();
     prim::Panel(box.x, box.y, box.w, box.h, bgCol, borderCol, 0.6f * xScale, 0.6f * sy);
-    prim::Label(box.x + box.w * 0.5f, box.y + 1.6f * sy, box.w - 4.0f * xScale, text.c_str(),
-                1, th.fontBadgeX * xScale, th.fontBadgeY * sy, 0, textCol);
+    prim::LabelInBox(box.x + box.w * 0.5f, box.y, box.h, box.w - 4.0f * xScale, text.c_str(),
+                     2, 0.52f, 11.0f, 18.0f, 0, textCol);
 }
 
-// Button: Interactive button tile built strictly from prim::Panel + prim::Label
+// Button: Interactive button tile built strictly from prim::Panel + bold vertically centered LabelInBox
 inline void Button(const RectBox& box, const std::string& label, bool focused, bool enabled,
                    float xScale, float sy)
 {
@@ -1174,8 +1200,8 @@ inline void Button(const RectBox& box, const std::string& label, bool focused, b
     sa::CRGBA bdr = focused ? th.textSelected : th.borderSubtle;
     sa::CRGBA txt = !enabled ? th.textDisabled : (focused ? th.textSelected : th.textNormal);
     prim::Panel(box.x, box.y, box.w, box.h, bg, bdr, th.borderThickness * xScale, th.borderThickness * sy);
-    prim::Label(box.x + box.w * 0.5f, box.y + 2.0f * sy, box.w - 6.0f * xScale, label.c_str(),
-                1, th.fontRowX * xScale, th.fontRowY * sy, 0, txt);
+    prim::LabelInBox(box.x + box.w * 0.5f, box.y, box.h, box.w - 8.0f * xScale, label.c_str(),
+                     2, 0.50f, 13.5f, 24.0f, 0, txt);
 }
 
 } // namespace widget
@@ -2552,10 +2578,10 @@ public:
             if (drawHints) {
                 prim::Rect(m.frameX, m.tabsY, hintW, m.tabsH, th.bgFooter);
                 prim::Rect(m.frameX + m.frameW - hintW, m.tabsY, hintW, m.tabsH, th.bgFooter);
-                prim::Label(m.frameX + hintW * 0.5f, m.tabsY + 4.8f * m.sy, hintW - 2.0f * m.xScale, "Q",
-                            1, th.fontFooterX * 0.96f * m.xScale, th.fontFooterY * 0.96f * m.sy, 0, th.textCol);
-                prim::Label(m.frameX + m.frameW - hintW * 0.5f, m.tabsY + 4.8f * m.sy, hintW - 2.0f * m.xScale, "E",
-                            1, th.fontFooterX * 0.96f * m.xScale, th.fontFooterY * 0.96f * m.sy, 0, th.textCol);
+                prim::LabelInBox(m.frameX + hintW * 0.5f, m.tabsY, m.tabsH, hintW - 4.0f * m.xScale, "Q",
+                                 2, 0.48f, 13.0f, 22.0f, 0, th.textCol);
+                prim::LabelInBox(m.frameX + m.frameW - hintW * 0.5f, m.tabsY, m.tabsH, hintW - 4.0f * m.xScale, "E",
+                                 2, 0.48f, 13.0f, 22.0f, 0, th.textCol);
                 prim::Rect(stripX, m.tabsY + 2.0f * m.sy, 0.65f * m.xScale, m.tabsH - 4.0f * m.sy, th.divider);
                 prim::Rect(stripX + stripW, m.tabsY + 2.0f * m.sy, 0.65f * m.xScale, m.tabsH - 4.0f * m.sy, th.divider);
             }
@@ -2576,9 +2602,8 @@ public:
                 }
                 sa::CRGBA col = !t.enabled ? th.textDisabled
                               : (t.active || t.hovered ? th.textSelected : th.textNormal);
-                prim::Label(tx + tabW * 0.5f, m.tabsY + 4.8f * m.sy, tabW - 7.0f * m.xScale,
-                            t.labelGame.c_str(), 1,
-                            th.fontSubX * 0.98f * m.xScale, th.fontSubY * 0.98f * m.sy, 0, col);
+                prim::LabelInBox(tx + tabW * 0.5f, m.tabsY, m.tabsH, tabW - 10.0f * m.xScale,
+                                 t.labelGame.c_str(), 2, 0.48f, 13.5f, 23.0f, 0, col);
             }
         }
 
@@ -2723,11 +2748,7 @@ public:
             prim::FlushText();
         }
 
-        const float topY = m_y + hdrH + 3.0f * sy;
-        const float fx   = th.fontRowX * 0.94f * xScale;
-        const float fy   = th.fontRowY * 0.94f * sy;
-        const float vfx  = th.fontSubX * 0.94f * xScale;
-        const float vfy  = th.fontSubY * 0.94f * sy;
+        const float topY     = m_y + hdrH + 3.0f * sy;
         const float rightPad = needsScroll ? (padX + 4.5f * xScale) : padX;
 
         const int startIdx = std::clamp(m_scrollOffset, 0, std::max(0, totalItems - 1));
@@ -2757,8 +2778,8 @@ public:
                               : (it.isCapturing ? th.textWarning
                               : (isSel ? th.textSelected : (it.isBack ? th.textCol : th.textNormal)));
 
-            prim::Label(m_x + padX + (isSel ? 2.5f * xScale : 0.0f), ry + 3.4f * sy, leftMaxW,
-                        it.labelGame.c_str(), 1, fx, fy, 1, leftCol);
+            prim::LabelInBox(m_x + padX + (isSel ? 2.5f * xScale : 0.0f), ry, rowH, leftMaxW,
+                             it.labelGame.c_str(), isSel ? 2 : 1, 0.48f, 13.5f, 22.0f, 1, leftCol);
 
             if (it.hasSlider) {
                 const float barW = std::min(84.0f * xScale, m_w * 0.36f);
@@ -2779,8 +2800,8 @@ public:
                 sa::CRGBA rCol = !it.enabled ? th.textDisabled
                                : (it.isCapturing ? th.textWarning
                                : (isSel ? th.textSelected : it.valueColor));
-                prim::Label(m_x + m_w - rightPad, ry + 3.8f * sy, m_w * 0.42f - rightPad,
-                            it.valueGame.c_str(), 1, vfx, vfy, 2, rCol);
+                prim::LabelInBox(m_x + m_w - rightPad, ry, rowH, m_w * 0.42f - rightPad,
+                                 it.valueGame.c_str(), isSel ? 2 : 1, 0.45f, 12.5f, 20.5f, 2, rCol);
             }
             if ((drawn & 3) == 3) prim::FlushText();
         }
@@ -2978,23 +2999,25 @@ public:
             if (curY + rowH > maxY) break;
             const bool isHov = r.clickable && (static_cast<int>(i) == m_hoveredRow);
 
+            const float boxY = curY - 1.2f * sy;
+            const float boxH = r.clickable ? (rowH - 2.0f * sy) : rowH;
             if (r.clickable) {
                 sa::CRGBA bg  = isHov ? th.selectFill : th.bgHeader;
                 sa::CRGBA brd = isHov ? th.textSelected : WithAlpha(th.borderSubtle, 0.72f);
-                prim::Panel(m_x + padX - 2.0f * xScale, curY - 1.2f * sy,
-                            innerW + 4.0f * xScale, rowH - 2.0f * sy, bg, brd,
+                prim::Panel(m_x + padX - 2.0f * xScale, boxY,
+                            innerW + 4.0f * xScale, boxH, bg, brd,
                             0.55f * xScale, 0.55f * sy);
             } else if ((i & 1u) == 1u) {
-                prim::Rect(m_x + 2.0f * xScale, curY - 1.2f * sy, m_w - 4.0f * xScale, rowH,
+                prim::Rect(m_x + 2.0f * xScale, boxY, m_w - 4.0f * xScale, boxH,
                            {255, 255, 255, 8});
             }
-            const float txtY = curY + (r.clickable ? 1.4f : 0.6f) * sy;
             sa::CRGBA lCol = isHov ? th.textSelected : th.textNormal;
             sa::CRGBA rCol = isHov ? th.textSelected : r.rightColor;
-            prim::Label(m_x + padX + (r.clickable ? 2.0f * xScale : 0.0f), txtY, innerW * 0.60f, r.leftGame.c_str(),
-                        1, th.fontSubX * 0.92f * xScale, th.fontSubY * 0.92f * sy, 1, lCol);
-            prim::Label(m_x + m_w - padX - (r.clickable ? 2.0f * xScale : 0.0f), txtY, innerW * 0.36f, r.rightGame.c_str(),
-                        1, th.fontSubX * 0.92f * xScale, th.fontSubY * 0.92f * sy, 2, rCol);
+            const uint8_t rowStyle = (r.clickable || isHov) ? 2 : 1;
+            prim::LabelInBox(m_x + padX + (r.clickable ? 3.0f * xScale : 0.0f), boxY, boxH, innerW * 0.60f,
+                             r.leftGame.c_str(), rowStyle, 0.50f, 12.5f, 20.5f, 1, lCol);
+            prim::LabelInBox(m_x + m_w - padX - (r.clickable ? 3.0f * xScale : 0.0f), boxY, boxH, innerW * 0.36f,
+                             r.rightGame.c_str(), rowStyle, 0.48f, 12.0f, 19.5f, 2, rCol);
             if ((i & 3u) == 3u) prim::FlushText();
             curY += rowH;
         }
@@ -3122,9 +3145,8 @@ public:
                 prim::Panel(x0, btnY, eachW, btnH, bg, border, 0.7f * xScale, 0.7f * sy);
                 sa::CRGBA txtCol = isSel ? th.textSelected
                                          : (m_buttons[i].isDanger ? th.textDanger : th.textNormal);
-                prim::Label(x0 + eachW * 0.5f, btnY + 4.3f * sy, eachW - 6.0f * xScale,
-                            m_buttons[i].labelGame.c_str(), 1,
-                            th.fontSubX * 0.98f * xScale, th.fontSubY * 0.98f * sy, 0, txtCol);
+                prim::LabelInBox(x0 + eachW * 0.5f, btnY, btnH, eachW - 8.0f * xScale,
+                                 m_buttons[i].labelGame.c_str(), 2, 0.48f, 13.5f, 23.0f, 0, txtCol);
             }
             prim::FlushText();
         }

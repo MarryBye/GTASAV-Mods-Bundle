@@ -190,7 +190,7 @@ inline void PushStandardHints(const char* acceptRus = "Выбрать", const ch
         PushHint(modbus::HINT_ACCEPT, modbus::VectorIcon::KeyEnter, "Enter / F", acceptRus, acceptEng);
     }
     if (backRus && backRus[0]) {
-        PushHint(modbus::HINT_BACK,   modbus::VectorIcon::KeyBack,  "Back / ПКМ", backRus, backEng);
+        PushHint(modbus::HINT_BACK,   modbus::VectorIcon::KeyBack,  Loc("Back / ПКМ", "Back / RMB").c_str(), backRus, backEng);
     }
 }
 
@@ -1644,9 +1644,11 @@ public:
 
         const float marginX = th.screenMarginX * xScale;
         const float marginY = th.screenMarginY * sy;
+        // Keep bottom-anchored StatsCard cleanly above the bottom GTA V HintBar pills (zero overlap!)
+        const float effBottomOff = m_bottomRight ? std::max(m_yOffset, 35.0f) : m_yOffset;
         const float pxRaw   = m_bottomLeft ? (m_rightMargin * xScale) : (sw - pw - m_rightMargin * xScale);
         const float px      = std::clamp(pxRaw, marginX, std::max(marginX, sw - pw - marginX));
-        const float pyRaw   = m_bottomRight ? (sh - bodyH - m_yOffset * sy) : (m_yOffset * sy);
+        const float pyRaw   = m_bottomRight ? (sh - bodyH - effBottomOff * sy) : (effBottomOff * sy);
         const float py      = std::clamp(pyRaw, marginY, std::max(marginY, sh - bodyH - marginY));
 
         prim::SetLayer(modbus::UiLayer::CustomMenu);
@@ -1687,10 +1689,11 @@ public:
                 std::snprintf(valBuf + pos, sizeof(valBuf) - static_cast<size_t>(pos), " ~y~+%d%%", it.bonusPct);
             }
 
-            prim::Label(barX, ry, barW * 0.44f, it.labelGame.c_str(),
-                        1, th.fontStatX * xScale, th.fontStatY * sy, 1, th.textNormal);
-            prim::Label(px + pw - padX, ry, barW * 0.54f, valBuf,
-                        1, th.fontStatX * xScale, th.fontStatY * sy, 2, th.textSelected);
+            const float lblH = 9.0f * sy;
+            prim::LabelInBox(barX, ry, lblH, barW * 0.46f, it.labelGame.c_str(),
+                             1, 0.78f, 13.0f, 19.0f, 1, th.textNormal);
+            prim::LabelInBox(px + pw - padX, ry, lblH, barW * 0.52f, valBuf,
+                             2, 0.78f, 13.0f, 19.0f, 2, th.textSelected);
 
             const float invMax   = 1.0f / static_cast<float>(it.maxScale);
             const float curFrac  = static_cast<float>(it.curVal)  * invMax;
@@ -1715,13 +1718,13 @@ public:
             bp.gainCol   = th.barGain;
             bp.lossCol   = th.barLoss;
             bp.bonusCol  = th.barBonus;
-            widget::ProgressBar(barX, ry + 9.5f * sy, barW, barH, bp);
+            widget::ProgressBar(barX, ry + 10.0f * sy, barW, barH, bp);
         }
 
         if (!m_note.empty()) {
-            const float ny = py + headerH + static_cast<float>(m_rows.size()) * rowH + 2.0f * sy;
-            prim::Label(barX, ny, barW, m_note.c_str(),
-                        1, th.fontFooterX * xScale, th.fontFooterY * sy, 1, th.textSuccess);
+            const float ny = py + headerH + static_cast<float>(m_rows.size()) * rowH + 1.5f * sy;
+            prim::LabelInBox(barX, ny, noteH, barW, m_note.c_str(),
+                             2, 0.62f, 12.5f, 18.0f, 1, th.textSuccess);
         }
     }
 
@@ -1834,9 +1837,9 @@ public:
         const float totalH  = bezelTop + screenH + keypadH;
 
         const float marginX = 16.0f * xScale;
-        const float marginY = 14.0f * sy;
+        const float marginY = 34.0f * sy; // Keep handset cleanly above bottom HintBar pills!
         const float ox = std::clamp(sw - totalW - marginX, marginX, std::max(marginX, sw - totalW - marginX));
-        const float oy = std::clamp(sh - totalH - marginY, marginY + 14.0f * sy, std::max(marginY + 14.0f * sy, sh - totalH - marginY));
+        const float oy = std::clamp(sh - totalH - marginY, 14.0f * sy, std::max(14.0f * sy, sh - totalH - marginY));
 
         prim::SetLayer(modbus::UiLayer::CustomMenu);
         prim::RegisterInteractiveRect(ox, oy - 12.5f * sy, totalW, totalH + 12.5f * sy);
@@ -1869,16 +1872,16 @@ public:
                        1.4f * xScale, bh, pal.lcdText);
         }
         if (!m_statusLeft.empty()) {
-            prim::Label(stBox.x + padX + 11.5f * xScale, stBox.y + 1.4f * sy, pw * 0.44f, m_statusLeft.c_str(),
-                        1, th.fontBadgeX * xScale, th.fontBadgeY * sy, 1, pal.lcdText);
+            prim::LabelInBox(stBox.x + padX + 11.5f * xScale, stBox.y, stBox.h, pw * 0.44f, m_statusLeft.c_str(),
+                             2, 0.56f, 11.0f, 16.0f, 1, pal.lcdText);
         }
         const float batW = 8.2f * xScale, batH = 4.4f * sy;
-        const float batX = stBox.x + pw - padX - batW, batY = stBox.y + 3.2f * sy;
+        const float batX = stBox.x + pw - padX - batW, batY = stBox.y + (stBox.h - batH) * 0.5f;
         prim::Panel(batX + 0.9f * xScale, batY + 0.8f * sy, batW - 2.3f * xScale, batH - 1.6f * sy,
                     pal.lcdAccent, pal.lcdBorder, 0.8f * xScale, 0.7f * sy);
         if (!m_clockStr.empty()) {
-            prim::Label(batX - 3.2f * xScale, stBox.y + 1.4f * sy, 34.0f * xScale, m_clockStr.c_str(),
-                        1, th.fontBadgeX * xScale, th.fontBadgeY * sy, 2, pal.lcdTitle);
+            prim::LabelInBox(batX - 3.2f * xScale, stBox.y, stBox.h, 34.0f * xScale, m_clockStr.c_str(),
+                             2, 0.56f, 11.0f, 16.0f, 2, pal.lcdTitle);
         }
 
         // 4. App Header
@@ -1897,8 +1900,8 @@ public:
 
         if (!m_subtitle.empty()) {
             RectBox subBox = lcd.Next(subH);
-            prim::Label(subBox.x + padX, subBox.y + 0.8f * sy, pw - padX * 2.0f, m_subtitle.c_str(),
-                        1, th.fontBadgeX * xScale, th.fontBadgeY * sy, 1, pal.lcdText);
+            prim::LabelInBox(subBox.x + padX, subBox.y, subBox.h, pw - padX * 2.0f, m_subtitle.c_str(),
+                             1, 0.58f, 11.5f, 16.5f, 1, pal.lcdText);
             prim::Divider(subBox.x + 2.0f * xScale, subBox.y + subBox.h - 0.6f * sy,
                           pw - 4.0f * xScale, 0.6f * sy, pal.lcdBorder);
         }
@@ -2153,32 +2156,33 @@ public:
                 prim::Icon(s.iconTex, ix, iy, half, half,
                            hov ? th.textSelected : WithAlpha(th.textNormal, 0.88f));
             } else if (!s.fallbackLabel.empty()) {
-                prim::Label(ix, iy - 4.0f * sy, 48.0f * xScale, s.fallbackLabel.c_str(),
-                            1, th.fontBadgeX * xScale, th.fontBadgeY * sy, 0,
-                            hov ? th.textSelected : th.textNormal);
+                prim::LabelInBox(ix, iy - 7.0f * sy, 14.0f * sy, 52.0f * xScale, s.fallbackLabel.c_str(),
+                                 2, 0.56f, 13.0f, 19.0f, 0,
+                                 hov ? th.textSelected : th.textNormal);
             }
             if (!s.subLabel.empty()) {
-                prim::Label(ix, iy + half - 1.5f * sy, 44.0f * xScale, s.subLabel.c_str(),
-                            1, th.fontBadgeX * xScale, th.fontBadgeY * sy, 0, s.subLabelColor);
+                prim::LabelInBox(ix, iy + half - 2.0f * sy, 11.0f * sy, 52.0f * xScale, s.subLabel.c_str(),
+                                 2, 0.62f, 13.5f, 18.5f, 0, s.subLabelColor);
             }
             if (s.subCount > 1) {
                 char cbuf[16];
                 std::snprintf(cbuf, sizeof(cbuf), "<%d/%d>", s.subIndex + 1, s.subCount);
-                prim::Label(ix, iy + half + 6.5f * sy, 44.0f * xScale, cbuf,
-                            1, th.fontBadgeX * 0.95f * xScale, th.fontBadgeY * 0.95f * sy, 0,
-                            hov ? th.textSuccess : th.textCol);
+                prim::LabelInBox(ix, iy + half + 7.5f * sy, 10.0f * sy, 52.0f * xScale, cbuf,
+                                 2, 0.56f, 12.0f, 16.5f, 0,
+                                 hov ? th.textSuccess : th.textCol);
             }
         }
 
-        // 3. Center hub labels
+        // 3. Center hub labels (crisp bold, geometrically centered inside inner hub!)
         const float hubMaxW = (innerR - 7.0f * sy) * 1.85f;
         if (!m_centerTitle.empty()) {
-            prim::Label(cx, cy - (m_centerSub.empty() ? 5.5f : 11.0f) * sy, hubMaxW, m_centerTitle.c_str(),
-                        2, th.fontRowX * xScale, th.fontRowY * sy, 0, th.textSelected);
+            const float titleBoxY = m_centerSub.empty() ? (cy - 10.0f * sy) : (cy - 16.0f * sy);
+            prim::LabelInBox(cx, titleBoxY, 16.0f * sy, hubMaxW, m_centerTitle.c_str(),
+                             2, 0.58f, 15.0f, 23.0f, 0, th.textSelected);
         }
         if (!m_centerSub.empty()) {
-            prim::Label(cx, cy + 4.5f * sy, hubMaxW, m_centerSub.c_str(),
-                        1, th.fontFooterX * xScale, th.fontFooterY * sy, 0, m_centerSubColor);
+            prim::LabelInBox(cx, cy + 2.0f * sy, 14.0f * sy, hubMaxW, m_centerSub.c_str(),
+                             2, 0.58f, 14.0f, 21.0f, 0, m_centerSubColor);
         }
     }
 
@@ -2375,28 +2379,26 @@ public:
             if (m_props.isMaxRank) std::snprintf(rightBuf, sizeof(rightBuf), "*");
             else                   std::snprintf(rightBuf, sizeof(rightBuf), "%d", m_props.nextRank);
 
-            // Upright font 1 centered geometrically inside badgeR circle (verified on 3x live crops!)
-            const float numScaleX = th.fontBadgeX * 1.08f * xScale;
-            const float numScaleY = th.fontBadgeY * 1.08f * sy;
-            const float numY      = badgeY - numScaleY * 11.4f;
-            const float numShiftX = 0.45f * xScale;
-            prim::Label(leftCX + numShiftX, numY, badgeR * 1.75f, leftBuf,
-                        1, numScaleX, numScaleY, 0,
-                        WithAlpha(m_props.levelUpFlash ? th.textSuccess : th.textSelected, a));
+            // Bold rank digits geometrically dead-centered inside both rank circles!
+            const float circleBoxY = badgeY - badgeR;
+            const float circleBoxH = badgeR * 2.0f;
+            prim::LabelInBox(leftCX, circleBoxY, circleBoxH, badgeR * 1.75f, leftBuf,
+                             2, 0.58f, 13.0f, 22.0f, 0,
+                             WithAlpha(m_props.levelUpFlash ? th.textSuccess : th.textSelected, a));
 
-            prim::Label(rightCX + numShiftX, numY, badgeR * 1.75f, rightBuf,
-                        1, numScaleX * 0.96f, numScaleY * 0.96f, 0,
-                        WithAlpha(th.textCol, a));
+            prim::LabelInBox(rightCX, circleBoxY, circleBoxH, badgeR * 1.75f, rightBuf,
+                             2, 0.55f, 12.5f, 20.5f, 0,
+                             WithAlpha(th.textCol, a));
 
             const float subY = barY + barH + 3.2f * sy;
             if (!m_props.captionGame.empty() && m_props.levelUpAlpha > 0.05f) {
-                prim::Label(cx, subY, trackW, m_props.captionGame.c_str(),
-                            1, th.fontBadgeX * 1.00f * xScale, th.fontBadgeY * 1.00f * sy, 0,
-                            WithAlpha(th.textSuccess, a * std::clamp(m_props.levelUpAlpha, 0.0f, 1.0f)));
+                prim::LabelInBox(cx, subY, 12.0f * sy, trackW, m_props.captionGame.c_str(),
+                                 2, 0.58f, 13.0f, 19.0f, 0,
+                                 WithAlpha(th.textSuccess, a * std::clamp(m_props.levelUpAlpha, 0.0f, 1.0f)));
             } else if (!m_props.centerTextGame.empty()) {
-                prim::Label(cx, subY, trackW, m_props.centerTextGame.c_str(),
-                            1, th.fontBadgeX * 0.94f * xScale, th.fontBadgeY * 0.94f * sy, 0,
-                            WithAlpha(th.textNormal, a * 0.92f));
+                prim::LabelInBox(cx, subY, 11.0f * sy, trackW, m_props.centerTextGame.c_str(),
+                                 2, 0.54f, 12.5f, 18.0f, 0,
+                                 WithAlpha(th.textNormal, a * 0.94f));
             }
         }
 
@@ -2413,9 +2415,9 @@ public:
             const float px = cx + pop.offsetX640 * xScale;
             const float py = (barY + barH + 24.5f * sy) - t * 8.5f * sy;
 
-            prim::Label(px, py, 72.0f * xScale, pop.textGame.c_str(),
-                        1, th.fontBadgeX * 1.06f * xScale, th.fontBadgeY * 1.06f * sy, 0,
-                        WithAlpha(pop.color, popA));
+            prim::LabelInBox(px, py, 12.0f * sy, 76.0f * xScale, pop.textGame.c_str(),
+                             2, 0.60f, 13.5f, 20.0f, 0,
+                             WithAlpha(pop.color, popA));
         }
     }
 
@@ -3208,7 +3210,7 @@ public:
             if (hasSelect) {
                 PushHint(modbus::HINT_ACCEPT, modbus::VectorIcon::KeyEnter, "Enter / F", "Выбрать", "Select");
             }
-            PushHint(modbus::HINT_BACK, modbus::VectorIcon::KeyBack, "Back / ПКМ", "Назад", "Back");
+            PushHint(modbus::HINT_BACK, modbus::VectorIcon::KeyBack, Loc("Back / ПКМ", "Back / RMB").c_str(), "Назад", "Back");
             return;
         }
         const auto m = ComputeMenuShellMetrics(false, false);

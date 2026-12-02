@@ -1646,15 +1646,20 @@ void __cdecl ApiRequestCursor(bool show) {
 }
 
 void __cdecl ApiPushHintPill(int32_t actionId, uint8_t iconId, const char* keyTextUtf8, const char* labelUtf8) {
+    const std::string kStr = keyTextUtf8 ? keyTextUtf8 : "";
+    const std::string lStr = labelUtf8 ? labelUtf8 : "";
     for (auto& existing : g_curHints) {
-        if (actionId != modbus::HINT_NONE && existing.actionId == actionId) {
+        bool same = (actionId != modbus::HINT_NONE && existing.actionId == actionId) ||
+                    (actionId == modbus::HINT_NONE && existing.actionId == modbus::HINT_NONE &&
+                     existing.iconId == iconId && existing.keyText == kStr);
+        if (same) {
             existing.iconId  = iconId;
-            existing.keyText = keyTextUtf8 ? keyTextUtf8 : "";
-            existing.label   = labelUtf8 ? labelUtf8 : "";
+            existing.keyText = kStr;
+            existing.label   = lStr;
             return;
         }
     }
-    g_curHints.push_back({actionId, iconId, keyTextUtf8 ? keyTextUtf8 : "", labelUtf8 ? labelUtf8 : ""});
+    g_curHints.push_back({actionId, iconId, kStr, lStr});
 }
 
 bool __cdecl ApiConsumeHintClick(int32_t actionId) {

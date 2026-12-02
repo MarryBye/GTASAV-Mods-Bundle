@@ -1,90 +1,116 @@
-# GTA San Andreas — Modular GTA 5 Style Expansion Suite (8 ASI Plugins)
+# GTASAV-Mods-Bundle
 
-A modular suite of **8 C++20 ASI plugins** for **GTA San Andreas 1.0 US (Hoodlum)** that brings core **GTA 5 / GTA Online** and **ETS 2** gameplay mechanics into classic GTA SA while staying authentic to the vanilla aesthetic — with **zero third-party mod dependencies** beyond **Ultimate ASI Loader**.
+A modular pack of **8 C++20 32-bit ASI plugins** for **GTA San Andreas 1.0 US (Hoodlum)**. It brings GTA V / GTA Online mechanics, ETS 2-style vehicle wear, and a full Dear ImGui UI overhaul to GTA SA while keeping the classic dark San Andreas look.
 
-Install **only the modules you want** — every plugin automatically discovers and integrates with the others at runtime via the shared C-ABI service bus (`mod_bus.hpp`), with zero load-order dependencies.
-
----
-
-## Requirements & Compatibility
-
-### Requirements
-- **GTA San Andreas 1.0 US (Hoodlum)**
-- **Ultimate ASI Loader** (and optionally **ModLoader** for easy folder-based installation)
-- **No other mod dependencies** (no CLEO, no MoonLoader, no external SDK runtimes required).
-
-### Supported & Tested Mods
-All plugins are designed to work cleanly alongside:
-- **SilentPatch**
-- **GTA SA COOP (`Karimov-Akbar/sa-coop`)** — both Singleplayer and Co-op supported
-- **Widescreen Fix** (latest version)
-- **Proper Shaders**
-- **Proper Vehicle Damage**
-- **ModelExtras**
-- **MSKL Russificator** (and SanLtd Russian font tables, alongside full English support)
+The only requirement is **Ultimate ASI Loader** (no CLEO, no MoonLoader, no external runtimes). You can install the whole bundle or only the plugins you want — every module detects the others automatically at runtime through a shared bus (`mod_bus.hpp`).
 
 ---
 
-## Modular Structure
+## Screenshots
 
-| Module | Folder in `modloader/` | Description |
+| Main Menu (SA-COOP Multiplayer) | ModLoader Integration |
+|---|---|
+| ![SA-COOP Tab](screenshots/menu-sacoop.png) | ![ModLoader Tab](screenshots/menu-modloader.png) |
+
+| Redefine Controls | Multi-Language & GXT Switching |
+|---|---|
+| ![Controls](screenshots/menu-controls.png) | ![Languages](screenshots/menu-language.png) |
+
+| HUD, Radar & Subtitles | Inline Keycap Icons in Tutorials |
+|---|---|
+| ![HUD](screenshots/hud-overview.png) | ![Keycap Icons](screenshots/hud-keycap-tutorial.png) |
+
+| Weapon Wheel & Stats | 90s Mobile Phone Hub |
+|---|---|
+| ![Weapon Wheel](screenshots/weapon-wheel.png) | ![Phone](screenshots/phone-hub.png) |
+
+| Vehicle Workshop & Wear | Performance Preview & 3D Camera |
+|---|---|
+| ![Workshop](screenshots/workshop-main.png) | ![Engine Upgrade](screenshots/workshop-engine.png) |
+
+| Ammu-Nation Store | Weapon Attachments & Stats |
+|---|---|
+| ![Ammu-Nation](screenshots/ammu-categories.png) | ![Weapon Attachments](screenshots/ammu-barrel.png) |
+
+---
+
+## Key Features
+
+- **Full Dear ImGui (DX9) + Unicode TTF UI Overhaul:** Replaces vanilla RenderWare menus, main/pause screens, loading screens, HUD, radar frame, subtitles, mission banners, timers/counters, help boxes, and shop menus with crisp ImGui rendering.
+- **Custom Fonts:** Includes built-in font presets plus live loading of custom `.ttf` / `.otf` files dropped into `fonts/`, switchable right from `Options -> Display -> UI Font` or `GTA5UIKit.ini`.
+- **Automatic Multi-Language & `.gxt` Support:** Reads all `.gxt` files in the game's `text/` folder (English, Russian MSKL/CP1251, Spanish, French, German, Italian, etc.), syncs mod translations from `lang/*.ini` automatically, and lets you add new language files on the fly.
+- **Inline Vector Keycap & Mouse Icons:** Replaces GTA SA's raw `~k~~ACTION~` control names inside tutorial/help notifications with clean inline keycap pills and mouse icons across all `.gxt` languages.
+- **Unified Mouse & Keyboard Controls:** Consistent navigation everywhere — `W`/`S`, arrows, or mouse wheel to scroll; `A`/`D` or left/right arrows to change values; `Q`/`E` to switch tabs/pages; `LMB`/`F`/`Enter` to select; `RMB`/`Backspace`/`Esc` to go back; clickable bottom hint pills.
+- **Interactive 3D Shop Cameras:** Hold `LMB` outside the menu to orbit the camera (or rotate the 3D weapon model in Ammu-Nation), use mouse wheel to zoom, and press `C` to reset — works in workshops, dealerships, Ammu-Nation, clothing stores, barbers, and tattoo parlors.
+- **Singleplayer & SA-COOP Ready:** Works in both singleplayer (clean New Game and `GTASAsf1..8` save slots without modifying `.b` files) and **SA-COOP** (isolated per-player profiles `*_coop_<Nick>.ini`, no slow-motion in weapon wheel/menus, input and entity guards).
+
+---
+
+## Modules
+
+| Plugin | Folder | What it does |
 |---|---|---|
-| **A. [GTA5UIKit](ModDev_UIKit/README.md)** | `GTA5UIKit/` | Shared React-style dumb-component UI Kit (`ThemeTokens` → `ui::prim::*` → `ui::widget::*` → `ListMenu`, `Grid`, `ColorGrid`, `StatsCard`, `PhoneFrame`, titled `HelpToast`, `TextInputModal`, `RadialWheel`, `RankBarHUD`, and dedicated Frontend Menu components `MenuTopBar`/`MenuOptionList`/`MenuInfoCard`/`MenuConfirmModal`/`MenuFooterBar`) + inter-mod service bus (`mod_bus.hpp`) & reusable third-party integration modules (`ModDev_Common/integrations/`) + **complete visual restyling of vanilla GTA SA menus & notifications**: barber shops, tattoo parlors, gyms, betting shops, color grids, and **all top-left notifications, prompts & story phone calls** (`CHud::DrawHelpText`) in one unified style without altering vanilla gameplay logic. |
-| **B. [GTA5ModernMenu](ModDev_ModernMenu/README.md)** | `GTA5ModernMenu/` | **Modernized Frontend Main Menu & Pause Menu:** Hybrid Definitive Edition + GTA V top-tab navigation (`Main Menu`/`Start Game`/`Multiplayer`/`Mods`/`Options`/`Quit` before starting, `Pause`/`Map`/`Game`/`Stats`/`Brief`/`Mods`/`Options`/`Quit` in-game via `Q`/`E` or mouse click), full **ModLoader** integration (`Mods` tab + modernized `Mod Configuration`, `Modifications`, and per-mod `Enabled`/`Priority` screens with live `modloader.ini` status), modernized scrollable **Redefine Controls** (`Foot` & `Vehicle` with clickable right-card `Primary`/`Secondary`/`Mouse`/`Clear` slots + `Space`/`Delete` shortcuts), full **Widescreen Fix** integration (`30..240 FPS` Frame Limiter, `Cutscene Borders`, MSKL Russian & English localization, fullscreen stability guard), deep **SA-COOP** integration (suppresses startup popup, dedicated Main-Menu `Multiplayer` tab with `coop.ini` editor & working Host/Join launch, dark UI Kit restyling of SA-COOP windows, and mid-session save/load lock), live Player Overview card, scrollable Stats with progress bars, Brief history, Save/Load/Delete slot previews, interactive sliders, centered modals, and framed native Interactive Map. |
-| **C. [GTA5Progression](ModDev_Progression/README.md)** | `GTA5Progression/` | **GTA Online-style Rank & XP Progression (Rank 1–25 unlocks):** Dynamic top-center XP bar (`ui::RankBarHUD`) with current/next rank circles, animated green XP surge, rising `+X XP` popups, and Rank-Up notifications; hostile-only combat XP (enemy gangs, Mafia, Police/SWAT/FBI/Army, mission targets + headshot bonus; civilians & allies excluded), scaling mission XP, gang territories, wanted escapes, stunts & collectibles; tightly integrated rank unlocks across Workshops, Dealerships, Ammu-Nation, Restaurants, Clothing Chains, plus a **Rank & Unlocks** app inside `GTA5Phone`. |
-| **D. [GTA5AmmuNation](ModDev_GTA5Weapons/README.md)** | `GTA5AmmuNation/` | GTA 5-style weapon customization in Ammu-Nation (silencer, compensator, extended/drum magazines, optics with smooth RMB zoom, tactical grip, heavy barrel, 3D laser sight, optional 3D weapon attachments), custom synthesized audio (`bass.dll`), **multi-weapon storage per category**, and an **8-sector Weapon Wheel** (`Mouse Wheel` / `TAB`, **no slow-motion** for 100% SA-COOP safety). When `GTA5Inventory` is installed, you can also buy **spare body armor** directly inside Ammu-Nation. |
-| **E. [GTA5GarageAndTuning](ModDev_GTA5Garage/README.md)** | `GTA5GarageAndTuning/` | Deep performance & visual tuning across all 5 workshops, **10 personal vehicles**, road-network **Mechanic delivery** (`F6` standalone or via Phone), an **ETS 2-style component wear & servicing system** (engine, transmission, brakes, tires, suspension, chassis degradation with red loss bars on the stats card, expensive workshop servicing, heavy wear from crashes & explosions), and **official dealerships in all 3 cities** with classic red entry markers (Coutt & Schutz LS, Wang Cars SF, Auto Bahn LV) + online car purchasing via Phone. |
-| **F. [GTA5Inventory](ModDev_Inventory/README.md)** | `GTA5Inventory/` | **Takeaway restaurants** (Burger Shot, Cluckin' Bell, Well Stacked Pizza, diners): buy snacks & meals **into your pocket** up to carry limits (P's & Q's, EgoChaser, Meteorite, Sprunk, signature meals, healthy salad) + **spare body armor** (4 classes). Standalone `F7` menu (automatically hidden and embedded inside `GTA5Phone` when installed). |
-| **G. [GTA5Phone](ModDev_Phone/README.md)** | `GTA5Phone/` | Authentic 1990s keypad **Phone (`F6`)** with a modular addon hub architecture, unified **Mouse Wheel / LMB / RMB / WASD / Arrow** controls (with full CJ movement & combat lock), native handset animation (`0x0729`), automatic holstering under gunfire, and **Phone Settings** (4 retro LCD themes, 4 synthesized ringtones, keypad beeps, silent mode, animation toggle, auto-outfit rules). Unifies **Contacts** (Mechanic, "Old Friend" removing up to 3 wanted stars every 10 min with shared SA-COOP cooldown, Insurance, EMS), **Food & Armor**, **CJ Wardrobe** (part-by-part dressing + 8 auto-equip outfits + restyled clothing stores), **Online Dealership**, and quick launch of the **SA-COOP Player List** (`F2`). |
-| **H. [GTA5EarlyUnlock](ModDev_EarlyUnlock/README.md)** | `GTA5EarlyUnlock/` | Standalone early-game unlocker opening all workshops, dealerships, Ammu-Nation stores, clothing stores, barber shops, tattoo parlors, gyms, and diners from the very start of the game, with duplicate-free radar icons. |
+| **GTA5UIKit.asi** | `ModDev_UIKit/` | Core ImGui DX9 host, Unicode font loader, language/GXT manager, shared component kit, HUD/radar/subtitle overhaul, and restyling of vanilla GTA SA menus (barbers, tattoos, gyms, betting) and top-left help notifications. |
+| **GTA5ModernMenu.asi** | `ModDev_ModernMenu/` | Modernized Main Menu and Pause Menu with top tabs (`Q`/`E` or mouse), live Player Overview, scrollable Stats/Brief/Saves/Controls, framed native Interactive Map, and built-in `Mods` (ModLoader) and `Multiplayer` (SA-COOP) tabs. |
+| **GTA5Progression.asi** | `ModDev_Progression/` | Rank 1–25 XP system with top-center XP bar, rising `+XP` popups, hostile-only combat XP (plus missions, territories, wanted escapes, stunts, collectibles), and rank-gated unlocks across shops and the phone. |
+| **GTA5AmmuNation.asi** | `ModDev_GTA5Weapons/` | Revamped Ammu-Nation with weapon attachments (suppressor, compensator, extended/drum mags, reflex/scope optics with RMB zoom, foregrip, heavy barrel, 3D laser sight), optional 3D weapon parts, custom audio (`bass.dll` optional), multi-weapon inventory per slot, and an 8-sector Weapon Wheel (`TAB` / Mouse Wheel, no slow-mo). |
+| **GTA5GarageAndTuning.asi** | `ModDev_GTA5Garage/` | Performance and visual tuning across all 5 workshops for any land vehicle (including bikes and lowrider/tuner shops), 10 personal vehicles with safehouse persistence, mechanic delivery, insurance, ETS 2-style mechanical wear and servicing, and dealerships in LS, SF, and LV. |
+| **GTA5Inventory.asi** | `ModDev_Inventory/` | Takeaway snacks and meals from Burger Shot, Cluckin' Bell, Well Stacked Pizza, and diners stored in pocket inventory, plus 4 tiers of spare body armor (also buyable in Ammu-Nation). Uses `F7` standalone or embeds into the Phone. |
+| **GTA5Phone.asi** | `ModDev_Phone/` | 1990s mobile phone (`F6`) with 4 LCD themes, ringtones, silent mode, and handset animation. Connects Contacts (Mechanic, Wanted-level removal, Insurance, EMS), Food & Armor, CJ Wardrobe (8 auto-equip outfits + restyled clothing stores), Online Dealership, Arsenal, Rank & Unlocks, and SA-COOP Player List (`F2`). |
+| **GTA5EarlyUnlock.asi** | `ModDev_EarlyUnlock/` | Opens all mod shops, dealerships, Ammu-Nation branches, clothing shops, barbers, tattoo parlors, gyms, and restaurants from the start of a new game, with mission-safety guards and duplicate-free radar blips. |
 
 ---
 
-## GTA SA COOP Compatibility (`Karimov-Akbar/sa-coop`)
+## Compatibility & Integrations
 
-- **Isolated per-player profiles:** In singleplayer (and for the Host on save slots `1..8`), progress is tied to `GTASAsf1..8.b`. Joining SA-COOP players automatically get an isolated profile `*_coop_<NicknameFromCoopIni>.ini` (or `[Coop] ProfileName=` in `GTA5UIKit.ini`) inside `Documents\GTA San Andreas User Files\GTA5*Saves\`. Every player has their own 10 personal vehicles, weapon attachments, pocket snacks/armor, wardrobe items, and 8 outfits.
-- **Co-op safety guards:** Input protection when SA-COOP overlays/chat (`F9`, `F2`, `F4`, `T`) are open, `DELETE_CAR` guard while another player is driving, `CClothes::RebuildPlayer` guard for custom `F4` skins, zero slow-motion in the weapon wheel, and a shared 10-minute cooldown for the "Old Friend" wanted-level contact.
+Built and tested for **GTA San Andreas 1.0 US (Hoodlum)** alongside:
+
+- **[SA-COOP](https://github.com/Karimov-Akbar/sa-coop)** — Dedicated `Multiplayer` tab in the main menu (`coop.ini` editor, Host/Join launch, startup popup suppression, dark UI styling for SA-COOP windows, mid-session save/load lock, per-player save isolation, shared cooldowns).
+- **[ModLoader](https://github.com/thelink2012/modloader)** — Dedicated `Mods` tab in the main/pause menu with live `modloader.ini` config, per-mod enable/disable toggles, and priority controls.
+- **[Widescreen Fix](https://github.com/ThirteenAG/WidescreenFixesPack)** — Aspect-ratio scaling sync, `30–240 FPS` Frame Limiter and `Cutscene Borders` controls inside `Options -> Display`.
+- **[SilentPatch](https://github.com/CookiePLMonster/SilentPatch)** — Safe chained hooks with no address conflicts.
+- **Proper Shaders / DXVK** — Full RenderWare 3.6 render-state guards and clean D3D9 device reset handling.
+- **ModelExtras & Limit Adjusters** — Relocated handling table and extended model-info support.
+- **MSKL / SanLtd & Standard `.gxt` Translations** — Full Unicode decoding for Russian (MSKL + CP1251) and official Western `.gxt` tables (English, Spanish, French, German, Italian).
 
 ---
 
-## Quick Install
+## Installation
 
-Extract the desired module folders directly into `Grand Theft Auto San Andreas\modloader\`:
-```text
-Grand Theft Auto San Andreas/
-└── modloader/
-    ├── GTA5UIKit/
-    ├── GTA5ModernMenu/
-    ├── GTA5Progression/
-    ├── GTA5AmmuNation/
-    ├── GTA5GarageAndTuning/
-    ├── GTA5Inventory/
-    ├── GTA5Phone/
-    └── GTA5EarlyUnlock/
-```
-
-All settings (language `rus`/`eng` with full **MSKL Russificator** & English support, UI scale, speed units `mph`/`kmh`, keybinds, prices, wear & servicing multipliers, SA-COOP player-list hotkey, vanilla menu restyling toggles) are configurable in each module's `.ini` file.
+1. Make sure you have **GTA San Andreas 1.0 US (Hoodlum)** and **Ultimate ASI Loader** (with **ModLoader** recommended).
+2. Copy the `GTASAV` folder from `dist/GTASAV/` (or the latest GitHub Release archive) into your `Grand Theft Auto San Andreas/modloader/` folder:
+   ```text
+   Grand Theft Auto San Andreas/
+   └── modloader/
+       └── GTASAV/
+           ├── GTA5UIKit.asi
+           ├── GTA5ModernMenu.asi
+           ├── GTA5Progression.asi
+           ├── GTA5AmmuNation.asi
+           ├── GTA5GarageAndTuning.asi
+           ├── GTA5Inventory.asi
+           ├── GTA5Phone.asi
+           ├── GTA5EarlyUnlock.asi
+           ├── fonts/
+           ├── lang/
+           └── *.ini
+   ```
+3. *(Optional)* Drop any `.ttf` or `.otf` font files into `modloader/GTASAV/fonts/` and select them in-game under `Options -> Display -> UI Font`.
+4. *(Optional)* Add or edit translations in `modloader/GTASAV/lang/*.ini`.
 
 ---
 
 ## Building from Source
 
-Requires 32-bit MinGW-w64 (`pacman -S mingw-w64-i686-gcc` in MSYS2).
+Requires 32-bit MinGW-w64 (`pacman -S mingw-w64-i686-gcc` in MSYS2):
 
-1. *(Optional, for automatic `modloader` deployment)* Copy `local.config.example.ps1` to `local.config.ps1` and set `$GameDir` to your GTA San Andreas directory. You can also set the `GTASA_DIR` environment variable or pass `-GameDir`.
-2. Build all 8 plugins:
 ```powershell
-# Compile all 8 .asi plugins, auto-deploy to modloader, and package release ZIPs in dist\
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build-all.ps1
+# Compile all 8 plugins into dist\GTASAV\
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-all.ps1 -OverwriteIni
 
-# Fast compile & deploy to modloader without zipping
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build-all.ps1 -SkipZip
-
-# Compile & package ZIPs only (skip modloader deployment)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build-all.ps1 -NoDeploy
+# Build only specific modules
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-all.ps1 -Only GTA5UIKit,GTA5ModernMenu
 ```
-
-For full releases, `publish-release.ps1` automates the entire pipeline in one command: build → auto-deploy to `modloader` → `git push` → publish GitHub Release.
 
 ---
 

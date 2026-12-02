@@ -342,15 +342,15 @@ void RenderModernPlayerHud() {
                   static_cast<unsigned>(sa::GetClockHours()),
                   static_cast<unsigned>(sa::GetClockMinutes()));
 
-    const float cashPx    = std::clamp(17.5f * sy * 0.56f, 15.0f, 24.0f);
-    const float clockPx   = std::clamp(13.5f * sy * 0.56f, 12.0f, 18.0f);
-    const float clkIconSz = std::clamp(clockPx * 0.86f, 11.0f, 16.0f);
-    const float pillPadX  = 10.0f;
-    const float pillPadY  = 6.0f;
-    const float divGap    = 9.0f;
+    const float cashPx    = std::clamp(18.5f * sy * 0.56f, 16.0f, 25.0f);
+    const float clockPx   = std::clamp(16.0f * sy * 0.56f, 14.5f, 21.0f);
+    const float clkIconSz = std::clamp(clockPx * 0.88f, 12.5f, 18.0f);
+    const float pillPadX  = 11.0f;
+    const float pillPadY  = 6.5f;
+    const float divGap    = 9.5f;
 
     const float cashW  = api->measureTextWidth(cashStr.c_str(), static_cast<uint8_t>(modbus::FontRole::Bold), cashPx);
-    const float clockW = api->measureTextWidth(clockBuf,        static_cast<uint8_t>(modbus::FontRole::Mono), clockPx);
+    const float clockW = api->measureTextWidth(clockBuf,        static_cast<uint8_t>(modbus::FontRole::Bold), clockPx);
     const float topPillH = std::max(cashPx, clockPx) + pillPadY * 2.0f;
     const float topPillW = pillPadX + cashW + divGap * 2.0f + 1.0f + clkIconSz + 5.0f + clockW + pillPadX;
     const float topPillX = rx - topPillW;
@@ -358,8 +358,8 @@ void RenderModernPlayerHud() {
     api->drawRect(topPillX, curY, topPillW, topPillH, PackRgba(9, 10, 14, 206), 5.0f);
     api->drawBorder(topPillX, curY, topPillW, topPillH, 1.0f, PackRgba(185, 188, 198, 125), 5.0f);
 
-    // Cash on left of pill
-    api->drawText(topPillX + pillPadX, curY + (topPillH - cashPx) * 0.48f, cashW + 8.0f, cashStr.c_str(),
+    // Cash on left of pill (bold, vertically centered)
+    api->drawText(topPillX + pillPadX, curY + (topPillH - cashPx) * 0.50f, cashW + 8.0f, cashStr.c_str(),
                   static_cast<uint8_t>(modbus::FontRole::Bold), cashPx, 1,
                   (money >= 0) ? PackRgba(106, 226, 124, 255) : PackRgba(238, 86, 86, 255), true);
 
@@ -367,12 +367,12 @@ void RenderModernPlayerHud() {
     const float divX = topPillX + pillPadX + cashW + divGap;
     api->drawLine(divX, curY + 5.0f, divX, curY + topPillH - 5.0f, 1.0f, PackRgba(185, 190, 202, 72));
 
-    // Clock icon + time on right of pill
+    // Clock icon + time on right of pill (bold, vertically centered)
     const float clkIconCx = divX + divGap + clkIconSz * 0.5f;
     api->drawVectorIcon(static_cast<uint8_t>(modbus::VectorIcon::Clock), clkIconCx, curY + topPillH * 0.5f,
-                        clkIconSz, PackRgba(195, 200, 212, 225));
-    api->drawText(rx - pillPadX, curY + (topPillH - clockPx) * 0.48f, clockW + 6.0f, clockBuf,
-                  static_cast<uint8_t>(modbus::FontRole::Mono), clockPx, 2, PackRgba(232, 235, 242, 248), true);
+                        clkIconSz, PackRgba(205, 210, 222, 235));
+    api->drawText(rx - pillPadX, curY + (topPillH - clockPx) * 0.50f, clockW + 6.0f, clockBuf,
+                  static_cast<uint8_t>(modbus::FontRole::Bold), clockPx, 2, PackRgba(238, 240, 246, 252), true);
 
     curY += topPillH + 6.0f;
 
@@ -400,9 +400,9 @@ void RenderModernPlayerHud() {
     }
 
     const float iconSize = std::clamp(30.0f * sy * 0.60f, 28.0f, 44.0f);
-    const float ammoPx   = std::clamp(15.0f * sy * 0.56f, 13.5f, 20.0f);
-    const float chipPadX = 8.0f;
-    const float chipPadY = 4.0f;
+    const float ammoPx   = std::clamp(16.5f * sy * 0.56f, 15.0f, 22.0f);
+    const float chipPadX = 9.0f;
+    const float chipPadY = 4.5f;
     const float chipH    = iconSize + chipPadY * 2.0f;
     const float ammoW    = hasAmmo ? api->measureTextWidth(ammoBuf, static_cast<uint8_t>(modbus::FontRole::Bold), ammoPx) : 0.0f;
     const float chipW    = hasAmmo
@@ -418,7 +418,7 @@ void RenderModernPlayerHud() {
                            PackRgba(255, 255, 255, 250), 2.0f);
     }
     if (hasAmmo) {
-        api->drawText(rx - chipPadX, curY + (chipH - ammoPx) * 0.48f, ammoW + 8.0f, ammoBuf,
+        api->drawText(rx - chipPadX, curY + (chipH - ammoPx) * 0.50f, ammoW + 8.0f, ammoBuf,
                       static_cast<uint8_t>(modbus::FontRole::Bold), ammoPx, 2, PackRgba(248, 248, 252, 255), true);
     }
 

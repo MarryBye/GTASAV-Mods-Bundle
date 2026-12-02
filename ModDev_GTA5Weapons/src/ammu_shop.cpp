@@ -735,13 +735,13 @@ std::string SlotActiveSummary(const wdata::WeaponLoadout& L, ModSlot slot) {
 
 std::string ModSlotTitle(ModSlot slot) {
     switch (slot) {
-        case ModSlot::Muzzle:   return ui::Loc("НАДУЛЬНИК", "MUZZLE");
-        case ModSlot::Magazine: return ui::Loc("МАГАЗИН", "MAGAZINE");
-        case ModSlot::Scope:    return ui::Loc("ПРИЦЕЛ", "OPTICS");
-        case ModSlot::Grip:     return ui::Loc("РУКОЯТЬ", "FOREGRIP");
-        case ModSlot::Barrel:   return ui::Loc("СТВОЛ", "BARREL");
-        case ModSlot::Laser:    return ui::Loc("ЛЦУ", "LASER");
-        default:                return ui::Loc("МОДУЛИ", "MODS");
+        case ModSlot::Muzzle:   return ui::Loc("Надульник", "Muzzle");
+        case ModSlot::Magazine: return ui::Loc("Магазин",   "Magazine");
+        case ModSlot::Scope:    return ui::Loc("Прицел",    "Optics");
+        case ModSlot::Grip:     return ui::Loc("Рукоять",   "Foregrip");
+        case ModSlot::Barrel:   return ui::Loc("Ствол",     "Barrel");
+        case ModSlot::Laser:    return ui::Loc("ЛЦУ",       "Laser");
+        default:                return ui::Loc("Модули",    "Mods");
     }
 }
 
@@ -1065,7 +1065,6 @@ void Render2D() {
             .SetColumns(ui::Loc("ОРУЖИЕ", "WEAPON"), ui::Loc("ЦЕНА", "STATUS"))
             .SetFooter(ui::StandardFooter("Выбрать", "Select", "Назад", "Back", "ЛКМ Вращ., Колесо Зум", "LMB Rotate, Wheel Zoom"))
             .SetSelected(g_weapCursor);
-        ui::PushStandardHints("Выбрать", "Select", "Назад", "Back", true, false, false);
 
         for (const auto* def : g_catWeapons) {
             std::string left = ui::Loc(def->nameRus, def->nameEng);
@@ -1086,7 +1085,6 @@ void Render2D() {
             .SetColumns(ui::Loc("МОДУЛИ И ПАТРОНЫ", "MODS & AMMO"), ui::Loc("СТАТУС", "STATUS"))
             .SetFooter(ui::StandardFooter("Выбрать", "Select", "Назад", "Back", "ЛКМ Вращ., Колесо Зум", "LMB Rotate, Wheel Zoom"))
             .SetSelected(g_modCursor);
-        ui::PushStandardHints("Выбрать", "Select", "Назад", "Back", true, false, false);
 
         int curAmmo = def ? wstore::Store().GetWeaponAmmo(ped, def) : 0;
         for (ModSlot slot : g_modSlots) {
@@ -1119,7 +1117,6 @@ void Render2D() {
             .SetColumns(ui::Loc("ВАРИАНТ", "PART"), ui::Loc("ЦЕНА", "PRICE"))
             .SetFooter(ui::StandardFooter("Установить", "Equip", "Назад", "Back", "ЛКМ Вращ., Колесо Зум", "LMB Rotate, Wheel Zoom"))
             .SetSelected(g_optCursor);
-        ui::PushStandardHints("Установить", "Equip", "Назад", "Back", true, false, false);
 
         for (const auto& opt : g_slotOptions) {
             if (opt.equipped) {

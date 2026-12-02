@@ -160,12 +160,34 @@ inline bool IsWordByte(uint8_t b) {
     return DecodeMsklHighByte(b) != 0;
 }
 
-// Decodes any GTA SA .gxt / MSKL / SanLtd / CP1251 / UTF-8 string into pure Unicode UTF-8!
+// Verified GTA SA 1.0 PC Western Font Table (0x80..0xB0) used by french.gxt, german.gxt, italian.gxt, spanish.gxt!
+// Verified byte-for-byte against actual .gxt entries (RESOLUCI<8F>N=Ó, AUFL<91>SUNG=Ö, Alem<98>n=á,
+// Fran<9C>ais=ç, Ingl<9E>s=é, Estad<A2>sticas=í, Configuraci<A6>n=ó, contr<A7>les=ô, Franz<A8>sisch=ö, Espa<AE>ol=ñ).
+inline uint32_t DecodeGtaWesternHighByte(uint8_t b) {
+    static constexpr uint16_t kWesternTable[0x31] = {
+        // 0x80..0x8F
+        0x00C0, 0x00C1, 0x00C2, 0x00C4, 0x00C6, 0x00C7, 0x00C8, 0x00C9, // À Á Â Ä Æ Ç È É
+        0x00CA, 0x00CB, 0x00CC, 0x00CD, 0x00CE, 0x00CF, 0x00D2, 0x00D3, // Ê Ë Ì Í Î Ï Ò Ó
+        // 0x90..0x9F
+        0x00D4, 0x00D6, 0x00D9, 0x00DA, 0x00DB, 0x00DC, 0x00DF, 0x00E0, // Ô Ö Ù Ú Û Ü ß à
+        0x00E1, 0x00E2, 0x00E4, 0x00E6, 0x00E7, 0x00E8, 0x00E9, 0x00EA, // á â ä æ ç è é ê
+        // 0xA0..0xAF
+        0x00EB, 0x00EC, 0x00ED, 0x00EE, 0x00EF, 0x00F2, 0x00F3, 0x00F4, // ë ì í î ï ò ó ô
+        0x00F6, 0x00F9, 0x00FA, 0x00FB, 0x00FC, 0x00D1, 0x00F1, 0x00BF, // ö ù ú û ü Ñ ñ ¿
+        // 0xB0
+        0x00A1                                                           // ¡
+    };
+    if (b >= 0x80u && b <= 0xB0u) {
+        return kWesternTable[b - 0x80u];
+    }
+    return static_cast<uint32_t>(b);
+}
+
+// Decodes any GTA SA .gxt / MSKL / SanLtd / CP1251 / Western GXT / UTF-8 string into pure Unicode UTF-8!
 // Preserves GTA color/control tokens (~r~, ~g~, ~y~, ~w~, ~n~, ~k~~...~).
-inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian = true) {
+inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian = false) {
     if (raw.empty()) return {};
 
-    // Fast path: pure ASCII? Check if any Cyrillic homoglyph or pass through
     bool hasHigh = false;
     int msklCount = 0;
     int cp1251Count = 0;
@@ -182,7 +204,7 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
         return std::string(raw);
     }
 
-    // Already valid UTF-8 (e.g. modern ui::Loc strings): return untouched!
+    // Already valid UTF-8 (e.g. modern ui::Loc / lang/*.ini strings): return untouched!
     if (HasValidMultiByteUtf8(raw)) {
         return std::string(raw);
     }
@@ -214,9 +236,9 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
         return out;
     }
 
-    // MSKL / SanLtd Russian .gxt decoding (word-aware so homoglyphs like 'Y'/'k' become 'У'/'к' inside
-    // Russian words while preserving ~r~ color tags and genuine English words like CJ/BMX/MP5!)
-    if (msklCount > 0) {
+    // MSKL / SanLtd Russian .gxt decoding (ONLY when active game text is Russian!
+    // Never run MSKL on Spanish/French/German/Italian .gxt which use the same 0x80..0xAF range for accents!)
+    if (preferRussian && msklCount > 0) {
         std::string out;
         out.reserve(raw.size() * 2);
         size_t i = 0;
@@ -236,7 +258,7 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
                 if (b < 0x80u) {
                     out.push_back(static_cast<char>(b));
                 } else {
-                    AppendUtf8(out, static_cast<uint32_t>(b));
+                    AppendUtf8(out, DecodeGtaWesternHighByte(b));
                 }
                 ++i;
                 continue;
@@ -280,11 +302,26 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
         return out;
     }
 
-    // Western Latin-1 / ISO-8859-1 fallback (French, German, Spanish, Italian .gxt)
+    // Official GTA SA Western glyph table (French, German, Spanish, Italian .gxt!)
     std::string out;
     out.reserve(raw.size() * 2);
-    for (size_t i = 0; i < raw.size(); ++i) {
-        AppendUtf8(out, static_cast<uint8_t>(raw[i]));
+    size_t i = 0;
+    while (i < raw.size()) {
+        if (raw[i] == '~') {
+            size_t end = raw.find('~', i + 1);
+            if (end != std::string_view::npos && (end - i) <= 32) {
+                out.append(raw.substr(i, end - i + 1));
+                i = end + 1;
+                continue;
+            }
+        }
+        uint8_t b = static_cast<uint8_t>(raw[i]);
+        if (b < 0x80u) {
+            out.push_back(static_cast<char>(b));
+        } else {
+            AppendUtf8(out, DecodeGtaWesternHighByte(b));
+        }
+        ++i;
     }
     return out;
 }

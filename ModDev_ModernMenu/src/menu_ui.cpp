@@ -353,8 +353,16 @@ std::string GetEntryDescription(uint8_t actionType, const std::string& gxtKey, i
     if (gxtKey == "FEO_AUD" || gxtKey == "FEA_AUD") return ui::Loc("Громкость радио и эффектов, выбор радиостанции и своей музыки.", "Radio and sound effect levels, radio station, and user tracks.");
     if (gxtKey == "FEO_DIS" || gxtKey == "FED_DIS") return ui::Loc("Яркость, радар, субтитры, разрешение и качество графики.", "Brightness, radar, subtitles, resolution, and visual quality.");
     if (gxtKey == "MOD_LANG") {
-        return ui::Loc("Язык интерфейса и строк модов. В режиме Авто автоматически подстраивается под язык игры (.gxt). Новые файлы lang\\*.ini подхватываются автоматически.",
-                       "Language for custom mod strings. Auto follows the active game language (.gxt). Drop new lang\\*.ini files to add languages automatically.");
+        return ui::Loc("Язык интерфейса и строк модов. В режиме Авто автоматически подстраивается под язык игры (.gxt). Новые файлы lang/*.ini подхватываются автоматически.",
+                       "Language for custom mod strings. Auto follows the active game language (.gxt). Drop new lang/*.ini files to add languages automatically.");
+    }
+    if (gxtKey == "MOD_FONT") {
+        return ui::Loc("Выбор шрифта интерфейса из встроенных пресетов или ваших TTF/OTF файлов в папке fonts/. Переключается мгновенно без перезапуска.",
+                       "Choose the UI font from built-in presets or your custom TTF/OTF files inside fonts/. Switches live without restarting.");
+    }
+    if (actionType == 252) {
+        return ui::Loc("Переключить язык игры (.gxt) и синхронизировать перевод интерфейса.",
+                       "Switch the active game text language (.gxt) and synchronize mod translations.");
     }
     if (gxtKey == "FEO_LAN" || gxtKey == "FEL_LAN" || gxtKey == "FEH_LAN") return ui::Loc("Выбор языка игровых текстов и субтитров.", "Select the game text and subtitle language.");
     if (gxtKey == "FED_ADV") return ui::Loc("Дальность прорисовки, лимит кадров, полосы в роликах, сглаживание и разрешение.", "Draw distance, frame limiter, cutscene borders, anti-aliasing, and resolution.");
@@ -1016,39 +1024,138 @@ void BuildPageEntries(uint8_t* mm, int8_t page, std::vector<ResolvedEntry>& outE
         outEntries.push_back(std::move(e));
     }
 
-    // On Options -> Language (page == 28), append dynamic Mod Localization selector (auto + all lang\*.ini files!)
-    if (page == 28) {
-        if (auto* api = modbus::GetImGui(); api && api->getLanguageCount && api->getLanguageInfo && api->getConfiguredLanguageCode) {
-            const int langCnt = api->getLanguageCount();
-            const char* cfgCode = api->getConfiguredLanguageCode();
-            std::string curName = ui::Loc("Авто (язык игры)", "Auto (Game Language)");
-            for (int li = 0; li < langCnt; ++li) {
-                char codeBuf[32] = {};
-                char nameBuf[64] = {};
-                if (api->getLanguageInfo(li, codeBuf, sizeof(codeBuf), nameBuf, sizeof(nameBuf))) {
-                    if (cfgCode && std::strcmp(codeBuf, cfgCode) == 0) {
-                        curName = nameBuf;
+    // On Options -> Display (page == 4), inject live UI Font selector (presets + fonts/*.ttf/*.otf!)
+    if (page == 4) {
+        if (auto* api = modbus::GetImGui(); api && api->getFontCount && api->getFontInfo && api->getActiveFontId) {
+            const int fontCnt = api->getFontCount();
+            const char* curId = api->getActiveFontId();
+            std::string curName = "Segoe UI Bold";
+            for (int fi = 0; fi < fontCnt; ++fi) {
+                char idBuf[96] = {};
+                char nmBuf[96] = {};
+                if (api->getFontInfo(fi, idBuf, sizeof(idBuf), nmBuf, sizeof(nmBuf))) {
+                    if (curId && _stricmp(idBuf, curId) == 0) {
+                        curName = nmBuf;
                         break;
                     }
                 }
             }
-            ResolvedEntry modLang{};
-            modLang.rawIndex          = -200;
-            modLang.actionType        = 250;
-            modLang.entryType         = 12;
-            modLang.gxtKey            = "MOD_LANG";
-            modLang.uiItem.labelGame  = ui::Loc("Язык модов", "Mod Localization");
-            modLang.uiItem.valueGame  = curName;
-            modLang.uiItem.valueColor = th.textSuccess;
-            modLang.uiItem.enabled    = true;
-            // Insert cleanly before "Back" if present
+            ResolvedEntry fontRow{};
+            fontRow.rawIndex          = -201;
+            fontRow.actionType        = 251;
+            fontRow.entryType         = 12;
+            fontRow.gxtKey            = "MOD_FONT";
+            fontRow.uiItem.labelGame  = ui::Loc("Шрифт интерфейса", "UI Font");
+            fontRow.uiItem.valueGame  = curName;
+            fontRow.uiItem.valueColor = th.textSelected;
+            fontRow.uiItem.enabled    = true;
             if (!outEntries.empty() && outEntries.back().uiItem.isBack) {
-                outEntries.insert(outEntries.end() - 1, std::move(modLang));
+                outEntries.insert(outEntries.end() - 1, std::move(fontRow));
             } else {
-                outEntries.push_back(std::move(modLang));
+                outEntries.push_back(std::move(fontRow));
             }
         }
     }
+
+    // On Options -> Language (page == 28), list ALL text/*.gxt files discovered in the game folder + Mod Localization!
+    if (page == 28) {
+        if (auto* api = modbus::GetImGui()) {
+            if (api->getGameGxtCount && api->getGameGxtInfo && api->getActiveGameGxt) {
+                const int gxtCnt = api->getGameGxtCount();
+                if (gxtCnt > 0) {
+                    ResolvedEntry backEntry{};
+                    bool hasBack = false;
+                    for (const auto& existing : outEntries) {
+                        if (existing.uiItem.isBack) {
+                            backEntry = existing;
+                            hasBack = true;
+                            break;
+                        }
+                    }
+                    outEntries.clear();
+                    const char* activeGxt = api->getActiveGameGxt();
+                    for (int gi = 0; gi < gxtCnt; ++gi) {
+                        char fileBuf[64] = {};
+                        char nameBuf[64] = {};
+                        if (api->getGameGxtInfo(gi, fileBuf, sizeof(fileBuf), nameBuf, sizeof(nameBuf))) {
+                            bool isAct = (activeGxt && _stricmp(activeGxt, fileBuf) == 0);
+                            ResolvedEntry ge{};
+                            ge.rawIndex          = -300 - gi;
+                            ge.actionType        = 252;
+                            ge.entryType         = 11;
+                            ge.gxtKey            = fileBuf;
+                            ge.uiItem.labelGame  = nameBuf;
+                            ge.uiItem.valueGame  = isAct ? ui::Loc("АКТИВЕН", "ACTIVE") : "";
+                            ge.uiItem.valueColor = isAct ? th.textSuccess : th.textCol;
+                            ge.uiItem.enabled    = true;
+                            outEntries.push_back(std::move(ge));
+                        }
+                    }
+                    if (hasBack) outEntries.push_back(std::move(backEntry));
+                }
+            }
+
+            if (api->getLanguageCount && api->getLanguageInfo && api->getConfiguredLanguageCode) {
+                const int langCnt = api->getLanguageCount();
+                const char* cfgCode = api->getConfiguredLanguageCode();
+                std::string curName = ui::Loc("Авто (язык игры)", "Auto (Game Language)");
+                for (int li = 0; li < langCnt; ++li) {
+                    char codeBuf[32] = {};
+                    char nameBuf[64] = {};
+                    if (api->getLanguageInfo(li, codeBuf, sizeof(codeBuf), nameBuf, sizeof(nameBuf))) {
+                        if (cfgCode && std::strcmp(codeBuf, cfgCode) == 0) {
+                            curName = nameBuf;
+                            break;
+                        }
+                    }
+                }
+                ResolvedEntry modLang{};
+                modLang.rawIndex          = -200;
+                modLang.actionType        = 250;
+                modLang.entryType         = 12;
+                modLang.gxtKey            = "MOD_LANG";
+                modLang.uiItem.labelGame  = ui::Loc("Язык модов", "Mod Localization");
+                modLang.uiItem.valueGame  = curName;
+                modLang.uiItem.valueColor = th.textSuccess;
+                modLang.uiItem.enabled    = true;
+                if (!outEntries.empty() && outEntries.back().uiItem.isBack) {
+                    outEntries.insert(outEntries.end() - 1, std::move(modLang));
+                } else {
+                    outEntries.push_back(std::move(modLang));
+                }
+            }
+        }
+    }
+}
+
+void CycleUiFont(int dir) {
+    auto* api = modbus::GetImGui();
+    if (!api || !api->getFontCount || !api->getFontInfo || !api->getActiveFontId || !api->setFontId) return;
+    int cnt = api->getFontCount();
+    if (cnt <= 1) return;
+    const char* cur = api->getActiveFontId();
+    int curIdx = 0;
+    for (int i = 0; i < cnt; ++i) {
+        char idBuf[96] = {};
+        if (api->getFontInfo(i, idBuf, sizeof(idBuf), nullptr, 0) && cur && _stricmp(idBuf, cur) == 0) {
+            curIdx = i;
+            break;
+        }
+    }
+    int nextIdx = (curIdx + (dir >= 0 ? 1 : -1) + cnt) % cnt;
+    char nextId[96] = {};
+    if (api->getFontInfo(nextIdx, nextId, sizeof(nextId), nullptr, 0)) {
+        api->setFontId(nextId, true);
+        sa::PlayFrontendSound(sa::SFX_SELECT);
+    }
+}
+
+void ActivateGameGxtEntry(const std::string& gxtFile) {
+    auto* api = modbus::GetImGui();
+    if (!api || !api->setGameGxt || gxtFile.empty()) return;
+    api->setGameGxt(gxtFile.c_str(), true);
+    ui::SyncFromSharedBus();
+    sa::PlayFrontendSound(sa::SFX_SELECT);
 }
 
 void CycleModLocalization(int dir) {
@@ -2808,6 +2915,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         const auto& cur = entries[selVisIdx];
         if (cur.actionType == 250 && (repLeft || repRight)) {
             CycleModLocalization(repRight ? 1 : -1);
+        } else if (cur.actionType == 251 && (repLeft || repRight)) {
+            CycleUiFont(repRight ? 1 : -1);
         } else if (cur.entryType == 12 && cur.uiItem.enabled && (repLeft || repRight)) {
             const int8_t dir = repRight ? 1 : -1;
             sdk::SelectedItem(mm) = cur.rawIndex;
@@ -2834,6 +2943,18 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             if (clicked.actionType == 250) {
                 sdk::SelectedItem(mm) = clicked.rawIndex;
                 CycleModLocalization(1);
+                commitPrevKeys();
+                return;
+            }
+            if (clicked.actionType == 251) {
+                sdk::SelectedItem(mm) = clicked.rawIndex;
+                CycleUiFont(1);
+                commitPrevKeys();
+                return;
+            }
+            if (clicked.actionType == 252) {
+                sdk::SelectedItem(mm) = clicked.rawIndex;
+                ActivateGameGxtEntry(clicked.gxtKey);
                 commitPrevKeys();
                 return;
             }
@@ -2882,6 +3003,16 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         if (cur.uiItem.enabled) {
             if (cur.actionType == 250) {
                 CycleModLocalization(1);
+                commitPrevKeys();
+                return;
+            }
+            if (cur.actionType == 251) {
+                CycleUiFont(1);
+                commitPrevKeys();
+                return;
+            }
+            if (cur.actionType == 252) {
+                ActivateGameGxtEntry(cur.gxtKey);
                 commitPrevKeys();
                 return;
             }

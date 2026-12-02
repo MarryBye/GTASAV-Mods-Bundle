@@ -21,6 +21,7 @@
 #include "integrations/sacoop.hpp"
 #include "integrations/widescreen_fix.hpp"
 #include "log.hpp"
+#include "memory.hpp"
 #include "mod_bus.hpp"
 #include "sa_sdk.hpp"
 
@@ -207,6 +208,197 @@ void ScanLanguageFiles() {
     modlog::Info("[ImGuiHost] Discovered %d language entries (lang\\*.ini scanned).", static_cast<int>(g_langPacks.size()));
 }
 
+// ============================================================================
+// Custom Font Picker (fonts\*.ttf/*.otf + Built-in Presets) & Game text\*.gxt
+// ============================================================================
+struct FontChoice {
+    std::string id;          // "preset:segoe" or "file:GTA Russian.ttf"
+    std::string displayName; // "Segoe UI Bold" or "GTA Russian"
+    std::string filePath;    // Full path if file:*, else empty
+    const char* winReg[6];
+    const char* winBold[6];
+    float       densityBoost = 1.15f;
+};
+
+struct GameGxtEntry {
+    std::string fileName;    // e.g. "american.gxt", "russian.gxt", "spanish.gxt"
+    std::string displayName; // e.g. "English", "Русский", "Español"
+    std::string langCode;    // e.g. "en", "ru", "es", "fr", "de", "it"
+    int8_t      nativeId;    // 0=EN, 1=FR, 2=DE, 3=IT, 4=ES, -1=custom (e.g. russian.gxt)
+};
+
+using FnOpenFile = int(__cdecl*)(const char*, const char*);
+FnOpenFile                g_origTextOpenFile   = nullptr;
+std::vector<FontChoice>   g_fonts;
+std::string               g_selectedFontId     = "preset:segoe";
+bool                      g_fontRebuildPending = false;
+std::vector<GameGxtEntry> g_gameGxts;
+std::string               g_overrideGxtFile;   // Non-empty when using russian.gxt or any custom text\*.gxt
+std::string               g_activeGxtFile      = "american.gxt";
+bool                      g_loadedGxtIsRussian = false;
+bool                      g_startupGxtPending  = false;
+std::string               g_startupGxtTarget;
+
+std::string GetGameRootDir() {
+    char exePath[MAX_PATH] = {};
+    DWORD len = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return "";
+    std::string s(exePath, len);
+    size_t sl = s.find_last_of("\\/");
+    return (sl != std::string::npos) ? s.substr(0, sl) : "";
+}
+
+int __cdecl HookedTextLoadOpenFile(const char* fileName, const char* mode) {
+    if (!g_overrideGxtFile.empty()) {
+        modlog::Info("[ImGuiHost] CText::Load redirecting '%s' -> '%s'.",
+                     fileName ? fileName : "", g_overrideGxtFile.c_str());
+        return g_origTextOpenFile ? g_origTextOpenFile(g_overrideGxtFile.c_str(), mode) : 0;
+    }
+    return g_origTextOpenFile ? g_origTextOpenFile(fileName, mode) : 0;
+}
+
+std::string NormalizeFontId(const char* raw) {
+    if (!raw || !raw[0]) return "preset:segoe";
+    std::string s = TrimStr(raw);
+    if (s.empty()) return "preset:segoe";
+    if (s.rfind("preset:", 0) == 0 || s.rfind("file:", 0) == 0) return s;
+    std::string low = ToLowerAscii(s);
+    if (low == "segoe" || low == "trebuchet" || low == "bahn" || low == "arial" || low == "tahoma") {
+        return "preset:" + low;
+    }
+    return "file:" + s;
+}
+
+void ScanAvailableFonts() {
+    g_fonts.clear();
+
+    // 1. Built-in modern bold system presets
+    g_fonts.push_back({"preset:segoe",     "Segoe UI Bold",  "",
+                       {"seguisb.ttf", "segoeuib.ttf", "trebucbd.ttf", "arialbd.ttf", nullptr},
+                       {"segoeuib.ttf", "trebucbd.ttf", "arialbd.ttf", nullptr}, 1.15f});
+    g_fonts.push_back({"preset:trebuchet", "Trebuchet Bold", "",
+                       {"trebucbd.ttf", "trebuc.ttf", "segoeuib.ttf", nullptr},
+                       {"trebucbd.ttf", "segoeuib.ttf", nullptr}, 1.14f});
+    g_fonts.push_back({"preset:bahn",      "Bahnschrift",    "",
+                       {"bahnschrift.ttf", "segoeuib.ttf", "arialbd.ttf", nullptr},
+                       {"bahnschrift.ttf", "segoeuib.ttf", nullptr}, 1.18f});
+    g_fonts.push_back({"preset:arial",     "Arial Bold",     "",
+                       {"arialbd.ttf", "arial.ttf", "segoeuib.ttf", nullptr},
+                       {"arialbd.ttf", "segoeuib.ttf", nullptr}, 1.12f});
+    g_fonts.push_back({"preset:tahoma",    "Tahoma Bold",    "",
+                       {"tahomabd.ttf", "tahoma.ttf", "segoeuib.ttf", nullptr},
+                       {"tahomabd.ttf", "segoeuib.ttf", nullptr}, 1.12f});
+
+    // 2. Scan <moduleDir>/fonts/*.ttf and *.otf dynamically!
+    if (!g_moduleDir.empty()) {
+        const std::string fontsDir = g_moduleDir + "\\fonts";
+        const char* patterns[2] = {"\\*.ttf", "\\*.otf"};
+        for (const char* pat : patterns) {
+            WIN32_FIND_DATAA fd{};
+            HANDLE hFind = FindFirstFileA((fontsDir + pat).c_str(), &fd);
+            if (hFind == INVALID_HANDLE_VALUE) continue;
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                std::string fname = fd.cFileName;
+                size_t dot = fname.rfind('.');
+                std::string stem = (dot != std::string::npos) ? fname.substr(0, dot) : fname;
+                FontChoice fc{};
+                fc.id           = "file:" + fname;
+                fc.displayName  = stem;
+                fc.filePath     = fontsDir + "\\" + fname;
+                fc.densityBoost = 1.12f;
+                g_fonts.push_back(std::move(fc));
+            } while (FindNextFileA(hFind, &fd));
+            FindClose(hFind);
+        }
+    }
+
+    // Validate selected font ID still exists (fallback to preset:segoe if deleted)
+    bool found = false;
+    for (const auto& f : g_fonts) {
+        if (_stricmp(f.id.c_str(), g_selectedFontId.c_str()) == 0) {
+            g_selectedFontId = f.id;
+            found = true;
+            break;
+        }
+    }
+    if (!found && !g_fonts.empty()) {
+        g_selectedFontId = g_fonts[0].id;
+    }
+    modlog::Info("[ImGuiHost] Discovered %d font option(s) (active='%s').",
+                 static_cast<int>(g_fonts.size()), g_selectedFontId.c_str());
+}
+
+void ScanGameGxtFiles() {
+    g_gameGxts.clear();
+    const std::string gameDir = GetGameRootDir();
+    if (gameDir.empty()) return;
+
+    struct KnownGxt {
+        const char* stem;
+        const char* nameUtf8;
+        const char* code;
+        int8_t      nativeId;
+        int         order;
+    };
+    static constexpr KnownGxt kKnown[] = {
+        {"american",  "English",    "en", 0, 0},
+        {"english",   "English",    "en", 0, 0},
+        {"russian",   "Русский",    "ru", -1, 1},
+        {"spanish",   "Español",    "es", 4, 2},
+        {"french",    "Français",   "fr", 1, 3},
+        {"german",    "Deutsch",    "de", 2, 4},
+        {"italian",   "Italiano",   "it", 3, 5},
+        {"ukrainian", "Українська", "uk", -1, 6},
+        {"polish",    "Polski",     "pl", -1, 7},
+        {"portuguese","Português",  "pt", -1, 8},
+        {"turkish",   "Türkçe",     "tr", -1, 9}
+    };
+
+    const std::string textDir = gameDir + "\\text";
+    WIN32_FIND_DATAA fd{};
+    HANDLE hFind = FindFirstFileA((textDir + "\\*.gxt").c_str(), &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        std::vector<std::pair<int, GameGxtEntry>> found;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::string fname = fd.cFileName;
+            std::string low   = ToLowerAscii(fname);
+            size_t dot        = low.rfind('.');
+            std::string stem  = (dot != std::string::npos) ? low.substr(0, dot) : low;
+
+            int order = 50;
+            GameGxtEntry ge{};
+            ge.fileName    = low;
+            ge.displayName = stem;
+            if (!ge.displayName.empty()) {
+                ge.displayName[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(ge.displayName[0])));
+            }
+            ge.langCode = stem.substr(0, 2);
+            ge.nativeId = -1;
+
+            for (const auto& k : kKnown) {
+                if (stem == k.stem) {
+                    ge.displayName = k.nameUtf8;
+                    ge.langCode    = k.code;
+                    ge.nativeId    = k.nativeId;
+                    order          = k.order;
+                    break;
+                }
+            }
+            found.push_back({order, std::move(ge)});
+        } while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+
+        std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) {
+            if (a.first != b.first) return a.first < b.first;
+            return a.second.fileName < b.second.fileName;
+        });
+        for (auto& p : found) g_gameGxts.push_back(std::move(p.second));
+    }
+    modlog::Info("[ImGuiHost] Discovered %d game text\\*.gxt file(s).", static_cast<int>(g_gameGxts.size()));
+}
+
 void ApplyResolvedLanguage(const std::string& resolved) {
     g_resolvedLang  = resolved.empty() ? "en" : resolved;
     g_activePackIdx = FindLangPackIdx(g_resolvedLang);
@@ -214,6 +406,7 @@ void ApplyResolvedLanguage(const std::string& resolved) {
 
     if (auto* bus = modbus::GetBus()) {
         bus->useRussian   = isRus;
+        bus->gxtIsRussian = g_loadedGxtIsRussian;
         bus->autoLanguage = (g_configuredLang == "auto");
         std::strncpy(bus->activeLangCode, g_resolvedLang.c_str(), sizeof(bus->activeLangCode) - 1);
         bus->activeLangCode[sizeof(bus->activeLangCode) - 1] = '\0';
@@ -225,13 +418,39 @@ void SyncLanguageWithGame(bool forceNow = false) {
     if (!forceNow && (now - g_lastLangSyncMs) < 350u) return;
     g_lastLangSyncMs = now;
 
+    // Detect active game .gxt filename & whether the loaded .gxt uses Russian encoding
+    g_loadedGxtIsRussian = sa::hud_raw::IsLoadedGxtRussian();
+    if (!g_overrideGxtFile.empty()) {
+        g_activeGxtFile = g_overrideGxtFile;
+    } else {
+        switch (sa::hud_raw::GetPrefsLanguage()) {
+            case 1:  g_activeGxtFile = "french.gxt";   break;
+            case 2:  g_activeGxtFile = "german.gxt";   break;
+            case 3:  g_activeGxtFile = "italian.gxt";  break;
+            case 4:  g_activeGxtFile = "spanish.gxt";  break;
+            default: g_activeGxtFile = "american.gxt"; break;
+        }
+    }
+
     if (g_configuredLang == "auto") {
-        std::string detected = sa::hud_raw::DetectGameGxtLanguageCode();
+        std::string detected;
+        if (!g_overrideGxtFile.empty()) {
+            for (const auto& ge : g_gameGxts) {
+                if (ge.fileName == g_overrideGxtFile) { detected = ge.langCode; break; }
+            }
+        }
+        if (detected.empty()) {
+            detected = sa::hud_raw::DetectGameGxtLanguageCode();
+        }
         if (detected != g_resolvedLang || forceNow) {
             ApplyResolvedLanguage(detected);
+        } else if (auto* bus = modbus::GetBus()) {
+            bus->gxtIsRussian = g_loadedGxtIsRussian;
         }
     } else if (g_resolvedLang != g_configuredLang || forceNow) {
         ApplyResolvedLanguage(g_configuredLang);
+    } else if (auto* bus = modbus::GetBus()) {
+        bus->gxtIsRussian = g_loadedGxtIsRussian;
     }
 }
 
@@ -481,9 +700,8 @@ void DrawRichSingleLine(ImDrawList* dl, ImFont* font, float fontPx, float x, flo
     if (!dl || !font || utf8.empty()) return;
     if ((baseCol >> 24) == 0) return;
 
-    // Decode any stray 8-bit GXT text safely into UTF-8
-    const bool useRus = modbus::GetBus() ? modbus::GetBus()->useRussian : true;
-    std::string clean = integrations::mskl::DecodeGameTextToUtf8(utf8, useRus);
+    // Decode any stray 8-bit GXT text safely into UTF-8 using the LOADED .gxt encoding!
+    std::string clean = integrations::mskl::DecodeGameTextToUtf8(utf8, g_loadedGxtIsRussian);
 
     std::vector<TextSpan> spans;
     ParseRichLine(clean, baseCol, spans);
@@ -529,8 +747,7 @@ void WrapRichLines(ImFont* font, float fontPx, float maxW, const std::string& ut
 {
     outLines.clear();
     if (!font || utf8.empty()) return;
-    const bool useRus = modbus::GetBus() ? modbus::GetBus()->useRussian : true;
-    std::string decoded = integrations::mskl::DecodeGameTextToUtf8(utf8, useRus);
+    std::string decoded = integrations::mskl::DecodeGameTextToUtf8(utf8, g_loadedGxtIsRussian);
 
     // Split explicit newlines (~n~ or '\n') first, carrying active color tag across wrapped lines!
     std::string curColorTag;
@@ -1149,7 +1366,7 @@ const char* __cdecl ApiGetConfiguredLanguageCode() {
 
 void __cdecl ApiSetLanguageCode(const char* code, bool persistIni) {
     g_configuredLang = NormalizeLangCode(code);
-    // Rescan lang\ folder so newly dropped lang\*.ini files appear immediately!
+    // Rescan lang/ folder so newly dropped lang/*.ini files appear immediately!
     ScanLanguageFiles();
     SyncLanguageWithGame(true);
     if (persistIni && !g_iniPath.empty()) {
@@ -1159,12 +1376,92 @@ void __cdecl ApiSetLanguageCode(const char* code, bool persistIni) {
                  g_configuredLang.c_str(), g_resolvedLang.c_str());
 }
 
+int __cdecl ApiGetFontCount() {
+    return static_cast<int>(g_fonts.size());
+}
+
+bool __cdecl ApiGetFontInfo(int idx, char* outId, int idCap, char* outNameUtf8, int nameCap) {
+    if (idx < 0 || idx >= static_cast<int>(g_fonts.size())) return false;
+    const auto& fc = g_fonts[idx];
+    if (outId && idCap > 0) {
+        std::strncpy(outId, fc.id.c_str(), static_cast<size_t>(idCap - 1));
+        outId[idCap - 1] = '\0';
+    }
+    if (outNameUtf8 && nameCap > 0) {
+        std::strncpy(outNameUtf8, fc.displayName.c_str(), static_cast<size_t>(nameCap - 1));
+        outNameUtf8[nameCap - 1] = '\0';
+    }
+    return true;
+}
+
+const char* __cdecl ApiGetActiveFontId() {
+    return g_selectedFontId.c_str();
+}
+
+void __cdecl ApiSetFontId(const char* fontId, bool persistIni) {
+    g_selectedFontId = NormalizeFontId(fontId);
+    ScanAvailableFonts(); // Rescan fonts/ so newly added TTF/OTF files are picked up live!
+    g_fontRebuildPending = true;
+    if (persistIni && !g_iniPath.empty()) {
+        WritePrivateProfileStringA("General", "Font", g_selectedFontId.c_str(), g_iniPath.c_str());
+    }
+    modlog::Info("[ImGuiHost] Font switched live to '%s'.", g_selectedFontId.c_str());
+}
+
+int __cdecl ApiGetGameGxtCount() {
+    return static_cast<int>(g_gameGxts.size());
+}
+
+bool __cdecl ApiGetGameGxtInfo(int idx, char* outFile, int fileCap, char* outNameUtf8, int nameCap) {
+    if (idx < 0 || idx >= static_cast<int>(g_gameGxts.size())) return false;
+    const auto& ge = g_gameGxts[idx];
+    if (outFile && fileCap > 0) {
+        std::strncpy(outFile, ge.fileName.c_str(), static_cast<size_t>(fileCap - 1));
+        outFile[fileCap - 1] = '\0';
+    }
+    if (outNameUtf8 && nameCap > 0) {
+        std::strncpy(outNameUtf8, ge.displayName.c_str(), static_cast<size_t>(nameCap - 1));
+        outNameUtf8[nameCap - 1] = '\0';
+    }
+    return true;
+}
+
+const char* __cdecl ApiGetActiveGameGxt() {
+    return g_activeGxtFile.c_str();
+}
+
+void __cdecl ApiSetGameGxt(const char* gxtFile, bool persistIni) {
+    if (!gxtFile || !gxtFile[0]) return;
+    std::string target = ToLowerAscii(TrimStr(gxtFile));
+    int8_t nativeId = -1;
+    for (const auto& ge : g_gameGxts) {
+        if (ge.fileName == target) {
+            nativeId = ge.nativeId;
+            break;
+        }
+    }
+    if (nativeId >= 0) {
+        g_overrideGxtFile.clear();
+        sa::hud_raw::SetPrefsLanguage(nativeId);
+    } else {
+        g_overrideGxtFile = target;
+        sa::hud_raw::SetPrefsLanguage(0);
+    }
+    g_activeGxtFile = target;
+    sa::hud_raw::ReloadGameGxt();
+    SyncLanguageWithGame(true);
+    if (persistIni && !g_iniPath.empty()) {
+        WritePrivateProfileStringA("General", "GameGxt", target.c_str(), g_iniPath.c_str());
+    }
+    modlog::Info("[ImGuiHost] Switched game GXT to '%s' (nativeId=%d, gxtIsRussian=%d, modLang='%s').",
+                 target.c_str(), static_cast<int>(nativeId), g_loadedGxtIsRussian ? 1 : 0, g_resolvedLang.c_str());
+}
+
 float __cdecl ApiMeasureTextWidth(const char* utf8, uint8_t role, float fontPx) {
     if (!utf8 || !utf8[0] || !g_imguiReady) return 0.0f;
     ImFont* font = GetFontForRole(role);
     if (!font) return 0.0f;
-    const bool useRus = modbus::GetBus() ? modbus::GetBus()->useRussian : true;
-    std::string decoded = StripGtaTags(integrations::mskl::DecodeGameTextToUtf8(utf8, useRus));
+    std::string decoded = StripGtaTags(integrations::mskl::DecodeGameTextToUtf8(utf8, g_loadedGxtIsRussian));
     return MeasurePlainWidth(font, std::max(8.0f, fontPx), decoded);
 }
 
@@ -1369,7 +1666,15 @@ modbus::ImGuiApi g_api = {
     &ApiGetLanguageInfo,
     &ApiGetActiveLanguageCode,
     &ApiGetConfiguredLanguageCode,
-    &ApiSetLanguageCode
+    &ApiSetLanguageCode,
+    &ApiGetFontCount,
+    &ApiGetFontInfo,
+    &ApiGetActiveFontId,
+    &ApiSetFontId,
+    &ApiGetGameGxtCount,
+    &ApiGetGameGxtInfo,
+    &ApiGetActiveGameGxt,
+    &ApiSetGameGxt
 };
 
 // ============================================================================
@@ -1552,28 +1857,60 @@ void LoadUnicodeFonts() {
 
     char winDir[MAX_PATH] = {};
     GetWindowsDirectoryA(winDir, MAX_PATH);
-    std::string winFontsDir    = std::string(winDir) + "\\Fonts\\";
-    std::string customFontsDir = g_moduleDir.empty() ? std::string() : (g_moduleDir + "\\fonts\\");
+    std::string winFontsDir = std::string(winDir) + "\\Fonts\\";
 
-    auto tryLoad = [&](const char* customFile, const char* const* winCandidates, float px, float densityBoost) -> ImFont* {
+    // Locate active FontChoice (either a user custom TTF/OTF from fonts/ or one of the built-in bold presets)
+    const FontChoice* activeChoice = nullptr;
+    for (const auto& fc : g_fonts) {
+        if (_stricmp(fc.id.c_str(), g_selectedFontId.c_str()) == 0) {
+            activeChoice = &fc;
+            break;
+        }
+    }
+    if (!activeChoice && !g_fonts.empty()) activeChoice = &g_fonts[0];
+
+    auto mergeSystemFallback = [&](float px, float density) {
+        // Merge a clean system Unicode font behind any custom TTF/OTF so missing accents/arrows/Cyrillic never render as '?'!
+        static constexpr const char* kFallback[] = {"segoeuib.ttf", "seguisb.ttf", "arialbd.ttf", nullptr};
+        ImFontConfig mcfg{};
+        mcfg.OversampleH        = 2;
+        mcfg.OversampleV        = 2;
+        mcfg.PixelSnapH         = true;
+        mcfg.MergeMode          = true;
+        mcfg.RasterizerMultiply = density;
+        for (int i = 0; kFallback[i] != nullptr; ++i) {
+            std::string fp = winFontsDir + kFallback[i];
+            if (GetFileAttributesA(fp.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                io.Fonts->AddFontFromFileTTF(fp.c_str(), px, &mcfg, kUnicodeRanges);
+                break;
+            }
+        }
+    };
+
+    auto loadRole = [&](bool isBoldRole, float px, float extraBoost) -> ImFont* {
         ImFontConfig cfg{};
         cfg.OversampleH        = 2;
         cfg.OversampleV        = 2;
         cfg.PixelSnapH         = true;
-        cfg.RasterizerMultiply = densityBoost;
-        // 1. Optional user-provided custom TTF drop-in inside <modDir>/fonts/
-        if (customFile && !customFontsDir.empty()) {
-            std::string customPath = customFontsDir + customFile;
-            if (GetFileAttributesA(customPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                if (ImFont* f = io.Fonts->AddFontFromFileTTF(customPath.c_str(), px, &cfg, kUnicodeRanges)) {
-                    modlog::Info("[ImGuiHost] Loaded custom font '%s' (%.0fpx).", customPath.c_str(), px);
+        cfg.RasterizerMultiply = (activeChoice ? activeChoice->densityBoost : 1.15f) + extraBoost;
+
+        if (activeChoice && !activeChoice->filePath.empty()) {
+            if (GetFileAttributesA(activeChoice->filePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                if (ImFont* f = io.Fonts->AddFontFromFileTTF(activeChoice->filePath.c_str(), px, &cfg, kUnicodeRanges)) {
+                    mergeSystemFallback(px, 1.12f);
                     return f;
                 }
             }
         }
-        // 2. Bold / Semibold modern system sans-serif fonts (crisp & substantial like GTA V Chalet!)
-        for (int i = 0; winCandidates[i] != nullptr; ++i) {
-            std::string path = winFontsDir + winCandidates[i];
+
+        const char* const* cands = activeChoice
+            ? (isBoldRole ? activeChoice->winBold : activeChoice->winReg)
+            : nullptr;
+        static constexpr const char* kDefaultCands[] = {"segoeuib.ttf", "seguisb.ttf", "arialbd.ttf", nullptr};
+        if (!cands || !cands[0]) cands = kDefaultCands;
+
+        for (int i = 0; cands[i] != nullptr; ++i) {
+            std::string path = winFontsDir + cands[i];
             if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
                 if (ImFont* f = io.Fonts->AddFontFromFileTTF(path.c_str(), px, &cfg, kUnicodeRanges)) {
                     return f;
@@ -1583,16 +1920,33 @@ void LoadUnicodeFonts() {
         return nullptr;
     };
 
-    static constexpr const char* kRegFonts[]   = {"seguisb.ttf", "trebucbd.ttf", "segoeuib.ttf", "tahomabd.ttf", "arialbd.ttf", nullptr};
-    static constexpr const char* kBoldFonts[]  = {"segoeuib.ttf", "trebucbd.ttf", "arialbd.ttf", "tahomabd.ttf", nullptr};
-    static constexpr const char* kTitleFonts[] = {"segoeuib.ttf", "bahnschrift.ttf", "trebucbd.ttf", "arialbd.ttf", nullptr};
-    static constexpr const char* kMonoFonts[]  = {"consolab.ttf", "consola.ttf", "segoeuib.ttf", nullptr};
+    auto loadMono = [&](float px) -> ImFont* {
+        // When user selected a custom font file from fonts/, apply it consistently (or keep crisp Consolas Bold for presets)
+        if (activeChoice && !activeChoice->filePath.empty()) {
+            return loadRole(true, px, 0.0f);
+        }
+        static constexpr const char* kMonoFonts[] = {"consolab.ttf", "consola.ttf", "segoeuib.ttf", nullptr};
+        ImFontConfig cfg{};
+        cfg.OversampleH        = 2;
+        cfg.OversampleV        = 2;
+        cfg.PixelSnapH         = true;
+        cfg.RasterizerMultiply = 1.12f;
+        for (int i = 0; kMonoFonts[i] != nullptr; ++i) {
+            std::string path = winFontsDir + kMonoFonts[i];
+            if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                if (ImFont* f = io.Fonts->AddFontFromFileTTF(path.c_str(), px, &cfg, kUnicodeRanges)) {
+                    return f;
+                }
+            }
+        }
+        return nullptr;
+    };
 
-    g_fontRegular  = tryLoad("regular.ttf",  kRegFonts,   24.0f, 1.14f);
-    g_fontBold     = tryLoad("bold.ttf",     kBoldFonts,  24.0f, 1.20f);
-    g_fontTitle    = tryLoad("title.ttf",    kTitleFonts, 38.0f, 1.22f);
-    g_fontSubtitle = tryLoad("subtitle.ttf", kBoldFonts,  28.0f, 1.16f);
-    g_fontMono     = tryLoad("mono.ttf",     kMonoFonts,  22.0f, 1.12f);
+    g_fontRegular  = loadRole(false, 24.0f, 0.00f);
+    g_fontBold     = loadRole(true,  24.0f, 0.05f);
+    g_fontTitle    = loadRole(true,  38.0f, 0.07f);
+    g_fontSubtitle = loadRole(true,  28.0f, 0.03f);
+    g_fontMono     = loadMono(22.0f);
 
     if (!g_fontRegular) {
         g_fontRegular = io.Fonts->AddFontDefault();
@@ -1602,6 +1956,7 @@ void LoadUnicodeFonts() {
     if (!g_fontSubtitle) g_fontSubtitle = g_fontBold;
     if (!g_fontMono)     g_fontMono     = g_fontRegular;
     io.FontDefault = g_fontRegular;
+    io.Fonts->Build();
 }
 
 bool InitImGuiOnce(IDirect3DDevice9* dev) {
@@ -1754,6 +2109,20 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* dev, const RECT* src, 
             InitImGuiOnce(dev);
         }
         if (g_imguiReady) {
+            // Live font hot-reload requested from Options -> Display -> UI Font (zero restart!)
+            if (g_fontRebuildPending) {
+                g_fontRebuildPending = false;
+                ImGui_ImplDX9_InvalidateDeviceObjects();
+                LoadUnicodeFonts();
+                ImGui_ImplDX9_CreateDeviceObjects();
+            }
+
+            // Apply saved custom GameGxt override (e.g. russian.gxt) once GTA SA reaches frontend/world
+            if (g_startupGxtPending && sa::GetGameState() >= 7) {
+                g_startupGxtPending = false;
+                ApiSetGameGxt(g_startupGxtTarget.c_str(), false);
+            }
+
             const float sw = static_cast<float>(std::max(640, sa::GetScreenWidth()));
             const float sh = static_cast<float>(std::max(448, sa::GetScreenHeight()));
 
@@ -1825,11 +2194,34 @@ bool PatchVtableSlot(void** vt, size_t index, void* hookFn, void** outOrig) {
 
 } // namespace
 
-void Init(HMODULE hModule, const char* configuredLangCode) {
+void Init(HMODULE hModule, const char* configuredLangCode, const char* configuredFontId, const char* configuredGameGxt) {
     g_moduleDir      = common::GetModuleDir(hModule);
     g_iniPath        = g_moduleDir + "\\GTA5UIKit.ini";
     g_configuredLang = NormalizeLangCode(configuredLangCode);
+    g_selectedFontId = NormalizeFontId(configuredFontId);
+
+    // Hook CFileMgr::OpenFile inside CText::Load (0x006A0228) so russian.gxt & any custom text\*.gxt load natively!
+    g_origTextOpenFile = reinterpret_cast<FnOpenFile>(
+        mem::HookCall(0x006A0228, reinterpret_cast<uintptr_t>(&HookedTextLoadOpenFile)));
+
     ScanLanguageFiles();
+    ScanAvailableFonts();
+    ScanGameGxtFiles();
+
+    if (configuredGameGxt && configuredGameGxt[0]) {
+        std::string tgt = ToLowerAscii(TrimStr(configuredGameGxt));
+        for (const auto& ge : g_gameGxts) {
+            if (ge.fileName == tgt) {
+                g_startupGxtTarget  = tgt;
+                g_startupGxtPending = true;
+                if (ge.nativeId < 0) {
+                    g_overrideGxtFile = tgt; // Ensure initial CText::Load already picks it up if possible!
+                }
+                break;
+            }
+        }
+    }
+
     SyncLanguageWithGame(true);
 
     g_api.isReady = true;

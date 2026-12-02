@@ -4,8 +4,8 @@
 
 namespace uikit_imgui {
 
-// Installs lazy D3D9 Present/Reset + WndProc hooks, scans lang\*.ini, and exposes modbus::ImGuiApi on SharedBus.
-void Init(HMODULE hModule, const char* configuredLangCode);
+// Installs lazy D3D9 Present/Reset + WndProc + CText::Load hooks, scans fonts/ + lang/ + text/*.gxt, and exposes ImGuiApi.
+void Init(HMODULE hModule, const char* configuredLangCode, const char* configuredFontId, const char* configuredGameGxt);
 
 // Ensures D3D9 device & WndProc are hooked (safe to call every frame / during loading screen).
 void EnsureAttached();

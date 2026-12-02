@@ -60,10 +60,11 @@ inline std::string Loc(const char* rusUtf8, const char* engAscii) {
         : std::string(engAscii ? engAscii : "");
 }
 
-// Decodes any GTA SA .gxt / MSKL / CP1251 string into pure Unicode UTF-8
+// Decodes any GTA SA .gxt / MSKL / CP1251 / Western GXT string into pure Unicode UTF-8
 inline std::string FromGxt(const char* rawGameText) {
     if (!rawGameText || !rawGameText[0]) return "";
-    return integrations::mskl::DecodeGameTextToUtf8(rawGameText, UseRussianFlag());
+    const bool gxtRus = modbus::GetBus() ? modbus::GetBus()->gxtIsRussian : UseRussianFlag();
+    return integrations::mskl::DecodeGameTextToUtf8(rawGameText, gxtRus);
 }
 
 inline void ShowHelp(const char* rusUtf8, const char* engAscii, bool quick = true) {

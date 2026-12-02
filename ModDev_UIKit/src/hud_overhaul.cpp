@@ -94,8 +94,8 @@ inline std::string LocUtf8(const char* rus, const char* eng) {
 
 inline std::string DecodeGxt(const char* raw) {
     if (!raw || !raw[0]) return "";
-    const bool useRus = modbus::GetBus() ? modbus::GetBus()->useRussian : true;
-    return integrations::mskl::DecodeGameTextToUtf8(raw, useRus);
+    const bool gxtRus = modbus::GetBus() ? modbus::GetBus()->gxtIsRussian : false;
+    return integrations::mskl::DecodeGameTextToUtf8(raw, gxtRus);
 }
 
 std::string FormatCash(int32_t money) {
@@ -310,65 +310,14 @@ void RenderModernPlayerHud() {
         }
     }
 
-    // --- B. Top-Right Status Cluster: Weapon Icon + Ammo, Cash, Clock, Wanted Stars ---
-    const float marginX = 20.0f * xScale;
-    const float marginY = 16.0f * sy;
+    // --- B. Sleek Compact Top-Right Status Cluster (Zero Dead Space!) ---
+    const float marginX = 18.0f * xScale;
+    const float marginY = 14.0f * sy;
     const float rx      = sw - marginX;
     float curY          = marginY;
 
-    // 1. Weapon Icon Card (original GTA SA weapon texture via D3D9 ImTextureID!)
-    const sa::CWeapon* aw = ped->GetActiveWeapon();
-    const uint32_t weapId = aw ? aw->m_nType : 0;
-    int32_t modelId = 0;
-    if (weapId > 0) {
-        if (auto* wi = sa::GetWeaponInfo(weapId, ped->GetWeaponSkill(weapId))) {
-            modelId = wi->m_nModelId1;
-        }
-    }
-    void* weapTex = sa::rw::GetWeaponIconTexture(modelId);
-
-    const float iconSize = std::clamp(34.0f * sy * 0.62f, 32.0f, 54.0f);
-    const float cardH    = iconSize + 10.0f;
-    const float cardW    = std::clamp(112.0f * xScale * 0.72f, 118.0f, 195.0f);
-    const float cardX    = rx - cardW;
-
-    api->drawRect(cardX, curY, cardW, cardH, PackRgba(9, 10, 14, 196), 5.0f);
-    api->drawBorder(cardX, curY, cardW, cardH, 1.0f, PackRgba(185, 188, 198, 118), 5.0f);
-
-    if (weapTex) {
-        api->drawRwTexture(weapTex, cardX + 8.0f, curY + 5.0f, iconSize, iconSize, PackRgba(255, 255, 255, 250), 2.0f);
-    }
-
-    // Ammo & Clock stacked on right side of weapon card
-    const float textRightX = rx - 10.0f;
-    const float infoMaxW   = cardW - iconSize - 22.0f;
-
-    char clockBuf[16];
-    std::snprintf(clockBuf, sizeof(clockBuf), "%02u:%02u",
-                  static_cast<unsigned>(sa::GetClockHours()),
-                  static_cast<unsigned>(sa::GetClockMinutes()));
-    const float clockPx = std::clamp(13.0f * sy * 0.56f, 12.0f, 18.0f);
-    api->drawText(textRightX, curY + 6.0f, infoMaxW, clockBuf,
-                  static_cast<uint8_t>(modbus::FontRole::Mono), clockPx, 2, PackRgba(182, 186, 196, 235), true);
-
-    if (aw && weapId >= 16 && weapId <= 43 && weapId != 40) {
-        const uint32_t total = aw->m_nTotalAmmo;
-        const uint32_t clip  = aw->m_nAmmoInClip;
-        char ammoBuf[32];
-        if (total > clip && clip > 0) {
-            std::snprintf(ammoBuf, sizeof(ammoBuf), "%u ~l~/ %u", clip, total - clip);
-        } else {
-            std::snprintf(ammoBuf, sizeof(ammoBuf), "%u", total);
-        }
-        const float ammoPx = std::clamp(15.5f * sy * 0.58f, 14.0f, 22.0f);
-        api->drawText(textRightX, curY + cardH - ammoPx - 6.0f, infoMaxW, ammoBuf,
-                      static_cast<uint8_t>(modbus::FontRole::Bold), ammoPx, 2, PackRgba(248, 248, 252, 255), true);
-    }
-
-    curY += cardH + 6.0f;
-
-    // 2. Cash Display + Animated Delta
-    const int32_t money = sa::GetPlayerMoney();
+    // 1. Track Cash & Animated Delta
+    const int32_t money  = sa::GetPlayerMoney();
     const uint32_t nowMs = GetTickCount();
     if (!g_moneyInited) {
         g_lastMoney   = money;
@@ -384,32 +333,113 @@ void RenderModernPlayerHud() {
         g_moneyDeltaEndMs = nowMs + 2800u;
     }
 
-    const float moneyPx = std::clamp(20.0f * sy * 0.58f, 18.0f, 30.0f);
+    // Row 1: Compact Cash + Clock Pill (tightly auto-sized to exact text widths!)
     std::string cashStr = FormatCash(money);
-    api->drawText(rx, curY, cardW + 40.0f, cashStr.c_str(),
-                  static_cast<uint8_t>(modbus::FontRole::Bold), moneyPx, 2,
-                  (money >= 0) ? PackRgba(110, 226, 126, 255) : PackRgba(238, 86, 86, 255), true);
-    curY += moneyPx + 3.0f;
+    char clockBuf[16];
+    std::snprintf(clockBuf, sizeof(clockBuf), "%02u:%02u",
+                  static_cast<unsigned>(sa::GetClockHours()),
+                  static_cast<unsigned>(sa::GetClockMinutes()));
 
+    const float cashPx    = std::clamp(17.5f * sy * 0.56f, 15.0f, 24.0f);
+    const float clockPx   = std::clamp(13.5f * sy * 0.56f, 12.0f, 18.0f);
+    const float clkIconSz = std::clamp(clockPx * 0.86f, 11.0f, 16.0f);
+    const float pillPadX  = 10.0f;
+    const float pillPadY  = 6.0f;
+    const float divGap    = 9.0f;
+
+    const float cashW  = api->measureTextWidth(cashStr.c_str(), static_cast<uint8_t>(modbus::FontRole::Bold), cashPx);
+    const float clockW = api->measureTextWidth(clockBuf,        static_cast<uint8_t>(modbus::FontRole::Mono), clockPx);
+    const float topPillH = std::max(cashPx, clockPx) + pillPadY * 2.0f;
+    const float topPillW = pillPadX + cashW + divGap * 2.0f + 1.0f + clkIconSz + 5.0f + clockW + pillPadX;
+    const float topPillX = rx - topPillW;
+
+    api->drawRect(topPillX, curY, topPillW, topPillH, PackRgba(9, 10, 14, 206), 5.0f);
+    api->drawBorder(topPillX, curY, topPillW, topPillH, 1.0f, PackRgba(185, 188, 198, 125), 5.0f);
+
+    // Cash on left of pill
+    api->drawText(topPillX + pillPadX, curY + (topPillH - cashPx) * 0.48f, cashW + 8.0f, cashStr.c_str(),
+                  static_cast<uint8_t>(modbus::FontRole::Bold), cashPx, 1,
+                  (money >= 0) ? PackRgba(106, 226, 124, 255) : PackRgba(238, 86, 86, 255), true);
+
+    // Subtle vertical divider
+    const float divX = topPillX + pillPadX + cashW + divGap;
+    api->drawLine(divX, curY + 5.0f, divX, curY + topPillH - 5.0f, 1.0f, PackRgba(185, 190, 202, 72));
+
+    // Clock icon + time on right of pill
+    const float clkIconCx = divX + divGap + clkIconSz * 0.5f;
+    api->drawVectorIcon(static_cast<uint8_t>(modbus::VectorIcon::Clock), clkIconCx, curY + topPillH * 0.5f,
+                        clkIconSz, PackRgba(195, 200, 212, 225));
+    api->drawText(rx - pillPadX, curY + (topPillH - clockPx) * 0.48f, clockW + 6.0f, clockBuf,
+                  static_cast<uint8_t>(modbus::FontRole::Mono), clockPx, 2, PackRgba(232, 235, 242, 248), true);
+
+    curY += topPillH + 6.0f;
+
+    // Row 2: Compact Snug Weapon + Ammo Chip (auto-sized strictly to icon + ammo, zero empty void!)
+    const sa::CWeapon* aw = ped->GetActiveWeapon();
+    const uint32_t weapId = aw ? aw->m_nType : 0;
+    int32_t modelId = 0;
+    if (weapId > 0) {
+        if (auto* wi = sa::GetWeaponInfo(weapId, ped->GetWeaponSkill(weapId))) {
+            modelId = wi->m_nModelId1;
+        }
+    }
+    void* weapTex = sa::rw::GetWeaponIconTexture(modelId);
+
+    const bool hasAmmo = (aw && weapId >= 16 && weapId <= 43 && weapId != 40);
+    char ammoBuf[32] = {};
+    if (hasAmmo) {
+        const uint32_t total = aw->m_nTotalAmmo;
+        const uint32_t clip  = aw->m_nAmmoInClip;
+        if (total > clip && clip > 0) {
+            std::snprintf(ammoBuf, sizeof(ammoBuf), "%u ~l~/ %u", clip, total - clip);
+        } else {
+            std::snprintf(ammoBuf, sizeof(ammoBuf), "%u", total);
+        }
+    }
+
+    const float iconSize = std::clamp(30.0f * sy * 0.60f, 28.0f, 44.0f);
+    const float ammoPx   = std::clamp(15.0f * sy * 0.56f, 13.5f, 20.0f);
+    const float chipPadX = 8.0f;
+    const float chipPadY = 4.0f;
+    const float chipH    = iconSize + chipPadY * 2.0f;
+    const float ammoW    = hasAmmo ? api->measureTextWidth(ammoBuf, static_cast<uint8_t>(modbus::FontRole::Bold), ammoPx) : 0.0f;
+    const float chipW    = hasAmmo
+        ? (chipPadX + iconSize + 8.0f + ammoW + chipPadX + 2.0f)
+        : (iconSize + chipPadX * 2.0f);
+    const float chipX    = rx - chipW;
+
+    api->drawRect(chipX, curY, chipW, chipH, PackRgba(9, 10, 14, 206), 5.0f);
+    api->drawBorder(chipX, curY, chipW, chipH, 1.0f, PackRgba(185, 188, 198, 125), 5.0f);
+
+    if (weapTex) {
+        api->drawRwTexture(weapTex, chipX + chipPadX, curY + chipPadY, iconSize, iconSize,
+                           PackRgba(255, 255, 255, 250), 2.0f);
+    }
+    if (hasAmmo) {
+        api->drawText(rx - chipPadX, curY + (chipH - ammoPx) * 0.48f, ammoW + 8.0f, ammoBuf,
+                      static_cast<uint8_t>(modbus::FontRole::Bold), ammoPx, 2, PackRgba(248, 248, 252, 255), true);
+    }
+
+    // Animated cash delta neatly tucked to the left of the weapon chip so vertical footprint stays ultra-compact!
     if (g_moneyDelta != 0 && static_cast<int32_t>(g_moneyDeltaEndMs - nowMs) > 0) {
         float rem = static_cast<float>(g_moneyDeltaEndMs - nowMs) / 2800.0f;
         uint8_t da = static_cast<uint8_t>(std::clamp(rem * 2.5f, 0.0f, 1.0f) * 255.0f);
         std::string deltaStr = (g_moneyDelta > 0) ? ("+" + FormatCash(g_moneyDelta)) : FormatCash(g_moneyDelta);
-        const float dPx = moneyPx * 0.72f;
-        api->drawText(rx, curY, cardW, deltaStr.c_str(),
+        const float dPx = cashPx * 0.82f;
+        api->drawText(chipX - 10.0f, curY + (chipH - dPx) * 0.48f, 160.0f, deltaStr.c_str(),
                       static_cast<uint8_t>(modbus::FontRole::Bold), dPx, 2,
                       (g_moneyDelta > 0) ? PackRgba(124, 238, 138, da) : PackRgba(242, 92, 92, da), true);
-        curY += dPx + 3.0f;
     }
 
-    // 3. Wanted Stars (6 Crisp Vector Stars)
+    curY += chipH + 6.0f;
+
+    // Row 3: Wanted Stars (6 Crisp Vector Stars)
     const int wanted = std::clamp<int>(sa::wanted::GetLevel(0), 0, 6);
     if (wanted > 0) {
-        const float starSz  = std::clamp(16.0f * sy * 0.56f, 14.0f, 24.0f);
-        const float starGap = starSz * 0.28f;
+        const float starSz  = std::clamp(16.0f * sy * 0.56f, 14.0f, 22.0f);
+        const float starGap = starSz * 0.26f;
         const bool  flash   = ((nowMs / 320u) & 1u) != 0;
         for (int i = 0; i < 6; ++i) {
-            // Draw right-to-left so active stars anchor cleanly at the right edge
             int starNum = 6 - i;
             float cx = rx - starSz * 0.5f - static_cast<float>(i) * (starSz + starGap);
             float cy = curY + starSz * 0.55f;

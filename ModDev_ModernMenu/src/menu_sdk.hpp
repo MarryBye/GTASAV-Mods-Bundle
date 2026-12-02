@@ -334,8 +334,8 @@ inline std::string GetGxtText(const char* key) {
     if (!key || !key[0]) return "";
     const char* s = sa::TextGet(key);
     if (!s || !s[0]) return "";
-    const bool useRus = modbus::GetBus() ? modbus::GetBus()->useRussian : true;
-    return integrations::mskl::DecodeGameTextToUtf8(s, useRus);
+    const bool gxtRus = modbus::GetBus() ? modbus::GetBus()->gxtIsRussian : false;
+    return integrations::mskl::DecodeGameTextToUtf8(s, gxtRus);
 }
 
 // Save Slot Info (0..7) verified against 0x00C16EBC, 0x00619030 & 0x00618D00

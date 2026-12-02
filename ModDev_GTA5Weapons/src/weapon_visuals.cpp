@@ -258,6 +258,7 @@ void RenderAttachmentsAndLaser() {
     } else {
         L = wstore::Store().Find(wid);
     }
+    if (!L) return;
     const wdata::WeaponLoadout cleanL = wdata::SanitizeLoadout(wid, *L);
     if (!cleanL.HasAnyMod()) return;
     L = &cleanL;

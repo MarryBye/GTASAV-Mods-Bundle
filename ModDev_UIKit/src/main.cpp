@@ -15,11 +15,19 @@ namespace uikit {
 
 namespace {
 
-std::string LoadConfig(HMODULE hModule) {
+struct UiKitBootCfg {
+    std::string lang;
+    std::string font;
+    std::string gameGxt;
+};
+
+UiKitBootCfg LoadConfig(HMODULE hModule) {
     const std::string ini = common::GetModuleDir(hModule) + "\\GTA5UIKit.ini";
     const char* p = ini.c_str();
 
-    std::string lang = common::IniReadString(p, "General", "Language", "auto");
+    std::string lang    = common::IniReadString(p, "General", "Language", "auto");
+    std::string font    = common::IniReadString(p, "General", "Font",     "preset:segoe");
+    std::string gameGxt = common::IniReadString(p, "General", "GameGxt",  "");
     bool isAuto = (_stricmp(lang.c_str(), "auto") == 0 || lang.empty());
     bool useRus = (_stricmp(lang.c_str(), "rus") == 0 || _stricmp(lang.c_str(), "ru") == 0);
 
@@ -47,6 +55,7 @@ std::string LoadConfig(HMODULE hModule) {
     if (auto* bus = modbus::GetBus()) {
         bus->uiKitInstalled       = true;
         bus->useRussian           = useRus;
+        bus->gxtIsRussian         = false;
         bus->autoLanguage         = isAuto;
         bus->useMph               = useMph;
         bus->uiScale              = uiScale;
@@ -59,23 +68,23 @@ std::string LoadConfig(HMODULE hModule) {
         bus->coopProfileName[sizeof(bus->coopProfileName) - 1] = '\0';
     }
 
-    modlog::Info("GTA5UIKit ImGui attached (Lang=%s, Unit=%s, Scale=%.2f, Menus=%d, Help=%d, Hud=%d, Subs=%d, Load=%d, CoopProfile='%s').",
-                 lang.c_str(), useMph ? "mph" : "kmh", uiScale,
+    modlog::Info("GTA5UIKit ImGui attached (Lang=%s, Font=%s, Gxt='%s', Unit=%s, Scale=%.2f, Menus=%d, Help=%d, Hud=%d, Subs=%d, Load=%d, CoopProfile='%s').",
+                 lang.c_str(), font.c_str(), gameGxt.c_str(), useMph ? "mph" : "kmh", uiScale,
                  restyleVanilla ? 1 : 0, restyleHelp ? 1 : 0, restyleHud ? 1 : 0,
                  restyleSubs ? 1 : 0, restyleLoad ? 1 : 0,
                  integrations::sacoop::GetPlayerProfileName(coopProf.c_str()).c_str());
-    return lang;
+    return {lang, font, gameGxt};
 }
 
 } // namespace
 
 void Init(HMODULE hModule) {
-    std::string configuredLang = LoadConfig(hModule);
+    UiKitBootCfg cfg = LoadConfig(hModule);
     if (!sa::IsSA10US()) {
         modlog::Info("[UIKit] ERROR: Unsupported GTA SA exe! Requires 1.0 US (Hoodlum).");
         return;
     }
-    uikit_imgui::Init(hModule, configuredLang.c_str());
+    uikit_imgui::Init(hModule, cfg.lang.c_str(), cfg.font.c_str(), cfg.gameGxt.c_str());
     uikit_hud::InstallHooks();
     uikit_restyle::InstallHooks();
 }

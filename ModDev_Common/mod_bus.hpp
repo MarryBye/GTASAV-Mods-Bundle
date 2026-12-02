@@ -11,7 +11,7 @@
 namespace modbus {
 
 constexpr uint32_t BUS_MAGIC        = 0x47544135u; // 'GTA5'
-constexpr uint32_t BUS_VERSION      = 7;
+constexpr uint32_t BUS_VERSION      = 8;
 constexpr int      MAX_PANEL_CLAIMS = 16;
 constexpr int      MAX_PHONE_ADDONS = 24;
 
@@ -161,6 +161,16 @@ struct ImGuiApi {
     const char* (__cdecl* getActiveLanguageCode)();
     const char* (__cdecl* getConfiguredLanguageCode)();
     void  (__cdecl* setLanguageCode)(const char* code, bool persistIni);
+
+    // Live Custom Font Picker (fonts\*.ttf/*.otf + built-in presets) & Game text\*.gxt Loader (v8)
+    int   (__cdecl* getFontCount)();
+    bool  (__cdecl* getFontInfo)(int idx, char* outId, int idCap, char* outNameUtf8, int nameCap);
+    const char* (__cdecl* getActiveFontId)();
+    void  (__cdecl* setFontId)(const char* fontId, bool persistIni);
+    int   (__cdecl* getGameGxtCount)();
+    bool  (__cdecl* getGameGxtInfo)(int idx, char* outFile, int fileCap, char* outNameUtf8, int nameCap);
+    const char* (__cdecl* getActiveGameGxt)();
+    void  (__cdecl* setGameGxt)(const char* gxtFile, bool persistIni);
 };
 
 using FnBoolNoArgs  = bool(__cdecl*)();
@@ -199,6 +209,7 @@ struct SharedBus {
     // --- 1. Global UI Kit Theme, Config & Input Priority ---
     bool     uiKitInstalled;
     bool     useRussian;
+    bool     gxtIsRussian;
     bool     autoLanguage;
     char     activeLangCode[16];
     bool     useMph;

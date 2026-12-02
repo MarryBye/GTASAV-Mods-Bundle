@@ -1767,49 +1767,43 @@ namespace hud_raw {
     }
 
     inline int32_t GetPrefsLanguage() {
-        // FrontEndMenuManager.m_nPrefsLanguage @ 0x00BA6824 (0=EN, 1=FR, 2=DE, 3=IT, 4=ES)
-        return *reinterpret_cast<const int32_t*>(0x00BA6824);
+        // Verified at 0x006A01C8 (CText::Load): FrontEndMenuManager.m_nPrefsLanguage @ 0x00BA67CC (int8_t: 0=EN, 1=FR, 2=DE, 3=IT, 4=ES)
+        return static_cast<int32_t>(*reinterpret_cast<const int8_t*>(0x00BA67CC));
     }
 
-    inline bool ContainsCyrillicGxtBytes(const char* s) {
-        if (!s || !s[0]) return false;
-        int cyrCount = 0;
-        for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p; ++p) {
-            unsigned char b = *p;
-            // MSKL/SanLtd Cyrillic bytes (0x80..0xAF, 0xE0..0xEF) or CP1251/UTF-8 Cyrillic lead (0xC0..0xFF)
-            if (b >= 0x80u) {
-                ++cyrCount;
-                if (cyrCount >= 2) return true;
-            }
-        }
-        return false;
+    inline void SetPrefsLanguage(int8_t langIdx) {
+        *reinterpret_cast<int8_t*>(0x00BA67CC) = langIdx;
     }
 
-    inline const char* DetectGameGxtLanguageCode() {
-        // Check loaded .gxt first: Russian mods (MSKL / SanLtd / etc.) replace AMERICAN.GXT while prefsLang stays 0!
-        static constexpr const char* kProbeKeys[] = {"FEP_STG", "FEP_OPT", "FEP_QUI", "FEM_OK", "FED_RES"};
+    inline void ReloadGameGxt() {
+        // Verified at 0x006A01A0: void __thiscall CText::Load(CText* this, bool bKeepMissionText) on TheText @ 0x00C1B340
+        using FnTextLoad = void(__thiscall*)(void*, uint8_t);
+        reinterpret_cast<FnTextLoad>(0x006A01A0)(reinterpret_cast<void*>(0x00C1B340), 0);
+    }
+
+    inline bool IsLoadedGxtRussian() {
+        // Genuine Russian .gxt (MSKL or CP1251) has >= 40% high bytes across menu headers (FEP_OPT/FEP_STG/FEP_QUI/FED_RES/FES_LOA),
+        // whereas EN/FR/DE/IT/ES have only 0..1 accented glyphs across those 5 strings!
+        static constexpr const char* kProbeKeys[] = {"FEP_STG", "FEP_OPT", "FEP_QUI", "FED_RES", "FES_LOA"};
         int nonAsciiHits = 0;
-        bool hasCyrillic = false;
         for (const char* k : kProbeKeys) {
             const char* raw = TextGet(k);
             if (!raw || !raw[0]) continue;
-            // Inspect bytes: genuine Russian MSKL/CP1251 has many >=0x80 chars in menu headers,
-            // whereas FR/DE/ES/IT have at most occasional accented chars (or ASCII "OPTIONS"/"QUIT").
             int hi = 0;
             int letters = 0;
             for (const unsigned char* p = reinterpret_cast<const unsigned char*>(raw); *p; ++p) {
                 if (*p >= 0x80u) ++hi;
                 if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || *p >= 0x80u) ++letters;
             }
-            if (letters >= 3 && hi * 2 >= letters) {
+            if (letters >= 4 && hi * 3 >= letters) {
                 ++nonAsciiHits;
             }
         }
-        if (nonAsciiHits >= 2) {
-            hasCyrillic = true;
-        }
-        if (hasCyrillic) return "ru";
+        return nonAsciiHits >= 2;
+    }
 
+    inline const char* DetectGameGxtLanguageCode() {
+        if (IsLoadedGxtRussian()) return "ru";
         switch (GetPrefsLanguage()) {
             case 1:  return "fr";
             case 2:  return "de";

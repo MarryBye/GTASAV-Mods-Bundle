@@ -32,7 +32,8 @@ $AllMods = @(
     @{ Folder = "ModDev_GTA5Garage";  Name = "GTA5GarageAndTuning" },
     @{ Folder = "ModDev_Inventory";   Name = "GTA5Inventory" },
     @{ Folder = "ModDev_Phone";       Name = "GTA5Phone" },
-    @{ Folder = "ModDev_EarlyUnlock"; Name = "GTA5EarlyUnlock" }
+    @{ Folder = "ModDev_EarlyUnlock"; Name = "GTA5EarlyUnlock" },
+    @{ Folder = "ModDev_GTA5Physics"; Name = "GTA5Physics" }
 )
 
 if ($Only.Count -gt 0) {

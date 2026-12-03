@@ -60,11 +60,35 @@ inline std::string Loc(const char* rusUtf8, const char* engAscii) {
         : std::string(engAscii ? engAscii : "");
 }
 
+// Universal Mixed-Language Text Wrapper (Rule 1f):
+// Wraps ANY raw text field (save slot names, GXT strings, third-party mod strings, UTF-8) and
+// cleanly decodes Russian MSKL / SanLtd / CP1251 / Western GXT / UTF-8 regardless of active game language!
+inline std::string DecodeText(const char* rawGameText) {
+    if (!rawGameText || !rawGameText[0]) return "";
+    if (auto* api = modbus::GetImGui(); api && api->decodeText) {
+        char buf[512];
+        buf[0] = '\0';
+        api->decodeText(rawGameText, buf, static_cast<int>(sizeof(buf)));
+        return std::string(buf);
+    }
+    const auto* bus = modbus::GetBus();
+    const bool gxtRus = bus ? bus->gxtIsRussian : UseRussianFlag();
+    bool allowWestern = false;
+    if (bus && bus->activeLangCode[0]) {
+        const char* lc = bus->activeLangCode;
+        allowWestern = (_stricmp(lc, "fr") == 0 || _stricmp(lc, "de") == 0 ||
+                        _stricmp(lc, "es") == 0 || _stricmp(lc, "it") == 0);
+    }
+    return integrations::mskl::DecodeGameTextToUtf8(rawGameText, gxtRus, allowWestern);
+}
+
+inline std::string DecodeText(const std::string& rawGameText) {
+    return DecodeText(rawGameText.c_str());
+}
+
 // Decodes any GTA SA .gxt / MSKL / CP1251 / Western GXT string into pure Unicode UTF-8
 inline std::string FromGxt(const char* rawGameText) {
-    if (!rawGameText || !rawGameText[0]) return "";
-    const bool gxtRus = modbus::GetBus() ? modbus::GetBus()->gxtIsRussian : UseRussianFlag();
-    return integrations::mskl::DecodeGameTextToUtf8(rawGameText, gxtRus);
+    return DecodeText(rawGameText);
 }
 
 inline void ShowHelp(const char* rusUtf8, const char* engAscii, bool quick = true) {
@@ -573,9 +597,11 @@ struct ThemeTokens {
     float fontInputX     = 0.34f, fontInputY  = 0.66f;
     float fontMinRatio   = 0.38f;
 
-    // Unified Modern Classic GTA SA Palette
+    // Unified Modern Classic GTA SA Palette (live-synced from GTA5UIKit [Theme] via mod_bus!)
     sa::CRGBA bgBody            = {8,   8,   10,  204};
+    sa::CRGBA bgBodyBottom      = {14,  16,  22,  204};
     sa::CRGBA bgHeader          = {4,   4,   6,   238};
+    sa::CRGBA bgHeaderRight     = {16,  19,  27,  238};
     sa::CRGBA bgFooter          = {6,   6,   8,   198};
     sa::CRGBA bgInput           = {16,  16,  19,  242};
     sa::CRGBA bgBanner          = {18,  24,  20,  218};
@@ -583,8 +609,22 @@ struct ThemeTokens {
     sa::CRGBA divider           = {175, 175, 182, 95};
     sa::CRGBA selectFill        = {225, 225, 230, 58};
     sa::CRGBA selectMuted       = {140, 140, 145, 34};
+    sa::CRGBA accentStrip       = {242, 242, 245, 255};
+    sa::CRGBA accentSecondary   = {105, 178, 250, 255};
 
-    // Strict semantic text palette (white / gray / green / red / yellow)
+    // Live customizable window & HUD finish tokens
+    uint8_t   presetId          = 0;    // Active ThemePreset
+    uint8_t   hudStyle          = 1;    // 0 = Minimalist, 1 = Extended
+    uint8_t   decorationId      = 1;    // Independent UiDecoration (0..5)
+    uint8_t   radarShape        = 0;    // 0 = Square (GTA V), 1 = Circle (GTA IV / Vice City)
+    uint8_t   vitalsLayout      = 0;    // 0 = On Radar, 1 = Top-Right (Classic SA / VC)
+    bool      showBorders       = true;
+    uint8_t   headerGradient    = 1;    // 0=Solid, 1=Subtle, 2=Vivid
+    uint8_t   glassStyle        = 0;    // 0=Solid, 1=Gradient, 2=Frosted Glass Sheen
+    float     rounding          = 4.5f;
+    float     borderWidthPx     = 1.0f; // 1.0 / 1.5 / 2.2 / 3.0 px
+
+    // Strict semantic text palette (customizable live in Options -> Theme & UI!)
     sa::CRGBA textTitle         = {242, 242, 245, 255};
     sa::CRGBA textCol           = {175, 175, 180, 255};
     sa::CRGBA textNormal        = {204, 204, 208, 255};
@@ -593,6 +633,8 @@ struct ThemeTokens {
     sa::CRGBA textSuccess       = {115, 232, 130, 255};
     sa::CRGBA textDanger        = {238, 86,  86,  255};
     sa::CRGBA textWarning       = {240, 208, 92,  255};
+    sa::CRGBA textInfo          = {105, 178, 250, 255};
+    sa::CRGBA textPurple        = {198, 134, 248, 255};
     sa::CRGBA textFooter        = {198, 198, 204, 255};
 
     // Progress bars
@@ -630,10 +672,123 @@ inline sa::CRGBA ColorDanger()   { return Theme().textDanger; }
 inline sa::CRGBA ColorWarning()  { return Theme().textWarning; }
 inline sa::CRGBA ColorMuted()    { return Theme().textCol; }
 
+inline sa::CRGBA UnpackBusRgba(uint32_t rgba) {
+    return {
+        static_cast<uint8_t>((rgba >> 24) & 0xFFu),
+        static_cast<uint8_t>((rgba >> 16) & 0xFFu),
+        static_cast<uint8_t>((rgba >> 8)  & 0xFFu),
+        static_cast<uint8_t>(rgba & 0xFFu)
+    };
+}
+
+inline sa::CRGBA BlendColor(sa::CRGBA a, sa::CRGBA b, float t, uint8_t outAlpha) {
+    float k = std::clamp(t, 0.0f, 1.0f);
+    auto ch = [k](uint8_t x, uint8_t y) -> uint8_t {
+        return static_cast<uint8_t>(std::clamp(std::round(x + (static_cast<float>(y) - x) * k), 0.0f, 255.0f));
+    };
+    return {ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b), outAlpha};
+}
+
 inline void SyncFromSharedBus() {
     if (auto* b = modbus::GetBus(); b && b->uiKitInstalled) {
         UseRussianFlag() = b->useRussian;
-        Theme().uiScale  = std::clamp(b->uiScale, 0.70f, 1.40f);
+        auto& t = Theme();
+        t.uiScale = std::clamp(b->uiScale, 0.70f, 1.40f);
+        const auto& bt = b->theme;
+        if (bt.bgBody != 0u) {
+            t.presetId       = bt.presetId;
+            t.hudStyle       = bt.hudStyle;
+            t.decorationId   = bt.decorationId;
+            t.radarShape     = bt.radarShape;
+            t.vitalsLayout   = bt.vitalsLayout;
+            t.showBorders    = (bt.showBorders != 0);
+            t.headerGradient = bt.headerGradient;
+            t.glassStyle     = bt.glassStyle;
+            t.rounding       = bt.roundingPx;
+            t.borderWidthPx  = std::clamp(bt.borderWidthPx, 1.0f, 3.5f);
+            t.bgBody         = UnpackBusRgba(bt.bgBody);
+            t.bgBodyBottom   = UnpackBusRgba(bt.bgBodyBottom);
+            t.bgHeader       = UnpackBusRgba(bt.bgHeader);
+            t.bgHeaderRight  = UnpackBusRgba(bt.bgHeaderRight);
+            t.bgFooter       = UnpackBusRgba(bt.bgFooter);
+            t.borderSubtle   = t.showBorders ? UnpackBusRgba(bt.borderSubtle) : sa::CRGBA{0, 0, 0, 0};
+            t.divider        = UnpackBusRgba(bt.divider);
+            t.selectFill     = UnpackBusRgba(bt.selectFill);
+            t.accentStrip    = UnpackBusRgba(bt.accentStrip);
+            t.textTitle      = UnpackBusRgba(bt.textTitle);
+            t.textNormal     = UnpackBusRgba(bt.textNormal);
+            t.textSelected   = UnpackBusRgba(bt.textSelected);
+            t.textCol        = UnpackBusRgba(bt.textCol);
+            t.textSuccess    = UnpackBusRgba(bt.textSuccess);
+            t.textWarning    = UnpackBusRgba(bt.textWarning);
+            t.textDanger     = UnpackBusRgba(bt.textDanger);
+            t.textInfo       = UnpackBusRgba(bt.textInfo);
+            t.textPurple     = UnpackBusRgba(bt.textPurple);
+
+            // Derive signature secondary HUD accent for expressive dual-tone frames (Vice Pink->Cyan, Cyber Yellow->Cyan, Grove Green->Gold, etc.)
+            switch (t.presetId) {
+                case static_cast<uint8_t>(modbus::ThemePreset::ViceNeon):
+                    t.accentSecondary = {28, 240, 255, 255}; // Iconic Vice City Electric Cyan!
+                    break;
+                case static_cast<uint8_t>(modbus::ThemePreset::GroveStreet):
+                    t.accentSecondary = t.textWarning;       // Grove Emerald + Street Gold
+                    break;
+                case static_cast<uint8_t>(modbus::ThemePreset::CyberGold):
+                    t.accentSecondary = {28, 236, 255, 255}; // Cyber Yellow + Electric Cyan
+                    break;
+                case static_cast<uint8_t>(modbus::ThemePreset::WarmNoir):
+                    t.accentSecondary = t.textDanger;        // Antique Gold + Crimson
+                    break;
+                case static_cast<uint8_t>(modbus::ThemePreset::MidnightGlass):
+                    t.accentSecondary = t.textPurple;        // Sky Cyan + Deep Violet
+                    break;
+                case static_cast<uint8_t>(modbus::ThemePreset::GtaVBlue):
+                    t.accentSecondary = {148, 218, 255, 255};// GTA V Blue + Ice Highlight
+                    break;
+                default: {
+                    // Custom / Classic: derive clean complementary accent from headerRight + textInfo
+                    int diff = std::abs(int(t.bgHeaderRight.r) - int(t.bgHeaderRight.b)) +
+                               std::abs(int(t.bgHeaderRight.g) - int(t.bgHeaderRight.b));
+                    t.accentSecondary = (diff > 36)
+                        ? BlendColor(t.bgHeaderRight, t.textSelected, 0.42f, 255)
+                        : BlendColor(t.accentStrip, t.textInfo, 0.35f, 255);
+                    break;
+                }
+            }
+
+            // Derive ALL secondary, bar, input, banner, swatch & radial wheel tokens from live theme!
+            t.bgInput        = BlendColor(t.bgBody, t.divider, 0.14f, static_cast<uint8_t>(std::min<int>(246, t.bgBody.a + 32)));
+            t.bgBanner       = BlendColor(t.bgHeader, t.accentStrip, 0.14f, static_cast<uint8_t>(std::min<int>(232, t.bgBody.a + 14)));
+            t.selectMuted    = {t.selectFill.r, t.selectFill.g, t.selectFill.b,
+                                static_cast<uint8_t>(std::max<int>(18, static_cast<int>(t.selectFill.a) * 52 / 100))};
+            t.textFooter     = t.textNormal;
+            t.textDisabled   = {static_cast<uint8_t>(t.textCol.r * 65 / 100),
+                                static_cast<uint8_t>(t.textCol.g * 65 / 100),
+                                static_cast<uint8_t>(t.textCol.b * 65 / 100), 255};
+
+            t.barTrack       = BlendColor(t.bgHeader, t.divider, 0.28f, 198);
+            t.barFill        = t.accentStrip;
+            t.barGain        = t.textSuccess;
+            t.barLoss        = t.textDanger;
+            t.barBonus       = t.textWarning;
+
+            t.swatchBorder   = t.showBorders ? t.borderSubtle : t.divider;
+            t.swatchSelected = t.accentStrip;
+
+            const uint8_t wAlpha     = static_cast<uint8_t>(std::clamp<int>(t.bgBody.a, 155, 228));
+            const uint8_t wEmptyA    = static_cast<uint8_t>(std::clamp<int>(t.bgBody.a * 58 / 100, 88, 155));
+            const uint8_t wEqA       = static_cast<uint8_t>(std::clamp<int>(t.bgBody.a + 12, 175, 236));
+            const uint8_t wHovA      = static_cast<uint8_t>(std::clamp<int>(t.bgBody.a + 24, 198, 244));
+            t.wheelFill              = {t.bgBody.r, t.bgBody.g, t.bgBody.b, wAlpha};
+            t.wheelFillEmpty         = {t.bgBody.r, t.bgBody.g, t.bgBody.b, wEmptyA};
+            t.wheelFillEquipped      = BlendColor(t.bgBody, t.accentStrip, 0.22f, wEqA);
+            t.wheelFillHover         = BlendColor(t.bgHeader, t.accentStrip, 0.34f, wHovA);
+            t.wheelRim               = t.showBorders ? t.borderSubtle : sa::CRGBA{t.divider.r, t.divider.g, t.divider.b, 85};
+            t.wheelRimEmpty          = {t.divider.r, t.divider.g, t.divider.b, 56};
+            t.wheelRimHover          = t.accentStrip;
+            t.wheelHubBg             = {t.bgHeader.r, t.bgHeader.g, t.bgHeader.b, static_cast<uint8_t>(std::clamp<int>(t.bgHeader.a, 190, 242))};
+            t.wheelHubRim            = t.showBorders ? t.borderSubtle : sa::CRGBA{t.accentStrip.r, t.accentStrip.g, t.accentStrip.b, 145};
+        }
     }
 }
 
@@ -787,18 +942,45 @@ inline void Border(float x, float y, float w, float h, float thickX, float thick
     Rect(x + w,  y,      tx,            h,  col);
 }
 
-// 3. Panel: Sleek translucent surface + subtle light perimeter border
+// 3. Panel: Sleek translucent surface (solid / vertical gradient / frosted glass sheen) + optional themed border
 inline void Panel(float x, float y, float w, float h, sa::CRGBA bg,
                   sa::CRGBA border = {0, 0, 0, 0},
-                  float borderPxX = 0.75f, float borderPxY = 0.75f, float rounding = 4.5f)
+                  float borderPxX = 0.75f, float borderPxY = 0.75f, float rounding = -1.0f)
 {
+    const auto& th = Theme();
+    const float useRound = (rounding >= 0.0f) ? rounding : th.rounding;
     if (auto* api = modbus::GetImGui()) {
-        if (bg.a > 0) api->drawRect(x, y, w, h, PackRgba(bg), rounding);
-        if (border.a > 0) api->drawBorder(x, y, w, h, std::max(1.0f, (borderPxX + borderPxY) * 0.5f), PackRgba(border), rounding);
+        if (bg.a > 0) {
+            if (th.glassStyle >= 1 && api->drawRectGradient && h >= 18.0f) {
+                sa::CRGBA bot = th.bgBodyBottom;
+                bot.a = bg.a;
+                // Subtle rounded backing + vertical gradient body
+                if (useRound > 0.5f) {
+                    api->drawRect(x, y, w, h, PackRgba(bg), useRound);
+                    api->drawRectGradient(x + 1.0f, y + 1.0f, std::max(0.0f, w - 2.0f), std::max(0.0f, h - 2.0f),
+                                          PackRgba(bg), PackRgba(bg), PackRgba(bot), PackRgba(bot));
+                } else {
+                    api->drawRectGradient(x, y, w, h, PackRgba(bg), PackRgba(bg), PackRgba(bot), PackRgba(bot));
+                }
+                // Frosted Glass Sheen (glassStyle == 2): subtle top specular gloss + soft inner edge
+                if (th.glassStyle >= 2 && h >= 32.0f) {
+                    const float sheenH = std::min(h * 0.42f, 68.0f);
+                    api->drawRectGradient(x + 1.0f, y + 1.0f, std::max(0.0f, w - 2.0f), sheenH,
+                                          0xFFFFFF18u, 0xFFFFFF14u, 0xFFFFFF00u, 0xFFFFFF00u);
+                }
+            } else {
+                api->drawRect(x, y, w, h, PackRgba(bg), useRound);
+            }
+        }
+        if (border.a > 0 && th.showBorders) {
+            const float reqThk = (borderPxX + borderPxY) * 0.5f;
+            const float useThk = std::max(th.borderWidthPx, reqThk);
+            api->drawBorder(x, y, w, h, useThk, PackRgba(border), useRound);
+        }
         return;
     }
     Rect(x, y, w, h, bg);
-    if (border.a > 0) {
+    if (border.a > 0 && th.showBorders) {
         Border(x, y, w, h, borderPxX, borderPxY, border);
     }
 }
@@ -995,7 +1177,18 @@ inline void Header(float x, float y, float w, float h, float padX,
                    bool drawDivider = true, float badgeReserveRatio = 0.36f)
 {
     (void)titleSx; (void)titleSy; (void)badgeSx; (void)badgeSy;
-    prim::Rect(x, y, w, h, bgCol);
+    const auto& th = Theme();
+    if (auto* api = modbus::GetImGui(); api && th.headerGradient >= 1 && api->drawRectGradient) {
+        sa::CRGBA rCol = th.bgHeaderRight;
+        rCol.a = bgCol.a;
+        api->drawRectGradient(x, y, w, h, prim::PackRgba(bgCol), prim::PackRgba(rCol),
+                              prim::PackRgba(rCol), prim::PackRgba(bgCol));
+        if (th.glassStyle >= 2) {
+            api->drawRectGradient(x, y, w, h * 0.52f, 0xFFFFFF1Cu, 0xFFFFFF0Eu, 0xFFFFFF00u, 0xFFFFFF00u);
+        }
+    } else {
+        prim::Rect(x, y, w, h, bgCol);
+    }
     const float gapX     = rightBadge.empty() ? 0.0f : (5.0f * xScale);
     const float badgeRes = rightBadge.empty() ? 0.0f : (w * badgeReserveRatio);
     const float titleW   = std::max(16.0f * xScale, w - padX * 2.0f - badgeRes - gapX);
@@ -1221,6 +1414,498 @@ inline void Button(const RectBox& box, const std::string& label, bool focused, b
                      2, 0.50f, 13.5f, 24.0f, 0, txt);
 }
 
+// ============================================================================
+// Dumb Reusable Ornamental HUD Primitives (Minimalist vs Extended Themed HUD!)
+// Strictly Tier 1.5 presentational widgets — zero gameplay logic!
+// ============================================================================
+inline void DrawCornerBracket(float cx, float cy, float dx, float dy, float len, float thick, sa::CRGBA col) {
+    if (col.a == 0 || len <= 1.0f) return;
+    if (auto* api = modbus::GetImGui()) {
+        const uint32_t c = prim::PackRgba(col);
+        api->drawLine(cx, cy, cx + dx * len, cy, thick, c);
+        api->drawLine(cx, cy, cx, cy + dy * len, thick, c);
+    }
+}
+
+// HudSurface: Unified themed card/pill for HUD cards (Timers, Radio, Subtitles, Banners)
+//   decorationId == None: sleek clean translucent panel with subtle theme border
+//   decorationId != None: expressive theme-tinted gradient body & decoupled UI Decoration motif
+inline void HudSurface(float x, float y, float w, float h, float alpha01 = 1.0f,
+                       bool topAccentBar = true, float roundingOverride = -1.0f)
+{
+    const auto& th = Theme();
+    const float a  = std::clamp(alpha01, 0.0f, 1.0f);
+    if (a <= 0.01f || w <= 2.0f || h <= 2.0f) return;
+
+    x = std::floor(x);
+    y = std::floor(y);
+    w = std::ceil(w);
+    h = std::ceil(h);
+
+    const float rnd   = (roundingOverride >= 0.0f) ? roundingOverride : std::clamp(th.rounding, 0.0f, 8.0f);
+    const float bThk  = std::clamp(th.borderWidthPx, 1.0f, 3.2f);
+    auto* api = modbus::GetImGui();
+
+    const auto deco = static_cast<modbus::UiDecoration>(th.decorationId);
+    if (deco == modbus::UiDecoration::None || !api) {
+        prim::Panel(x, y, w, h,
+                    WithAlpha(th.bgBody, a),
+                    th.showBorders ? WithAlpha(th.borderSubtle, a) : sa::CRGBA{0, 0, 0, 0},
+                    bThk, bThk, rnd);
+        return;
+    }
+
+    const bool isViceDeco  = (deco == modbus::UiDecoration::ViceNeon80s);
+    const bool isGroveDeco = (deco == modbus::UiDecoration::GroveStripes);
+    const bool isCyberDeco = (deco == modbus::UiDecoration::CyberTech);
+    const bool isNoirDeco  = (deco == modbus::UiDecoration::NoirClassic);
+    const bool isTactDeco  = (deco == modbus::UiDecoration::Tactical);
+
+    const sa::CRGBA acc1 = WithAlpha(th.accentStrip, a);
+    const sa::CRGBA acc2 = WithAlpha(th.accentSecondary, a);
+    const sa::CRGBA bgTL = WithAlpha(BlendColor(th.bgBody, th.bgHeader, isViceDeco ? 0.42f : 0.28f, th.bgBody.a), a);
+    const sa::CRGBA bgBR = WithAlpha(BlendColor(th.bgBodyBottom, th.bgHeaderRight, isViceDeco ? 0.36f : 0.22f, th.bgBody.a), a);
+
+    // 1. Soft outer neon halo on Vice Neon / Cyber / Frosted Glass
+    if (isViceDeco || isCyberDeco || th.glassStyle >= 2) {
+        api->drawBorder(x - 1.5f, y - 1.5f, w + 3.0f, h + 3.0f, bThk + 1.4f,
+                        prim::PackRgba(WithAlpha(th.accentStrip, a * (isViceDeco ? 0.34f : 0.20f))), rnd + 1.5f);
+    }
+
+    // 2. Rich dual-tone themed surface fill
+    if (rnd > 0.5f) {
+        api->drawRect(x, y, w, h, prim::PackRgba(bgTL), rnd);
+        if (api->drawRectGradient && h >= 12.0f) {
+            api->drawRectGradient(x + 1.0f, y + 1.0f, std::max(0.0f, w - 2.0f), std::max(0.0f, h - 2.0f),
+                                  prim::PackRgba(bgTL), prim::PackRgba(bgTL),
+                                  prim::PackRgba(bgBR), prim::PackRgba(bgBR));
+        }
+    } else if (api->drawRectGradient) {
+        api->drawRectGradient(x, y, w, h, prim::PackRgba(bgTL), prim::PackRgba(bgTL),
+                              prim::PackRgba(bgBR), prim::PackRgba(bgBR));
+    } else {
+        api->drawRect(x, y, w, h, prim::PackRgba(bgTL), 0.0f);
+    }
+
+    if (api->drawRectGradient && h >= 18.0f) {
+        const float sheenH = std::min(h * 0.44f, 26.0f);
+        api->drawRectGradient(x + 1.0f, y + 1.0f, std::max(0.0f, w - 2.0f), sheenH,
+                              0xFFFFFF18u, 0xFFFFFF10u, 0xFFFFFF00u, 0xFFFFFF00u);
+    }
+
+    // 3. Perimeter border respecting global BorderWidth!
+    if (th.showBorders) {
+        sa::CRGBA bdrCol = isViceDeco ? WithAlpha(th.accentStrip, a * 0.80f)
+                                      : WithAlpha(th.borderSubtle, a * 0.92f);
+        api->drawBorder(x, y, w, h, bThk, prim::PackRgba(bdrCol), rnd);
+    }
+
+    // 4. Dual-tone glowing top accent rail
+    if (topAccentBar && deco != modbus::UiDecoration::None && api->drawRectGradient && w >= 24.0f) {
+        const float railH = (isViceDeco || isCyberDeco) ? std::max(2.2f, bThk) : std::max(1.8f, bThk * 0.85f);
+        api->drawRectGradient(x + 1.0f, y, std::max(0.0f, w - 2.0f), railH,
+                              prim::PackRgba(acc1), prim::PackRgba(acc2),
+                              prim::PackRgba(acc2), prim::PackRgba(acc1));
+    }
+
+    // 5. Decoupled UI Decoration Ornaments (always colored by active theme!)
+    const float cLen = std::clamp(std::min(w, h) * 0.24f, 6.0f, 13.0f);
+    const float cThk = std::max(1.6f, bThk * 0.95f);
+    if (isViceDeco) {
+        DrawCornerBracket(x + 1.0f, y + 1.0f, +1.0f, +1.0f, cLen, cThk, acc1);
+        DrawCornerBracket(x + w - 1.0f, y + 1.0f, -1.0f, +1.0f, cLen, cThk, acc2);
+        DrawCornerBracket(x + 1.0f, y + h - 1.0f, +1.0f, -1.0f, cLen, cThk, acc2);
+        DrawCornerBracket(x + w - 1.0f, y + h - 1.0f, -1.0f, -1.0f, cLen, cThk, acc1);
+        if (api->drawRectGradient) {
+            api->drawRectGradient(x + 6.0f, y + h - 1.6f, std::max(0.0f, w - 12.0f), 1.5f,
+                                  prim::PackRgba(WithAlpha(acc2, 0.85f)), prim::PackRgba(WithAlpha(acc1, 0.85f)),
+                                  prim::PackRgba(WithAlpha(acc1, 0.85f)), prim::PackRgba(WithAlpha(acc2, 0.85f)));
+        }
+    } else if (isGroveDeco) {
+        api->drawRect(x + 1.0f, y + 3.0f, 2.5f, std::max(0.0f, h - 6.0f), prim::PackRgba(acc1), 1.0f);
+        api->drawRect(x + 4.5f, y + 5.0f, 1.2f, std::max(0.0f, h - 10.0f), prim::PackRgba(WithAlpha(acc2, 0.80f)), 0.5f);
+        DrawCornerBracket(x + w - 1.0f, y + h - 1.0f, -1.0f, -1.0f, cLen, cThk, acc1);
+    } else if (isCyberDeco) {
+        DrawCornerBracket(x, y, +1.0f, +1.0f, cLen + 2.0f, cThk + 0.4f, acc1);
+        DrawCornerBracket(x + w, y + h, -1.0f, -1.0f, cLen + 2.0f, cThk + 0.4f, acc2);
+        api->drawRect(x + w - 10.0f, y + 3.5f, 7.0f, 1.8f, prim::PackRgba(acc2), 0.0f);
+        api->drawRect(x + 3.0f, y + h - 5.0f, 7.0f, 1.8f, prim::PackRgba(acc1), 0.0f);
+    } else if (isNoirDeco) {
+        api->drawBorder(x + 2.5f, y + 2.5f, std::max(0.0f, w - 5.0f), std::max(0.0f, h - 5.0f),
+                        0.85f, prim::PackRgba(WithAlpha(acc1, 0.42f)), std::max(0.0f, rnd - 1.5f));
+        api->drawRect(x + 1.0f, y + 1.0f, 3.5f, 3.5f, prim::PackRgba(acc1), 0.0f);
+        api->drawRect(x + w - 4.5f, y + h - 4.5f, 3.5f, 3.5f, prim::PackRgba(acc2), 0.0f);
+    } else if (isTactDeco) {
+        DrawCornerBracket(x + 1.0f, y + 1.0f, +1.0f, +1.0f, cLen * 0.85f, cThk, WithAlpha(acc1, 0.90f));
+        DrawCornerBracket(x + w - 1.0f, y + h - 1.0f, -1.0f, -1.0f, cLen * 0.85f, cThk, WithAlpha(acc2, 0.85f));
+    }
+}
+
+// RadarDecorFrame: Pixel-perfect Square Radar Frame (supports footH == 0 when vitals are Top-Right!)
+// ZERO width overhang between map and bottom tray in BOTH Minimalist and Extended modes!
+// ============================================================================
+// TIER 1B — RenderWare Im2D Crisp 2D Primitives (Pre-Blips Engine-Native Z-Order)
+// Used strictly by Tier 1.5/2 HUD components that must render UNDER vanilla
+// RenderWare overlays such as CRadar::DrawBlips() (N icon & radar markers).
+// ============================================================================
+namespace rw2d {
+
+inline void FillRect(float x, float y, float w, float h, sa::CRGBA col) {
+    if (w <= 0.1f || h <= 0.1f || col.a == 0) return;
+    const float z   = sa::rw::GetNearScreenZ();
+    const float rhw = sa::rw::GetRecipNearClip();
+    const uint32_t c = sa::rw::PackColor(col.r, col.g, col.b, col.a);
+    sa::rw::RwIm2DVertex v[4] = {
+        {x,     y,     z, rhw, c, 0.0f, 0.0f},
+        {x + w, y,     z, rhw, c, 0.0f, 0.0f},
+        {x,     y + h, z, rhw, c, 0.0f, 0.0f},
+        {x + w, y + h, z, rhw, c, 0.0f, 0.0f}
+    };
+    sa::rw::Im2DRenderPrimitive(sa::rw::PRIM_TRISTRIP, v, 4);
+}
+
+inline void FillRectGrad(float x, float y, float w, float h,
+                         sa::CRGBA cTL, sa::CRGBA cTR, sa::CRGBA cBR, sa::CRGBA cBL)
+{
+    if (w <= 0.1f || h <= 0.1f) return;
+    const float z   = sa::rw::GetNearScreenZ();
+    const float rhw = sa::rw::GetRecipNearClip();
+    sa::rw::RwIm2DVertex v[4] = {
+        {x,     y,     z, rhw, sa::rw::PackColor(cTL.r, cTL.g, cTL.b, cTL.a), 0.0f, 0.0f},
+        {x + w, y,     z, rhw, sa::rw::PackColor(cTR.r, cTR.g, cTR.b, cTR.a), 0.0f, 0.0f},
+        {x,     y + h, z, rhw, sa::rw::PackColor(cBL.r, cBL.g, cBL.b, cBL.a), 0.0f, 0.0f},
+        {x + w, y + h, z, rhw, sa::rw::PackColor(cBR.r, cBR.g, cBR.b, cBR.a), 0.0f, 0.0f}
+    };
+    sa::rw::Im2DRenderPrimitive(sa::rw::PRIM_TRISTRIP, v, 4);
+}
+
+inline void StrokeRect(float x, float y, float w, float h, float thk, sa::CRGBA col) {
+    if (w <= 0.1f || h <= 0.1f || thk <= 0.05f || col.a == 0) return;
+    const float t = std::min(thk, std::min(w, h) * 0.5f);
+    FillRect(x,         y,         w, t, col); // Top
+    FillRect(x,         y + h - t, w, t, col); // Bottom
+    FillRect(x,         y + t,     t, h - t * 2.0f, col); // Left
+    FillRect(x + w - t, y + t,     t, h - t * 2.0f, col); // Right
+}
+
+inline void Line(float x0, float y0, float x1, float y1, float thk, sa::CRGBA col) {
+    if (thk <= 0.05f || col.a == 0) return;
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 0.1f) return;
+    const float nx = (-dy / len) * (thk * 0.5f);
+    const float ny = ( dx / len) * (thk * 0.5f);
+    const float z   = sa::rw::GetNearScreenZ();
+    const float rhw = sa::rw::GetRecipNearClip();
+    const uint32_t c = sa::rw::PackColor(col.r, col.g, col.b, col.a);
+    sa::rw::RwIm2DVertex v[4] = {
+        {x0 + nx, y0 + ny, z, rhw, c, 0.0f, 0.0f},
+        {x1 + nx, y1 + ny, z, rhw, c, 0.0f, 0.0f},
+        {x0 - nx, y0 - ny, z, rhw, c, 0.0f, 0.0f},
+        {x1 - nx, y1 - ny, z, rhw, c, 0.0f, 0.0f}
+    };
+    sa::rw::Im2DRenderPrimitive(sa::rw::PRIM_TRISTRIP, v, 4);
+}
+
+inline void FillArc(float cx, float cy, float rIn, float rOut,
+                    float a0, float a1, int segs, sa::CRGBA col)
+{
+    if (rOut <= rIn + 0.05f || col.a == 0 || segs < 2) return;
+    segs = std::clamp(segs, 6, 112);
+    const float z   = sa::rw::GetNearScreenZ();
+    const float rhw = sa::rw::GetRecipNearClip();
+    const uint32_t cSolid = sa::rw::PackColor(col.r, col.g, col.b, col.a);
+    const uint32_t cZero  = sa::rw::PackColor(col.r, col.g, col.b, 0);
+
+    // 1.15px sub-pixel alpha-feathered AA fringes (exact same technique as Dear ImGui AA!)
+    const float aa = std::min(1.15f, (rOut - rIn) * 0.45f);
+    const float rCoreIn  = rIn  + aa * 0.35f;
+    const float rCoreOut = rOut - aa * 0.35f;
+    const float rAaIn    = std::max(0.5f, rCoreIn  - aa);
+    const float rAaOut   = rCoreOut + aa;
+
+    sa::rw::RwIm2DVertex verts[(112 + 1) * 2];
+    const float step = (a1 - a0) / static_cast<float>(segs);
+
+    auto emitStrip = [&](float rA, uint32_t cA, float rB, uint32_t cB) {
+        for (int i = 0; i <= segs; ++i) {
+            const float a    = a0 + step * static_cast<float>(i);
+            const float ca   = std::cos(a);
+            const float sa_v = std::sin(a);
+            verts[i * 2 + 0] = {cx + ca * rB, cy + sa_v * rB, z, rhw, cB, 0.0f, 0.0f};
+            verts[i * 2 + 1] = {cx + ca * rA, cy + sa_v * rA, z, rhw, cA, 0.0f, 0.0f};
+        }
+        sa::rw::Im2DRenderPrimitive(sa::rw::PRIM_TRISTRIP, verts, (segs + 1) * 2);
+    };
+
+    // Core solid band
+    if (rCoreOut > rCoreIn + 0.05f) {
+        emitStrip(rCoreIn, cSolid, rCoreOut, cSolid);
+    }
+    // Outer smooth alpha-feathered AA fringe
+    emitStrip(rCoreOut, cSolid, rAaOut, cZero);
+    // Inner smooth alpha-feathered AA fringe
+    emitStrip(rAaIn, cZero, rCoreIn, cSolid);
+}
+
+inline void CornerBracket(float x, float y, float dirX, float dirY, float len, float thk, sa::CRGBA col) {
+    FillRect(dirX > 0.0f ? x : (x - len), dirY > 0.0f ? y : (y - thk), len, thk, col);
+    FillRect(dirX > 0.0f ? x : (x - thk), dirY > 0.0f ? y : (y - len), thk, len, col);
+}
+
+} // namespace rw2d
+
+// ============================================================================
+// RadarDecorFrameRW: Engine-native RenderWare Im2D Square Radar Frame + Vital Bars
+// Drawn inside HookedRadarDisc4 BEFORE CRadar::DrawBlips() so N & all edge blips
+// ALWAYS render cleanly ON TOP of the radar frame (zero blip overlap!).
+// ============================================================================
+inline void RadarDecorFrameRW(float rl, float rt, float rw, float rh,
+                              float pad, float footH,
+                              float hpF, float armF, float brF, bool showBreath,
+                              bool showVitalsBar, bool lowHp, uint8_t lowHpPulse,
+                              float sy)
+{
+    const auto& th = Theme();
+    rl = std::floor(rl);
+    rt = std::floor(rt);
+    rw = std::ceil(rw);
+    rh = std::ceil(rh);
+    const float bThk = std::clamp(th.borderWidthPx, 1.0f, 3.0f);
+    const auto  deco = static_cast<modbus::UiDecoration>(th.decorationId);
+    const bool  hasDeco     = (deco != modbus::UiDecoration::None);
+    const bool  isViceDeco  = (deco == modbus::UiDecoration::ViceNeon80s);
+    const bool  isCyberDeco = (deco == modbus::UiDecoration::CyberTech);
+    const bool  isNoirDeco  = (deco == modbus::UiDecoration::NoirClassic);
+
+    const sa::CRGBA acc1 = th.accentStrip;
+    const sa::CRGBA acc2 = th.accentSecondary;
+
+    if (!hasDeco) {
+        // PIXEL-PERFECT Clean Square Radar: bottom tray matches EXACT [rl .. rl+rw] width!
+        if (footH > 0.5f) {
+            const sa::CRGBA trayCol{th.bgBody.r, th.bgBody.g, th.bgBody.b, static_cast<uint8_t>(std::max<int>(th.bgBody.a, 212))};
+            rw2d::FillRect(rl, rt + rh, rw, footH, trayCol);
+            rw2d::FillRect(rl, rt + rh, rw, 1.0f, th.divider);
+        }
+        if (th.showBorders && th.borderSubtle.a > 0) {
+            rw2d::StrokeRect(rl - bThk, rt - bThk, rw + bThk * 2.0f, rh + footH + bThk * 2.0f, bThk, th.borderSubtle);
+        }
+    } else {
+        // PIXEL-PERFECT Flush Decorated Square Radar (ZERO top compass cap bar!)
+        const float p  = std::floor(std::max(3.0f, pad));
+        const float fx = rl - p;
+        const float fw = rw + p * 2.0f;
+        const float fy = rt - p;
+        const float fh = p + rh + (footH > 0.5f ? footH : p);
+        const sa::CRGBA bezelCol{th.bgHeader.r, th.bgHeader.g, th.bgHeader.b, static_cast<uint8_t>(std::max<int>(th.bgHeader.a, 224))};
+
+        // 1. Soft outer neon glow halo
+        if (isViceDeco || isCyberDeco || th.glassStyle >= 2) {
+            rw2d::StrokeRect(fx - 2.0f, fy - 2.0f, fw + 4.0f, fh + 4.0f, bThk + 1.5f,
+                             WithAlpha(acc1, isViceDeco ? 0.34f : 0.20f));
+        }
+
+        // 2. Slim top, side & bottom bezel strips flush with map
+        rw2d::FillRect(fx, fy, fw, p, bezelCol);
+        rw2d::FillRect(fx, rt, p, rh, bezelCol);
+        rw2d::FillRect(rl + rw, rt, p, rh, bezelCol);
+        if (footH <= 0.5f) {
+            rw2d::FillRect(fx, rt + rh, fw, p, bezelCol);
+        }
+
+        // 3. Top dual-tone accent hairline
+        rw2d::FillRectGrad(fx, fy, fw, std::max(1.8f, bThk), acc1, acc2, acc2, acc1);
+
+        // 4. Docked bottom vital tray (exact flush width fw!)
+        if (footH > 0.5f) {
+            const sa::CRGBA trayT{th.bgBody.r, th.bgBody.g, th.bgBody.b, static_cast<uint8_t>(std::max<int>(th.bgBody.a, 220))};
+            const sa::CRGBA trayB{th.bgBodyBottom.r, th.bgBodyBottom.g, th.bgBodyBottom.b, trayT.a};
+            rw2d::FillRectGrad(fx, rt + rh, fw, footH, trayT, trayT, trayB, trayB);
+            rw2d::FillRectGrad(fx + 1.0f, rt + rh, fw - 2.0f, 1.5f, acc1, acc2, acc2, acc1);
+        }
+
+        // 5. Inner hairline rim & outer perimeter
+        rw2d::StrokeRect(rl, rt, rw, rh, 1.0f, bezelCol);
+        if (th.showBorders) {
+            rw2d::FillRect(fx, fy, bThk, fh, acc1);
+            rw2d::FillRect(fx + fw - bThk, fy, bThk, fh, acc2);
+            rw2d::FillRect(fx, fy + fh - bThk, fw, bThk, isViceDeco ? acc2 : acc1);
+        }
+
+        // 6. Signature 4-Corner Brackets
+        const float bLen = (isViceDeco || isCyberDeco) ? 14.0f : 11.0f;
+        const float cThk = std::max(1.8f, bThk * 1.10f);
+        rw2d::CornerBracket(fx - 1.0f,      fy - 1.0f,      +1.0f, +1.0f, bLen, cThk, acc1);
+        rw2d::CornerBracket(fx + fw + 1.0f, fy - 1.0f,      -1.0f, +1.0f, bLen, cThk, acc2);
+        rw2d::CornerBracket(fx - 1.0f,      fy + fh + 1.0f, +1.0f, -1.0f, bLen, cThk, isNoirDeco ? acc1 : acc2);
+        rw2d::CornerBracket(fx + fw + 1.0f, fy + fh + 1.0f, -1.0f, -1.0f, bLen, cThk, acc1);
+    }
+
+    // 7. Crisp Square-Radar Vital Bars drawn inside RW pass (zero overhang, under blips!)
+    if (showVitalsBar && footH > 0.5f) {
+        const float barH    = std::floor(std::clamp(6.0f * sy * 0.52f, 4.5f, 8.0f));
+        const float inset   = hasDeco ? 3.0f : 4.0f;
+        const float bx      = rl + inset;
+        const float innerW  = std::max(24.0f, rw - inset * 2.0f);
+        const float by      = std::floor(rt + rh + (footH - barH) * 0.5f);
+        const float gap     = 4.0f;
+        const float hpSlotW = std::floor((innerW - gap) * 0.50f);
+        const float rightW  = innerW - hpSlotW - gap;
+
+        const sa::CRGBA hpBase  = (hasDeco && isViceDeco) ? th.accentStrip : th.textSuccess;
+        const sa::CRGBA hpBg    = BlendColor(th.barTrack, hpBase, 0.24f, 185);
+        const sa::CRGBA hpFill  = lowHp ? sa::CRGBA{th.textDanger.r, th.textDanger.g, th.textDanger.b, lowHpPulse}
+                                        : sa::CRGBA{hpBase.r, hpBase.g, hpBase.b, 248};
+        rw2d::FillRect(bx, by, hpSlotW, barH, hpBg);
+        if (hpF > 0.005f) {
+            rw2d::FillRect(bx, by, hpSlotW * std::clamp(hpF, 0.0f, 1.0f), barH, hpFill);
+        }
+
+        const sa::CRGBA armBase = (hasDeco && isViceDeco) ? th.accentSecondary : th.textInfo;
+        const sa::CRGBA armBg   = BlendColor(th.barTrack, armBase, 0.24f, 185);
+        const sa::CRGBA armFill = {armBase.r, armBase.g, armBase.b, 248};
+        const sa::CRGBA brCol   = BlendColor(armBase, th.textSuccess, 0.40f, 248);
+        const sa::CRGBA brBg    = BlendColor(th.barTrack, brCol, 0.24f, 185);
+
+        const float rx0 = bx + hpSlotW + gap;
+        if (showBreath) {
+            const float halfR = std::floor((rightW - gap) * 0.5f);
+            rw2d::FillRect(rx0, by, halfR, barH, armBg);
+            if (armF > 0.005f) {
+                rw2d::FillRect(rx0, by, halfR * std::clamp(armF, 0.0f, 1.0f), barH, armFill);
+            }
+            const float brX = rx0 + halfR + gap;
+            const float brW = std::max(8.0f, (bx + innerW) - brX);
+            rw2d::FillRect(brX, by, brW, barH, brBg);
+            if (brF > 0.005f) {
+                rw2d::FillRect(brX, by, brW * std::clamp(brF, 0.0f, 1.0f), barH, brCol);
+            }
+        } else {
+            rw2d::FillRect(rx0, by, rightW, barH, armBg);
+            if (armF > 0.005f) {
+                rw2d::FillRect(rx0, by, rightW * std::clamp(armF, 0.0f, 1.0f), barH, armFill);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// RadarCircleFrameRW: Ultra-Sleek Razor-Thin GTA IV Circular Ring Radar!
+// Drawn via RenderWare Im2D inside HookedRadarDisc4 BEFORE CRadar::DrawBlips()
+// so the North 'N' icon and ALL edge radar blips sit cleanly ON TOP of the ring!
+// ============================================================================
+inline void RadarCircleFrameRW(float cx, float cy, float radius,
+                               float hpF, float armF, float brF, bool showBreath,
+                               bool showVitalsRing, bool lowHp, uint8_t lowHpPulse,
+                               float sy)
+{
+    if (radius < 16.0f) return;
+    const auto& th = Theme();
+
+    constexpr float kPi  = 3.14159265358979323846f;
+    constexpr float kPi2 = 6.28318530718530717959f;
+    const float bThk = std::clamp(th.borderWidthPx, 1.0f, 2.2f);
+    const auto  deco = static_cast<modbus::UiDecoration>(th.decorationId);
+    const bool  hasDeco     = (deco != modbus::UiDecoration::None);
+    const bool  isViceDeco  = (deco == modbus::UiDecoration::ViceNeon80s);
+    const bool  isGroveDeco = (deco == modbus::UiDecoration::GroveStripes);
+    const bool  isCyberDeco = (deco == modbus::UiDecoration::CyberTech);
+    const bool  isNoirDeco  = (deco == modbus::UiDecoration::NoirClassic);
+
+    // Ultra-sleek razor-thin GTA IV ring (3.0..4.2 px — zero chunky tire bloat!)
+    const float ringThk  = showVitalsRing ? std::clamp(3.6f * sy * 0.56f, 3.0f, 4.2f) : 0.0f;
+    const float innerR   = radius - 0.5f;
+    const float trackIn  = innerR + 1.0f;
+    const float trackOut = trackIn + ringThk;
+    const float rimIn    = showVitalsRing ? (trackOut + 1.0f) : (innerR + 0.5f);
+    const float rimOut   = rimIn + (th.showBorders ? std::min(bThk, 1.8f) : 0.9f);
+
+    const sa::CRGBA bezelBg{th.bgHeader.r, th.bgHeader.g, th.bgHeader.b, static_cast<uint8_t>(std::max<int>(th.bgHeader.a, 215))};
+    const sa::CRGBA acc1 = th.accentStrip;
+    const sa::CRGBA acc2 = th.accentSecondary;
+
+    // 1. Subtle thin outer glow only on Vice / Cyber decoration
+    if (hasDeco && (isViceDeco || isCyberDeco)) {
+        rw2d::FillArc(cx, cy, rimOut, rimOut + 2.0f, 0.0f, kPi2, 96,
+                      WithAlpha(acc1, isViceDeco ? 0.28f : 0.18f));
+    }
+
+    // 2. Slim anti-aliased dark bezel ring (also feathers the circular radar mask edge smoothly!)
+    rw2d::FillArc(cx, cy, innerR - 1.4f, rimOut + 0.4f, 0.0f, kPi2, 96, bezelBg);
+
+    // 3. Razor-Thin GTA IV Circular Vitals Arcs (Left = Health, Right = Armor / Breath)
+    if (showVitalsRing) {
+        constexpr float kSep = 0.036f; // Clean hairline divider gap at 12 & 6 o'clock
+        const sa::CRGBA hpBase  = (hasDeco && isViceDeco) ? th.accentStrip : th.textSuccess;
+        const sa::CRGBA armBase = (hasDeco && isViceDeco) ? th.accentSecondary : th.textInfo;
+        const sa::CRGBA brBase  = BlendColor(armBase, th.textSuccess, 0.42f, 245);
+
+        const sa::CRGBA hpTrack  = BlendColor(th.barTrack, hpBase,  0.18f, 155);
+        const sa::CRGBA armTrack = BlendColor(th.barTrack, armBase, 0.18f, 155);
+        const sa::CRGBA brTrack  = BlendColor(th.barTrack, brBase,  0.18f, 155);
+
+        const sa::CRGBA hpFill = lowHp
+            ? sa::CRGBA{th.textDanger.r, th.textDanger.g, th.textDanger.b, lowHpPulse}
+            : sa::CRGBA{hpBase.r, hpBase.g, hpBase.b, 248};
+        const sa::CRGBA armFill = {armBase.r, armBase.g, armBase.b, 248};
+
+        // Left 180 deg (6 -> 9 -> 12 o'clock) = Health
+        const float hpA0 = kPi * 0.5f + kSep;
+        const float hpA1 = kPi * 1.5f - kSep;
+        rw2d::FillArc(cx, cy, trackIn, trackOut, hpA0, hpA1, 56, hpTrack);
+        if (hpF > 0.005f) {
+            const float fillEnd = hpA0 + (hpA1 - hpA0) * std::clamp(hpF, 0.0f, 1.0f);
+            rw2d::FillArc(cx, cy, trackIn, trackOut, hpA0, fillEnd, 56, hpFill);
+        }
+
+        // Right 180 deg (12 -> 3 -> 6 o'clock) = Armor (+ Breath when underwater)
+        const float armA0 = -kPi * 0.5f + kSep;
+        const float armA1 =  kPi * 0.5f - kSep;
+        if (showBreath) {
+            const float midA = 0.0f;
+            rw2d::FillArc(cx, cy, trackIn, trackOut, armA0, midA - kSep, 28, armTrack);
+            if (armF > 0.005f) {
+                rw2d::FillArc(cx, cy, trackIn, trackOut, armA0, armA0 + (midA - kSep - armA0) * std::clamp(armF, 0.0f, 1.0f), 28, armFill);
+            }
+            rw2d::FillArc(cx, cy, trackIn, trackOut, midA + kSep, armA1, 28, brTrack);
+            if (brF > 0.005f) {
+                rw2d::FillArc(cx, cy, trackIn, trackOut, midA + kSep, (midA + kSep) + (armA1 - (midA + kSep)) * std::clamp(brF, 0.0f, 1.0f), 28, brBase);
+            }
+        } else {
+            rw2d::FillArc(cx, cy, trackIn, trackOut, armA0, armA1, 56, armTrack);
+            if (armF > 0.005f) {
+                const float fillEnd = armA0 + (armA1 - armA0) * std::clamp(armF, 0.0f, 1.0f);
+                rw2d::FillArc(cx, cy, trackIn, trackOut, armA0, fillEnd, 56, armFill);
+            }
+        }
+    }
+
+    // 4. Crisp Anti-Aliased Hairline Outer Perimeter Rim
+    if (th.showBorders) {
+        if (hasDeco) {
+            rw2d::FillArc(cx, cy, rimIn, rimOut,  kPi * 0.5f, kPi * 1.5f, 56, acc1);
+            rw2d::FillArc(cx, cy, rimIn, rimOut, -kPi * 0.5f, kPi * 0.5f, 56, acc2);
+        } else {
+            rw2d::FillArc(cx, cy, rimIn, rimOut, 0.0f, kPi2, 96, th.borderSubtle);
+        }
+    }
+
+    // 5. Minimal Clean Outer Theme Ornaments (never overlapping the vitals arcs!)
+    if (hasDeco) {
+        if (isViceDeco || isNoirDeco || isGroveDeco) {
+            rw2d::FillArc(cx, cy, rimOut + 1.8f, rimOut + 2.9f,  kPi * 0.78f,  kPi * 1.22f, 28, WithAlpha(acc1, 0.80f));
+            rw2d::FillArc(cx, cy, rimOut + 1.8f, rimOut + 2.9f, -kPi * 0.22f,  kPi * 0.22f, 28, WithAlpha(acc2, 0.80f));
+        } else if (isCyberDeco) {
+            for (int k = 0; k < 8; ++k) {
+                const float a0 = static_cast<float>(k) * (kPi * 0.25f) - 0.11f;
+                rw2d::FillArc(cx, cy, rimOut + 1.2f, rimOut + 2.6f, a0, a0 + 0.22f, 10, (k & 1) ? acc2 : acc1);
+            }
+        }
+    }
+}
+
 } // namespace widget
 
 // ============================================================================
@@ -1394,7 +2079,8 @@ public:
             s_lastRowCount = totalRows;
 
             const float padInner = 1.6f * xScale;
-            prim::Rect(px + padInner, s_glideY + 0.35f * sy, pw - padInner * 2.0f, rowH - 0.70f * sy, selFill);
+            prim::Rect(px + padInner, s_glideY + 0.35f * sy, pw - padInner * 2.0f, rowH - 0.70f * sy, selFill, std::min(th.rounding, 3.0f));
+            prim::AccentStrip(px + padInner, s_glideY + 1.0f * sy, 2.0f * xScale, rowH - 2.0f * sy, th.accentStrip);
         }
 
         for (int i = 0; i < visible; ++i) {
@@ -1408,12 +2094,14 @@ public:
             const bool isHov = !isSel && r.enabled &&
                                (mx >= rowBox.x && mx <= rowBox.x + rowBox.w &&
                                 my >= rowBox.y && my <= rowBox.y + rowBox.h);
+            const bool isDefaultRight = (r.rightColor.r == 204 && r.rightColor.g == 204 && r.rightColor.b == 208);
+            const sa::CRGBA effRight  = isDefaultRight ? (isSel ? th.textSelected : th.textNormal) : r.rightColor;
             widget::Row(rowBox.x, rowBox.y, rowBox.w, rowBox.h, padX,
                         r.leftGame, r.rightGame, isHov, r.enabled,
                         th.fontRowX * xScale, th.fontRowY * sy, xScale, sy,
                         th.selectMuted,
                         isSel ? th.textSelected : th.textNormal,
-                        isSel ? r.rightColor : r.rightColor,
+                        effRight,
                         th.textTitle, th.textDisabled);
         }
 
@@ -1811,7 +2499,6 @@ inline PhonePalette GetPhonePalette(PhoneTheme theme) {
     const sa::CRGBA chassisRecess    = {10, 11, 14, 245};
     const sa::CRGBA keyBg            = {42, 44, 50, 242};
     const sa::CRGBA keyRim           = {96, 100, 112, 180};
-    const sa::CRGBA keyOk            = {64, 178, 92, 232};
     const sa::CRGBA keyBack          = {190, 70, 70, 224};
 
     if (theme == PhoneTheme::Nokia92) {
@@ -1833,8 +2520,12 @@ inline PhonePalette GetPhonePalette(PhoneTheme theme) {
                 {36, 42, 54, 242}, {92, 108, 134, 185}, {72, 158, 228, 238}, keyBack};
     }
     const auto& th = Theme();
-    return {th.bgBody, th.bgHeader, th.selectFill, th.borderSubtle, th.textTitle, th.textNormal, th.textSuccess,
-            chassisBg, chassisHighlight, chassisRecess, keyBg, keyRim, keyOk, keyBack};
+    const sa::CRGBA themedChassisHi = th.showBorders ? th.borderSubtle : th.divider;
+    return {th.bgBody, th.bgHeader, th.selectFill, th.showBorders ? th.borderSubtle : th.divider,
+            th.textTitle, th.textNormal, th.accentStrip,
+            BlendColor(chassisBg, th.bgHeader, 0.35f, 246),
+            BlendColor(chassisHighlight, themedChassisHi, 0.45f, 215),
+            chassisRecess, keyBg, keyRim, th.accentStrip, th.textDanger};
 }
 
 class PhoneFrame {
@@ -2022,10 +2713,11 @@ public:
             if (api && api->registerRowRect) {
                 api->registerRowRect(idx, rBox.x, rBox.y, rBox.w, rBox.h);
             }
+            const bool isDefR = (r.rightColor.r == 204 && r.rightColor.g == 204 && r.rightColor.b == 208);
             widget::Row(rBox.x, rBox.y, rBox.w, rBox.h, padX,
                         r.leftGame, r.rightGame, (idx == sel), r.enabled,
                         th.fontSubX * xScale, th.fontSubY * sy, xScale, sy,
-                        pal.lcdSel, pal.lcdText, r.rightColor, th.textSelected, th.textDisabled);
+                        pal.lcdSel, pal.lcdText, isDefR ? pal.lcdText : r.rightColor, th.textSelected, th.textDisabled);
         }
 
         // 7. Optional Legacy Softkey Footer (hidden in ImGui mode when HintBar handles hints -> zero empty void!)
@@ -2169,7 +2861,7 @@ public:
             boxH = hdrH + padY * 2.0f + static_cast<float>(lines) * lineH + 1.5f * sy;
         }
 
-        sa::CRGBA accent = th.textTitle;
+        sa::CRGBA accent = th.accentStrip;
         if (m_tone == ToastTone::Danger)       accent = th.textDanger;
         else if (m_tone == ToastTone::Success) accent = th.textSuccess;
         else if (m_tone == ToastTone::Warning) accent = th.textWarning;
@@ -2518,19 +3210,20 @@ public:
 
             // 2. Compact circular current / next rank badges via Dear ImGui (or RW Guard fallback)
             {
-                const sa::CRGBA leftRing = m_props.levelUpFlash ? th.textSuccess : th.borderSubtle;
+                const sa::CRGBA leftRing  = m_props.levelUpFlash ? th.textSuccess : th.accentStrip;
+                const sa::CRGBA rightRing = th.showBorders ? th.borderSubtle : WithAlpha(th.divider, 0.65f);
                 if (modbus::GetImGui()) {
                     prim::Disc(leftCX, badgeY, badgeR, 28, WithAlpha(th.bgHeader, a * 0.94f));
                     prim::Arc(leftCX, badgeY, badgeR - 0.85f * sy, badgeR, 0.0f, kPi2, 28, WithAlpha(leftRing, a));
                     prim::Disc(rightCX, badgeY, badgeR, 28, WithAlpha(th.bgBody, a * 0.86f));
-                    prim::Arc(rightCX, badgeY, badgeR - 0.70f * sy, badgeR, 0.0f, kPi2, 28, WithAlpha(th.borderSubtle, a * 0.75f));
+                    prim::Arc(rightCX, badgeY, badgeR - 0.70f * sy, badgeR, 0.0f, kPi2, 28, WithAlpha(rightRing, a * 0.82f));
                 } else {
                     integrations::proper_shaders::RwRenderStateGuard rwGuard;
                     rwGuard.Configure2DFlat();
                     prim::Disc(leftCX, badgeY, badgeR, 24, WithAlpha(th.bgHeader, a * 0.94f));
                     prim::Arc(leftCX, badgeY, badgeR - 0.85f * sy, badgeR, 0.0f, kPi2, 26, WithAlpha(leftRing, a));
                     prim::Disc(rightCX, badgeY, badgeR, 24, WithAlpha(th.bgBody, a * 0.86f));
-                    prim::Arc(rightCX, badgeY, badgeR - 0.70f * sy, badgeR, 0.0f, kPi2, 26, WithAlpha(th.borderSubtle, a * 0.75f));
+                    prim::Arc(rightCX, badgeY, badgeR - 0.70f * sy, badgeR, 0.0f, kPi2, 26, WithAlpha(rightRing, a * 0.82f));
                 }
             }
 
@@ -2726,11 +3419,27 @@ public:
                         1, th.fontRowX * 0.92f * m.xScale, th.fontRowY * 0.92f * m.sy, 2, m_mastRightCol);
         }
 
-        // 2. Horizontal Top Tab Bar
+        // 2. Horizontal Top Tab Bar (inherits live headerGradient, glassStyle, showBorders, accentStrip!)
         if (hasTabs) {
-            prim::Panel(m.frameX, m.tabsY, m.frameW, m.tabsH,
-                        th.bgHeader, th.borderSubtle,
-                        th.borderThickness * m.xScale, th.borderThickness * m.sy);
+            if (auto* api = modbus::GetImGui(); api && th.headerGradient >= 1 && api->drawRectGradient) {
+                sa::CRGBA rCol = th.bgHeaderRight;
+                rCol.a = th.bgHeader.a;
+                api->drawRectGradient(m.frameX, m.tabsY, m.frameW, m.tabsH,
+                                      prim::PackRgba(th.bgHeader), prim::PackRgba(rCol),
+                                      prim::PackRgba(rCol), prim::PackRgba(th.bgHeader));
+                if (th.glassStyle >= 2) {
+                    api->drawRectGradient(m.frameX, m.tabsY, m.frameW, m.tabsH * 0.50f,
+                                          0xFFFFFF1Cu, 0xFFFFFF0Eu, 0xFFFFFF00u, 0xFFFFFF00u);
+                }
+                if (th.showBorders && th.borderSubtle.a > 0) {
+                    prim::Border(m.frameX, m.tabsY, m.frameW, m.tabsH,
+                                 th.borderThickness * m.xScale, th.borderThickness * m.sy, th.borderSubtle, th.rounding);
+                }
+            } else {
+                prim::Panel(m.frameX, m.tabsY, m.frameW, m.tabsH,
+                            th.bgHeader, th.borderSubtle,
+                            th.borderThickness * m.xScale, th.borderThickness * m.sy);
+            }
 
             const bool drawHints = m_showHints && m_tabs.size() > 1;
             const float hintW    = drawHints ? (18.0f * m.xScale) : 0.0f;
@@ -2754,8 +3463,8 @@ public:
                 const float tx = stripX + static_cast<float>(i) * tabW;
                 if (t.active) {
                     prim::Rect(tx, m.tabsY, tabW, m.tabsH, th.selectFill);
-                    // Clean Definitive Edition / GTA V top indicator strip
-                    prim::AccentStrip(tx, m.tabsY, tabW, 2.0f * m.sy, th.textSelected);
+                    // Clean Definitive Edition / GTA V top indicator strip using live accentStrip
+                    prim::AccentStrip(tx, m.tabsY, tabW, 2.2f * m.sy, th.accentStrip);
                 } else if (t.hovered && t.enabled) {
                     prim::Rect(tx, m.tabsY, tabW, m.tabsH, th.selectMuted);
                 }
@@ -2939,8 +3648,8 @@ public:
             sa::CRGBA rowFill = selIt.isCapturing ? sa::CRGBA{95, 76, 26, 175}
                                                   : (selIt.enabled ? th.selectFill : th.selectMuted);
             sa::CRGBA barCol  = selIt.isCapturing ? th.textWarning
-                                                  : (selIt.enabled ? th.textSelected : th.textDisabled);
-            prim::Rect(m_x + 1.0f * xScale, s_optGlideY, m_w - (needsScroll ? 5.5f : 2.0f) * xScale, rowH, rowFill);
+                                                  : (selIt.enabled ? th.accentStrip : th.textDisabled);
+            prim::Rect(m_x + 1.0f * xScale, s_optGlideY, m_w - (needsScroll ? 5.5f : 2.0f) * xScale, rowH, rowFill, std::min(th.rounding, 3.0f));
             prim::AccentStrip(m_x + 1.0f * xScale, s_optGlideY + 1.0f * sy, 2.2f * xScale, rowH - 2.0f * sy, barCol);
         }
 
@@ -2976,15 +3685,16 @@ public:
                 bp.curFrac  = f01;
                 bp.prevFrac = f01;
                 bp.trackCol = th.barTrack;
-                bp.fillCol  = isSel ? th.textSelected : th.barFill;
+                bp.fillCol  = isSel ? th.accentStrip : th.barFill;
                 bp.gainCol  = th.barGain;
                 bp.lossCol  = th.barLoss;
                 bp.bonusCol = th.barBonus;
                 widget::ProgressBar(barX, barY, barW, barH, bp);
             } else if (!it.valueGame.empty()) {
+                const bool isDefValCol = (it.valueColor.r == 204 && it.valueColor.g == 204 && it.valueColor.b == 208);
                 sa::CRGBA rCol = !it.enabled ? th.textDisabled
                                : (it.isCapturing ? th.textWarning
-                               : (isSel ? th.textSelected : it.valueColor));
+                               : (isSel ? th.textSelected : (isDefValCol ? th.textNormal : it.valueColor)));
                 prim::LabelInBox(m_x + m_w - rightPad, ry, rowH, m_w * 0.42f - rightPad,
                                  it.valueGame.c_str(), isSel ? 2 : 1, 0.45f, 12.5f, 20.5f, 2, rCol);
             }
@@ -3167,7 +3877,8 @@ public:
             bp.curFrac  = b.frac01;
             bp.prevFrac = b.frac01;
             bp.trackCol = th.barTrack;
-            bp.fillCol  = b.barColor;
+            const bool isDefBar = (b.barColor.r == 225 && b.barColor.g == 225 && b.barColor.b == 230);
+            bp.fillCol  = isDefBar ? th.barFill : b.barColor;
             bp.gainCol  = th.barGain;
             bp.lossCol  = th.barLoss;
             bp.bonusCol = th.barBonus;
@@ -3188,7 +3899,7 @@ public:
             const float boxH = r.clickable ? (rowH - 2.0f * sy) : rowH;
             if (r.clickable) {
                 sa::CRGBA bg  = isHov ? th.selectFill : th.bgHeader;
-                sa::CRGBA brd = isHov ? th.textSelected : WithAlpha(th.borderSubtle, 0.72f);
+                sa::CRGBA brd = isHov ? th.accentStrip : WithAlpha(th.borderSubtle, 0.72f);
                 prim::Panel(m_x + padX - 2.0f * xScale, boxY,
                             innerW + 4.0f * xScale, boxH, bg, brd,
                             0.55f * xScale, 0.55f * sy);
@@ -3196,8 +3907,9 @@ public:
                 prim::Rect(m_x + 2.0f * xScale, boxY, m_w - 4.0f * xScale, boxH,
                            {255, 255, 255, 8});
             }
+            const bool isDefRight = (r.rightColor.r == 204 && r.rightColor.g == 204 && r.rightColor.b == 208);
             sa::CRGBA lCol = isHov ? th.textSelected : th.textNormal;
-            sa::CRGBA rCol = isHov ? th.textSelected : r.rightColor;
+            sa::CRGBA rCol = isHov ? th.textSelected : (isDefRight ? th.textNormal : r.rightColor);
             const uint8_t rowStyle = (r.clickable || isHov) ? 2 : 1;
             prim::LabelInBox(m_x + padX + (r.clickable ? 3.0f * xScale : 0.0f), boxY, boxH, innerW * 0.60f,
                              r.leftGame.c_str(), rowStyle, 0.50f, 12.5f, 20.5f, 1, lCol);
@@ -3325,7 +4037,7 @@ public:
                 const bool isSel = (i == m_selected);
                 const bool isHov = (i == m_hovered) && !isSel;
                 sa::CRGBA bg     = isSel ? th.selectFill : (isHov ? th.selectMuted : th.bgHeader);
-                sa::CRGBA border = isSel ? (m_buttons[i].isDanger ? th.textDanger : th.textSelected)
+                sa::CRGBA border = isSel ? (m_buttons[i].isDanger ? th.textDanger : th.accentStrip)
                                          : th.borderSubtle;
                 prim::Panel(x0, btnY, eachW, btnH, bg, border, 0.7f * xScale, 0.7f * sy);
                 sa::CRGBA txtCol = isSel ? th.textSelected
@@ -3516,19 +4228,21 @@ inline void RenderCrosshair(const CrosshairProps& p) {
     }
 }
 
-// 7. MenuCursor: Crisp vector arrow pointer via Dear ImGui (never blurry or aspect-stretched!)
+// 7. MenuCursor: Crisp vector arrow pointer via Dear ImGui (inherits live Theme!)
 inline void RenderMenuCursor(float mouseX, float mouseY) {
+    SyncFromSharedBus();
+    const auto& th = Theme();
     if (auto* api = modbus::GetImGui()) {
         api->setLayer(static_cast<int32_t>(modbus::UiLayer::Cursor));
         const float s = 17.0f;
         api->drawTriangle(mouseX + 1.2f, mouseY + 1.2f,
                           mouseX + s * 0.76f + 1.2f, mouseY + s * 0.56f + 1.2f,
                           mouseX + s * 0.22f + 1.2f, mouseY + s * 0.96f + 1.2f,
-                          prim::PackRgba({8, 8, 12, 225}));
+                          prim::PackRgba({th.bgHeader.r, th.bgHeader.g, th.bgHeader.b, 230}));
         api->drawTriangle(mouseX, mouseY,
                           mouseX + s * 0.72f, mouseY + s * 0.52f,
                           mouseX + s * 0.20f, mouseY + s * 0.90f,
-                          prim::PackRgba({252, 252, 255, 250}));
+                          prim::PackRgba({th.textSelected.r, th.textSelected.g, th.textSelected.b, 252}));
         return;
     }
     float sw, sh, xScale, sy;

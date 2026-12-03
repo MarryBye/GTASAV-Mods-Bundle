@@ -225,9 +225,72 @@ inline bool IsStandalonePureHomoglyphRussianWord(std::string_view w) {
     return false;
 }
 
+// Heuristic detector: distinguishes MSKL/SanLtd Russian (0x80..0xAF + Latin homoglyphs AEKOPCYX)
+// from Western European GXT (French/German/Spanish/Italian accented letters in 0x80..0xB0) even when
+// the user is playing in English or another language and encounters a Russian save slot or mod text!
+inline bool IsLikelyMsklRussian(std::string_view raw, bool preferRussian, bool allowWesternAccents) {
+    if (preferRussian) return true;
+
+    int  msklCount = 0;
+    int  adjPairs  = 0;
+    int  nonHomoglyphLatinInHighWords = 0;
+    int  highWordCount = 0;
+    bool prevWasMskl = false;
+
+    size_t i = 0;
+    while (i < raw.size()) {
+        if (raw[i] == '~') {
+            size_t end = raw.find('~', i + 1);
+            if (end != std::string_view::npos && (end - i) <= 32) {
+                i = end + 1;
+                prevWasMskl = false;
+                continue;
+            }
+        }
+        uint8_t b = static_cast<uint8_t>(raw[i]);
+        if (!IsWordByte(b)) {
+            prevWasMskl = false;
+            ++i;
+            continue;
+        }
+        bool wordHasMskl = false;
+        int  wordNonHomo = 0;
+        prevWasMskl = false;
+        while (i < raw.size() && raw[i] != '~' && IsWordByte(static_cast<uint8_t>(raw[i]))) {
+            uint8_t wb = static_cast<uint8_t>(raw[i]);
+            if (DecodeMsklHighByte(wb) != 0) {
+                wordHasMskl = true;
+                ++msklCount;
+                if (prevWasMskl) ++adjPairs;
+                prevWasMskl = true;
+            } else {
+                prevWasMskl = false;
+                if (wb != '*' && MapAsciiHomoglyphToCyrillic(static_cast<char>(wb)) == 0) {
+                    ++wordNonHomo;
+                }
+            }
+            ++i;
+        }
+        if (wordHasMskl) {
+            ++highWordCount;
+            nonHomoglyphLatinInHighWords += wordNonHomo;
+        }
+    }
+
+    if (msklCount <= 0) return false;
+    // English (american.gxt) NEVER uses 0x80..0xAF accented bytes -> any MSKL bytes when not in FR/DE/ES/IT
+    // (or whenever words with high bytes contain zero non-homoglyph Latin letters like f/g/h/i/l/n/r/s/t/u)
+    // is unequivocally Russian MSKL/SanLtd text (e.g. Russian GTASAsf1..8 save names opened in English GTA SA)!
+    if (!allowWesternAccents && nonHomoglyphLatinInHighWords == 0) return true;
+    if (!allowWesternAccents && (adjPairs >= 1 || msklCount >= 2)) return true;
+    if (nonHomoglyphLatinInHighWords == 0 && (adjPairs >= 1 || msklCount >= 2 || highWordCount >= 2)) return true;
+    return false;
+}
+
 // Decodes any GTA SA .gxt / MSKL / SanLtd / CP1251 / Western GXT / UTF-8 string into pure Unicode UTF-8!
+// Automatically detects mixed-language strings (e.g. Russian save slots opened while playing in English).
 // Preserves GTA color/control tokens (~r~, ~g~, ~y~, ~w~, ~n~, ~k~~...~).
-inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian = false) {
+inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian = false, bool allowWesternAccents = false) {
     if (raw.empty()) return {};
 
     // Scan for high bytes, MSKL '*' ('ё'), and pure-homoglyph Russian words
@@ -274,8 +337,9 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
         return std::string(raw);
     }
 
-    // Standard CP1251 .gxt (1C / Steam Russian)
-    if (preferRussian && cp1251Count > msklCount) {
+    // Standard CP1251 (1C / Steam Russian / Windows-1251 save names & mods):
+    // 0xC0..0xFF NEVER appear in GTA SA's Western font table (0x80..0xB0), so always decode CP1251 safely!
+    if (cp1251Count >= 1 && cp1251Count >= msklCount) {
         std::string out;
         out.reserve(raw.size() * 2);
         for (size_t i = 0; i < raw.size(); ++i) {
@@ -301,9 +365,11 @@ inline std::string DecodeGameTextToUtf8(std::string_view raw, bool preferRussian
         return out;
     }
 
-    // MSKL / SanLtd Russian .gxt decoding (ONLY when active game text is Russian!
-    // Never run MSKL on Spanish/French/German/Italian .gxt which use the same 0x80..0xAF range for accents!)
-    if (preferRussian && (msklCount > 0 || hasStar || hasPureAsciiRusHomoglyph)) {
+    // Smart MSKL / SanLtd Russian decoding (works both when game is Russian AND for Russian save names/mod strings
+    // opened while playing in English/other languages, while preserving genuine Spanish/French/German/Italian accents!)
+    const bool treatAsMskl = (msklCount > 0 && IsLikelyMsklRussian(raw, preferRussian, allowWesternAccents)) ||
+                             (preferRussian && (hasStar || hasPureAsciiRusHomoglyph));
+    if (treatAsMskl) {
         std::string out;
         out.reserve(raw.size() * 2);
         size_t i = 0;

@@ -141,6 +141,14 @@ void LoadLangIniFile(const std::string& path, LangPack& pack) {
                     unesc.push_back(val[i]);
                 }
             }
+            // Auto-upgrade legacy non-UTF-8 (e.g. CP1251) lang\*.ini values cleanly into UTF-8!
+            bool hasHighByte = false;
+            for (unsigned char ch : unesc) {
+                if (ch >= 0x80u) { hasHighByte = true; break; }
+            }
+            if (hasHighByte && !integrations::mskl::HasValidMultiByteUtf8(unesc)) {
+                unesc = integrations::mskl::DecodeGameTextToUtf8(unesc, pack.code == "ru", false);
+            }
             pack.strings[key] = std::move(unesc);
         }
     }
@@ -629,11 +637,35 @@ void ResolveInlineKeyToken(std::string_view token, std::string& outLabel, uint8_
     outLabel.assign(token.data(), token.size());
 }
 
+inline bool IsWesternAccentGxtActive() {
+    if (g_loadedGxtIsRussian) return false;
+    return (g_activeGxtFile == "french.gxt"  || g_activeGxtFile == "german.gxt" ||
+            g_activeGxtFile == "spanish.gxt" || g_activeGxtFile == "italian.gxt");
+}
+
+inline std::string SmartDecodeToUtf8(std::string_view raw) {
+    return integrations::mskl::DecodeGameTextToUtf8(raw, g_loadedGxtIsRussian, IsWesternAccentGxtActive());
+}
+
+inline ImU32 PackImColWithAlpha(uint32_t rgba, uint8_t aOverride) {
+    uint8_t r = static_cast<uint8_t>((rgba >> 24) & 0xFFu);
+    uint8_t g = static_cast<uint8_t>((rgba >> 16) & 0xFFu);
+    uint8_t b = static_cast<uint8_t>((rgba >> 8)  & 0xFFu);
+    return IM_COL32(r, g, b, aOverride);
+}
+
 void ParseRichLine(std::string_view line, ImU32 baseCol, std::vector<TextSpan>& outSpans) {
     outSpans.clear();
     const uint8_t a = static_cast<uint8_t>((baseCol >> 24) & 0xFFu);
     ImU32 curCol = baseCol;
     std::string cur;
+
+    const auto* bus = modbus::GetBus();
+    const ImU32 colRed    = (bus && bus->theme.textDanger  != 0u) ? PackImColWithAlpha(bus->theme.textDanger,  a) : IM_COL32(238, 86,  86,  a);
+    const ImU32 colGreen  = (bus && bus->theme.textSuccess != 0u) ? PackImColWithAlpha(bus->theme.textSuccess, a) : IM_COL32(110, 232, 128, a);
+    const ImU32 colBlue   = (bus && bus->theme.textInfo    != 0u) ? PackImColWithAlpha(bus->theme.textInfo,    a) : IM_COL32(105, 178, 250, a);
+    const ImU32 colYellow = (bus && bus->theme.textWarning != 0u) ? PackImColWithAlpha(bus->theme.textWarning, a) : IM_COL32(246, 212, 92,  a);
+    const ImU32 colPurple = (bus && bus->theme.textPurple  != 0u) ? PackImColWithAlpha(bus->theme.textPurple,  a) : IM_COL32(198, 134, 248, a);
 
     auto flush = [&]() {
         if (!cur.empty()) {
@@ -660,14 +692,24 @@ void ParseRichLine(std::string_view line, ImU32 baseCol, std::vector<TextSpan>& 
                 }
                 if (tok.size() == 1) {
                     char c = tok[0];
-                    if (c == 'r' || c == 'R')      { flush(); curCol = IM_COL32(238, 86,  86,  a); i = end + 1; continue; }
-                    else if (c == 'g' || c == 'G') { flush(); curCol = IM_COL32(110, 232, 128, a); i = end + 1; continue; }
-                    else if (c == 'b' || c == 'B') { flush(); curCol = IM_COL32(105, 178, 250, a); i = end + 1; continue; }
-                    else if (c == 'y' || c == 'Y') { flush(); curCol = IM_COL32(246, 212, 92,  a); i = end + 1; continue; }
+                    if (c == 'r' || c == 'R')      { flush(); curCol = colRed;    i = end + 1; continue; }
+                    else if (c == 'g' || c == 'G') { flush(); curCol = colGreen;  i = end + 1; continue; }
+                    else if (c == 'b' || c == 'B') { flush(); curCol = colBlue;   i = end + 1; continue; }
+                    else if (c == 'y' || c == 'Y') { flush(); curCol = colYellow; i = end + 1; continue; }
                     else if (c == 'w' || c == 'W' || c == 's' || c == 'S') { flush(); curCol = baseCol; i = end + 1; continue; }
-                    else if (c == 'p' || c == 'P') { flush(); curCol = IM_COL32(198, 134, 248, a); i = end + 1; continue; }
-                    else if (c == 'l' || c == 'L') { flush(); curCol = IM_COL32(150, 150, 158, a); i = end + 1; continue; }
-                    else if (c == 'h' || c == 'H') { flush(); curCol = IM_COL32(255, 255, 255, a); i = end + 1; continue; }
+                    else if (c == 'p' || c == 'P') { flush(); curCol = colPurple; i = end + 1; continue; }
+                    else if (c == 'l' || c == 'L') {
+                        flush();
+                        curCol = (bus && bus->theme.textCol != 0u) ? PackImColWithAlpha(bus->theme.textCol, a) : IM_COL32(150, 150, 158, a);
+                        i = end + 1;
+                        continue;
+                    }
+                    else if (c == 'h' || c == 'H') {
+                        flush();
+                        curCol = (bus && bus->theme.textSelected != 0u) ? PackImColWithAlpha(bus->theme.textSelected, a) : IM_COL32(255, 255, 255, a);
+                        i = end + 1;
+                        continue;
+                    }
                     else if (c == 'u') { cur += "\xE2\x96\xB2"; i = end + 1; continue; } // ▲
                     else if (c == 'd') { cur += "\xE2\x96\xBC"; i = end + 1; continue; } // ▼
                     else if (c == '<') { cur += "\xE2\x97\x80"; i = end + 1; continue; } // ◀
@@ -744,8 +786,9 @@ float MeasureSpanWidth(ImFont* font, float fontPx, const TextSpan& sp) {
 
 float MeasureRichWidth(ImFont* font, float fontPx, std::string_view richText) {
     if (!font || richText.empty()) return 0.0f;
+    std::string clean = SmartDecodeToUtf8(richText);
     std::vector<TextSpan> spans;
-    ParseRichLine(richText, 0xFFFFFFFFu, spans);
+    ParseRichLine(clean, 0xFFFFFFFFu, spans);
     float w = 0.0f;
     for (const auto& sp : spans) {
         w += MeasureSpanWidth(font, fontPx, sp);
@@ -759,8 +802,8 @@ void DrawRichSingleLine(ImDrawList* dl, ImFont* font, float fontPx, float x, flo
     if (!dl || !font || utf8.empty()) return;
     if ((baseCol >> 24) == 0) return;
 
-    // Decode any stray 8-bit GXT text safely into UTF-8 using the LOADED .gxt encoding!
-    std::string clean = integrations::mskl::DecodeGameTextToUtf8(utf8, g_loadedGxtIsRussian);
+    // Universal smart mixed-language decoder (handles Russian MSKL/CP1251 save names even in English GTA SA!)
+    std::string clean = SmartDecodeToUtf8(utf8);
 
     std::vector<TextSpan> spans;
     ParseRichLine(clean, baseCol, spans);
@@ -817,7 +860,7 @@ void WrapRichLines(ImFont* font, float fontPx, float maxW, const std::string& ut
 {
     outLines.clear();
     if (!font || utf8.empty()) return;
-    std::string decoded = integrations::mskl::DecodeGameTextToUtf8(utf8, g_loadedGxtIsRussian);
+    std::string decoded = SmartDecodeToUtf8(utf8);
 
     // Split explicit newlines (~n~ or '\n') first, carrying active color tag across wrapped lines!
     std::string curColorTag;
@@ -1159,23 +1202,52 @@ void RenderHintBarAndCaptureClicks(ImDrawList* dl, float sw, float sh) {
     // Register entire hint bar as interactive UI so clicking pills never triggers 3D camera drag!
     g_curMenuRects.push_back({startX - 4.0f, y0 - 4.0f, totalW + 8.0f, pillH + 8.0f});
 
+    const auto* bus = modbus::GetBus();
+    const bool  hasTheme = (bus && bus->theme.bgBody != 0u);
+    static const decltype(bus->theme) kEmptyHintTheme{};
+    const auto& bt       = hasTheme ? bus->theme : kEmptyHintTheme;
+    const float pillRnd  = hasTheme ? std::clamp(bt.roundingPx, 0.0f, 8.0f) : 5.0f;
+    const bool  showBdr  = !hasTheme || (bt.showBorders != 0);
+
+    const ImU32 baseBg   = hasTheme ? PackImColWithAlpha(bt.bgFooter, static_cast<uint8_t>(std::clamp<int>(AlphaOf(bt.bgFooter) + 12, 170, 232)))
+                                    : IM_COL32(10, 11, 15, 206);
+    const ImU32 hovBg    = hasTheme ? PackImColWithAlpha(bt.bgHeaderRight != 0u ? bt.bgHeaderRight : bt.selectFill, 235)
+                                    : IM_COL32(36, 38, 46, 232);
+    const ImU32 baseBdr  = hasTheme ? PackImColWithAlpha(bt.borderSubtle, AlphaOf(bt.borderSubtle))
+                                    : IM_COL32(180, 182, 192, 108);
+    const ImU32 hovBdr   = hasTheme ? PackImColWithAlpha(bt.accentStrip, 225)
+                                    : IM_COL32(235, 235, 242, 215);
+    const ImU32 baseTxt  = hasTheme ? PackImColWithAlpha(bt.textNormal, 248)
+                                    : IM_COL32(222, 224, 230, 248);
+    const ImU32 hovTxt   = hasTheme ? PackImColWithAlpha(bt.textSelected, 255)
+                                    : IM_COL32(255, 255, 255, 255);
+    const ImU32 capBg    = hasTheme ? PackImColWithAlpha(bt.textNormal, 218)
+                                    : IM_COL32(225, 228, 236, 215);
+    const ImU32 capBgHov = hasTheme ? PackImColWithAlpha(bt.accentStrip, 242)
+                                    : IM_COL32(245, 245, 250, 238);
+    const ImU32 capBdr   = hasTheme ? PackImColWithAlpha(bt.textSelected, 195)
+                                    : IM_COL32(255, 255, 255, 190);
+    const ImU32 capTxt   = hasTheme ? PackImColWithAlpha(bt.bgHeader, 255)
+                                    : IM_COL32(12, 13, 18, 255);
+
     float curX = startX;
     for (const auto& p : pills) {
         RectF r{curX, y0, p.w, pillH};
         bool hovered = r.Contains(g_mouseX, g_mouseY);
 
-        ImU32 bgCol  = hovered ? IM_COL32(36, 38, 46, 232) : IM_COL32(10, 11, 15, 206);
-        ImU32 bdrCol = hovered ? IM_COL32(235, 235, 242, 215) : IM_COL32(180, 182, 192, 108);
-        ImU32 txtCol = hovered ? IM_COL32(255, 255, 255, 255) : IM_COL32(222, 224, 230, 248);
+        ImU32 bgCol  = hovered ? hovBg  : baseBg;
+        ImU32 bdrCol = hovered ? hovBdr : baseBdr;
+        ImU32 txtCol = hovered ? hovTxt : baseTxt;
 
-        dl->AddRectFilled(ImVec2(r.x, r.y), ImVec2(r.x + r.w, r.y + r.h), bgCol, 5.0f);
-        dl->AddRect(ImVec2(r.x, r.y), ImVec2(r.x + r.w, r.y + r.h), bdrCol, 5.0f, 0, 1.0f);
+        const float hintBdrThk = hasTheme ? std::clamp(bt.borderWidthPx, 1.0f, 3.0f) : 1.0f;
+        dl->AddRectFilled(ImVec2(r.x, r.y), ImVec2(r.x + r.w, r.y + r.h), bgCol, pillRnd);
+        if (showBdr || hovered) {
+            dl->AddRect(ImVec2(r.x, r.y), ImVec2(r.x + r.w, r.y + r.h), bdrCol, pillRnd, 0, hintBdrThk);
+        }
 
         float ky = r.y + (r.h - keyH) * 0.5f;
         DrawKeyCapImpl(dl, p.keyText.c_str(), p.iconId, r.x + padX, ky, keyH,
-                       hovered ? IM_COL32(245, 245, 250, 238) : IM_COL32(225, 228, 236, 215),
-                       IM_COL32(255, 255, 255, 190),
-                       IM_COL32(12, 13, 18, 255));
+                       hovered ? capBgHov : capBg, capBdr, capTxt);
 
         if (!p.label.empty()) {
             ImVec2 tsz = font->CalcTextSizeA(fontPx, FLT_MAX, 0.0f, p.label.c_str());
@@ -1233,27 +1305,73 @@ void RenderCustomHelpToast(ImDrawList* dl, float sw, float sh) {
     const float px = 20.0f * sx;
     const float py = 22.0f * sy;
 
-    ImU32 accentCol = IM_COL32(238, 240, 245, static_cast<uint8_t>(255 * alpha));
-    if (g_customToast.tone == 1)      accentCol = IM_COL32(96,  230, 118, static_cast<uint8_t>(255 * alpha));
-    else if (g_customToast.tone == 2) accentCol = IM_COL32(245, 208, 86,  static_cast<uint8_t>(255 * alpha));
-    else if (g_customToast.tone == 3) accentCol = IM_COL32(238, 86,  86,  static_cast<uint8_t>(255 * alpha));
+    const auto* bus      = modbus::GetBus();
+    const bool  hasTheme = (bus && bus->theme.bgBody != 0u);
+    static const decltype(bus->theme) kEmptyToastTheme{};
+    const auto& bt       = hasTheme ? bus->theme : kEmptyToastTheme;
+    const float rnd      = hasTheme ? std::clamp(bt.roundingPx, 0.0f, 10.0f) : 5.0f;
+    const bool  showBdr  = !hasTheme || (bt.showBorders != 0);
 
-    ImU32 bgCol  = IM_COL32(10, 11, 15, static_cast<uint8_t>(216 * alpha));
-    ImU32 hdrBg  = IM_COL32(6,  7,  10, static_cast<uint8_t>(240 * alpha));
-    ImU32 bdrCol = IM_COL32(185, 188, 196, static_cast<uint8_t>(128 * alpha));
-    ImU32 txtCol = IM_COL32(246, 246, 250, static_cast<uint8_t>(255 * alpha));
+    auto scaleA = [alpha](uint8_t baseA) -> uint8_t {
+        return static_cast<uint8_t>(std::clamp(static_cast<float>(baseA) * alpha, 0.0f, 255.0f));
+    };
 
-    dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + boxH), bgCol, 5.0f);
+    uint32_t accentRaw = hasTheme ? bt.accentStrip : 0xEEF0F5FFu;
+    if (g_customToast.tone == 1)      accentRaw = hasTheme ? bt.textSuccess : 0x60E676FFu;
+    else if (g_customToast.tone == 2) accentRaw = hasTheme ? bt.textWarning : 0xF5D056FFu;
+    else if (g_customToast.tone == 3) accentRaw = hasTheme ? bt.textDanger  : 0xEE5656FFu;
+
+    const ImU32 accentCol = PackImColWithAlpha(accentRaw, scaleA(255));
+    const ImU32 bgTop     = hasTheme ? PackImColWithAlpha(bt.bgBody, scaleA(AlphaOf(bt.bgBody)))
+                                     : IM_COL32(10, 11, 15, scaleA(216));
+    const ImU32 bgBot     = hasTheme ? PackImColWithAlpha(bt.bgBodyBottom != 0u ? bt.bgBodyBottom : bt.bgBody, scaleA(AlphaOf(bt.bgBody)))
+                                     : bgTop;
+    const ImU32 hdrL      = hasTheme ? PackImColWithAlpha(bt.bgHeader, scaleA(AlphaOf(bt.bgHeader)))
+                                     : IM_COL32(6, 7, 10, scaleA(240));
+    const ImU32 hdrR      = hasTheme ? PackImColWithAlpha(bt.bgHeaderRight != 0u ? bt.bgHeaderRight : bt.bgHeader, scaleA(AlphaOf(bt.bgHeader)))
+                                     : hdrL;
+    const ImU32 bdrCol    = hasTheme ? PackImColWithAlpha(bt.borderSubtle, scaleA(AlphaOf(bt.borderSubtle)))
+                                     : IM_COL32(185, 188, 196, scaleA(128));
+    const ImU32 divCol    = hasTheme ? PackImColWithAlpha(bt.divider, scaleA(AlphaOf(bt.divider)))
+                                     : IM_COL32(175, 178, 186, scaleA(95));
+    const ImU32 txtCol    = hasTheme ? PackImColWithAlpha(bt.textSelected, scaleA(255))
+                                     : IM_COL32(246, 246, 250, scaleA(255));
+
+    if (hasTheme && bt.glassStyle >= 1) {
+        if (rnd > 0.5f) {
+            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + boxH), bgTop, rnd);
+            dl->AddRectFilledMultiColor(ImVec2(px + 1.0f, py + 1.0f), ImVec2(px + pw - 1.0f, py + boxH - 1.0f),
+                                        bgTop, bgTop, bgBot, bgBot);
+        } else {
+            dl->AddRectFilledMultiColor(ImVec2(px, py), ImVec2(px + pw, py + boxH), bgTop, bgTop, bgBot, bgBot);
+        }
+        if (bt.glassStyle >= 2) {
+            const float sheenH = std::min(boxH * 0.42f, 52.0f);
+            dl->AddRectFilledMultiColor(ImVec2(px + 1.0f, py + 1.0f), ImVec2(px + pw - 1.0f, py + sheenH),
+                                        IM_COL32(255, 255, 255, scaleA(24)), IM_COL32(255, 255, 255, scaleA(20)),
+                                        IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 0));
+        }
+    } else {
+        dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + boxH), bgTop, rnd);
+    }
+
     if (hdrH > 0.0f) {
-        dl->AddRectFilled(ImVec2(px + accentW, py), ImVec2(px + pw, py + hdrH), hdrBg, 5.0f, ImDrawFlags_RoundCornersTopRight);
-        dl->AddLine(ImVec2(px + accentW, py + hdrH), ImVec2(px + pw, py + hdrH),
-                    IM_COL32(175, 178, 186, static_cast<uint8_t>(95 * alpha)), 1.0f);
+        if (hasTheme && bt.headerGradient >= 1) {
+            dl->AddRectFilledMultiColor(ImVec2(px + accentW, py), ImVec2(px + pw, py + hdrH),
+                                        hdrL, hdrR, hdrR, hdrL);
+        } else {
+            dl->AddRectFilled(ImVec2(px + accentW, py), ImVec2(px + pw, py + hdrH), hdrL, rnd, ImDrawFlags_RoundCornersTopRight);
+        }
+        dl->AddLine(ImVec2(px + accentW, py + hdrH), ImVec2(px + pw, py + hdrH), divCol, 1.0f);
         DrawRichSingleLine(dl, fTitle ? fTitle : fBody, titlePx,
                            px + accentW + padX, py + (hdrH - titlePx) * 0.48f,
                            textW, g_customToast.title, 1, accentCol, true);
     }
-    dl->AddRectFilled(ImVec2(px, py), ImVec2(px + accentW, py + boxH), accentCol, 5.0f, ImDrawFlags_RoundCornersLeft);
-    dl->AddRect(ImVec2(px, py), ImVec2(px + pw, py + boxH), bdrCol, 5.0f, 0, 1.0f);
+    dl->AddRectFilled(ImVec2(px, py), ImVec2(px + accentW, py + boxH), accentCol, rnd, ImDrawFlags_RoundCornersLeft);
+    if (showBdr) {
+        const float toastBdrThk = hasTheme ? std::clamp(bt.borderWidthPx, 1.0f, 3.0f) : 1.0f;
+        dl->AddRect(ImVec2(px, py), ImVec2(px + pw, py + boxH), bdrCol, rnd, 0, toastBdrThk);
+    }
 
     float ty = py + hdrH + padY;
     for (const auto& ln : lines) {
@@ -1264,6 +1382,10 @@ void RenderCustomHelpToast(ImDrawList* dl, float sw, float sh) {
 
 void RenderVectorCursor(ImDrawList* dl, float mx, float my) {
     if (!dl) return;
+    const auto* bus = modbus::GetBus();
+    const bool  hasTheme = (bus && bus->theme.textSelected != 0u);
+    const ImU32 fillCol  = hasTheme ? PackImColWithAlpha(bus->theme.textSelected, 250) : IM_COL32(252, 252, 255, 250);
+    const ImU32 edgeCol  = hasTheme ? PackImColWithAlpha(bus->theme.bgHeader, 240)     : IM_COL32(15, 16, 22, 240);
     const float s = 17.0f;
     ImVec2 ptsShadow[4] = {
         ImVec2(mx + 1.2f, my + 1.2f),
@@ -1278,8 +1400,8 @@ void RenderVectorCursor(ImDrawList* dl, float mx, float my) {
         ImVec2(mx + s * 0.16f, my + s * 0.96f)
     };
     dl->AddConvexPolyFilled(ptsShadow, 4, IM_COL32(0, 0, 0, 195));
-    dl->AddConvexPolyFilled(ptsFill, 4, IM_COL32(252, 252, 255, 250));
-    dl->AddPolyline(ptsFill, 4, IM_COL32(15, 16, 22, 240), ImDrawFlags_Closed, 1.3f);
+    dl->AddConvexPolyFilled(ptsFill, 4, fillCol);
+    dl->AddPolyline(ptsFill, 4, edgeCol, ImDrawFlags_Closed, 1.3f);
 }
 
 // ============================================================================
@@ -1420,9 +1542,9 @@ bool __cdecl ApiGetLanguageInfo(int idx, char* outCode, int codeCap, char* outNa
     if (outNameUtf8 && nameCap > 0) {
         std::string name = lp.displayName;
         if (lp.code == "auto") {
-            name = (g_resolvedLang == "ru")
-                ? "\xD0\x90\xD0\xB2\xD1\x82\xD0\xBE (\xD1\x8F\xD0\xB7\xD1\x8B\xD0\xBA \xD0\xB8\xD0\xB3\xD1\x80\xD1\x8B)" // Авто (язык игры)
-                : "Auto (Game Language)";
+            name = ApiTranslateText("Auto (Game Language)",
+                                    "\xD0\x90\xD0\xB2\xD1\x82\xD0\xBE (\xD1\x8F\xD0\xB7\xD1\x8B\xD0\xBA \xD0\xB8\xD0\xB3\xD1\x80\xD1\x8B)",
+                                    "Auto (Game Language)");
         }
         std::strncpy(outNameUtf8, name.c_str(), static_cast<size_t>(nameCap - 1));
         outNameUtf8[nameCap - 1] = '\0';
@@ -1535,7 +1657,7 @@ float __cdecl ApiMeasureTextWidth(const char* utf8, uint8_t role, float fontPx) 
     if (!utf8 || !utf8[0] || !g_imguiReady) return 0.0f;
     ImFont* font = GetFontForRole(role);
     if (!font) return 0.0f;
-    std::string decoded = integrations::mskl::DecodeGameTextToUtf8(utf8, g_loadedGxtIsRussian);
+    std::string decoded = SmartDecodeToUtf8(utf8);
     return MeasureRichWidth(font, std::max(8.0f, fontPx), decoded);
 }
 
@@ -1722,6 +1844,555 @@ bool __cdecl ApiPopTypedChar(uint32_t* outCodepoint) {
     return true;
 }
 
+// ============================================================================
+// Live UI Theme Engine (6 Curated Presets + Full Granular Color/Style Swatches)
+// Persisted in GTA5UIKit.ini [Theme] and synced live across ALL modules via mod_bus!
+// ============================================================================
+struct ThemeSwatch {
+    const char* nameRus;
+    const char* nameEng;
+    uint8_t     r, g, b;
+    uint8_t     r2, g2, b2; // Secondary gradient tone (used for headers/backgrounds)
+};
+
+constexpr ThemeSwatch kHeaderSwatches[] = {
+    {"Угольный",        "Dark Slate",      6,   7,  10,   20,  24,  34},
+    {"Синий GTA V",     "GTA V Blue",     24,  92, 182,   14,  54, 128},
+    {"Глубокий индиго", "Deep Indigo",    28,  36,  96,   18,  62, 124},
+    {"Малиновый",       "Crimson",       156,  24,  42,   94,  16,  28},
+    {"Изумрудный",      "Emerald",        18, 124,  74,   12,  76,  48},
+    {"Золотой",         "Warm Gold",     174, 124,  24,  112,  74,  16},
+    {"Неон Вайс",       "Vice Neon",     214,  36, 178,   18, 176, 214},
+    {"Бирюзовый",       "Ocean Teal",     14, 126, 154,   12,  76, 108},
+    {"Чистый чёрный",   "Pitch Black",     2,   2,   4,   10,  11,  15},
+    {"Гроув-Стрит",     "Grove Green",    18, 134,  52,   10,  78,  34},
+    {"Кибер жёлтый",    "Cyber Gold",    198, 168,  14,   22, 118, 146},
+    {"Закат Майами",    "Miami Sunset",  214,  76,  42,  164,  28, 118},
+    {"Королев. фиолет", "Royal Violet",   92,  34, 168,   48,  20, 108},
+};
+
+constexpr ThemeSwatch kBgSwatches[] = {
+    {"Тёмный графит",   "Charcoal",        8,   8,  10,   16,  18,  25},
+    {"Глубокий чёрный", "Pure Black",      4,   4,   6,   10,  10,  14},
+    {"Ночной синий",    "Midnight Blue",   9,  15,  30,   18,  32,  58},
+    {"Тёплый обсидиан", "Warm Obsidian",  18,  12,  13,   34,  18,  20},
+    {"Ночь Вайс-Сити",  "Vice Night",     24,  10,  40,   14,  26,  52},
+    {"Серый шифер",     "Slate Gray",     22,  24,  30,   34,  38,  48},
+    {"Тёмный Гроув",    "Grove Dark",      9,  20,  13,   14,  34,  20},
+    {"Кибер индиго",    "Cyber Ink",      10,  14,  24,   20,  22,  38},
+    {"Бордовый мрак",   "Deep Burgundy",  24,  10,  18,   40,  14,  26},
+};
+
+constexpr ThemeSwatch kAccentSwatches[] = {
+    {"Белый",           "Crisp White",   228, 228, 234,  255, 255, 255},
+    {"Синий GTA V",     "GTA V Blue",     54, 154, 252,   88, 188, 255},
+    {"Электро циан",    "Electric Cyan",  24, 226, 248,   84, 244, 255},
+    {"Гроув зелёный",   "Grove Green",    46, 224,  98,   86, 248, 134},
+    {"Янтарное золото", "Sunset Gold",   248, 198,  52,  255, 224,  98},
+    {"Алый",            "Crimson Red",   238,  58,  72,  255,  96, 108},
+    {"Неон маджента",   "Vice Pink",     255,  54, 198,  255,  98, 224},
+    {"Неон фиолет",     "Neon Violet",   178,  96, 255,  208, 142, 255},
+    {"Кибер жёлтый",    "Cyber Yellow",  250, 228,  18,  255, 242,  76},
+    {"Закатный коралл", "Miami Coral",   255, 114,  76,  255, 148, 106},
+    {"Кислотный лайм",  "Acid Lime",     162, 246,  52,  194, 255,  96},
+    {"Ледяная мята",    "Ice Mint",       68, 244, 206,  118, 255, 228},
+};
+
+constexpr ThemeSwatch kTextSwatches[] = {
+    {"Белый",           "Pure White",    212, 214, 220,  255, 255, 255},
+    {"Тёплый слоновый", "Warm Ivory",    230, 220, 202,  255, 248, 232},
+    {"Холодный лёд",    "Ice White",     202, 224, 244,  240, 250, 255},
+    {"Мягкое серебро",  "Soft Silver",   192, 196, 206,  242, 244, 250},
+    {"Мятный свет",     "Mint White",    198, 238, 216,  236, 255, 244},
+    {"Неон пастель",    "Vice Pastel",   238, 208, 244,  255, 238, 255},
+    {"Кибер золото",    "Cyber Cream",   240, 234, 196,  255, 252, 224},
+};
+
+constexpr ThemeSwatch kGreenSwatches[] = {
+    {"Классич. зелёный","Classic Green", 115, 232, 130, 115, 232, 130},
+    {"Гроув изумруд",   "Grove Emerald",  54, 236, 112,  54, 236, 112},
+    {"Лайм",            "Lime",          172, 246,  72, 172, 246,  72},
+    {"Неон мята",       "Vice Mint",      64, 248, 212,  64, 248, 212},
+    {"Электро циан",    "Electric Cyan",  36, 238, 255,  36, 238, 255},
+    {"Неон розовый",    "Vice Pink",     255,  96, 214, 255,  96, 214},
+};
+
+constexpr ThemeSwatch kYellowSwatches[] = {
+    {"Золотой",         "Classic Gold",  246, 212,  92, 246, 212,  92},
+    {"Янтарь",          "Amber",         252, 180,  52, 252, 180,  52},
+    {"Кибер жёлтый",    "Cyber Yellow",  255, 238,  48, 255, 238,  48},
+    {"Закатный оранж",  "Sunset Orange", 255, 138,  62, 255, 138,  62},
+    {"Кремовый",        "Cream",         248, 234, 178, 248, 234, 178},
+};
+
+constexpr ThemeSwatch kRedSwatches[] = {
+    {"Классич. красный","Classic Red",   238,  86,  86, 238,  86,  86},
+    {"Коралловый",      "Coral",         255, 108,  92, 255, 108,  92},
+    {"Алый",            "Crimson",       232,  46,  68, 232,  46,  68},
+    {"Неон маджента",   "Hot Pink",      255,  64, 178, 255,  64, 178},
+    {"Огненный",        "Flame Orange",  252, 112,  46, 252, 112,  46},
+};
+
+constexpr ThemeSwatch kBlueSwatches[] = {
+    {"Небесный",        "Sky Blue",      105, 178, 250, 105, 178, 250},
+    {"Синий GTA V",     "GTA Blue",       64, 158, 252,  64, 158, 252},
+    {"Электро циан",    "Electric Cyan",  28, 236, 255,  28, 236, 255},
+    {"Лавандовый",      "Lavender",      166, 138, 255, 166, 138, 255},
+    {"Ледяной",         "Ice Blue",      164, 224, 255, 164, 224, 255},
+};
+
+inline uint32_t PackThemeRgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    return (static_cast<uint32_t>(r) << 24) |
+           (static_cast<uint32_t>(g) << 16) |
+           (static_cast<uint32_t>(b) << 8)  |
+           static_cast<uint32_t>(a);
+}
+
+inline uint8_t BlendU8(uint8_t a, uint8_t b, float t) {
+    float v = static_cast<float>(a) + (static_cast<float>(b) - static_cast<float>(a)) * std::clamp(t, 0.0f, 1.0f);
+    return static_cast<uint8_t>(std::clamp(v, 0.0f, 255.0f));
+}
+
+void ResolveThemeState(modbus::UiThemeState& th) {
+    th.showBorders    = th.showBorders ? 1 : 0;
+    th.hudStyle       = th.hudStyle ? 1 : 0;
+    th.decorationId   = static_cast<uint8_t>(std::clamp<int>(th.decorationId,   0, static_cast<int>(modbus::UiDecoration::Count) - 1));
+    th.borderWidthIdx = static_cast<uint8_t>(std::clamp<int>(th.borderWidthIdx, 0, 3));
+    th.radarShape     = th.radarShape ? 1 : 0;
+    th.vitalsLayout   = th.vitalsLayout ? 1 : 0;
+    th.headerGradient = static_cast<uint8_t>(std::clamp<int>(th.headerGradient, 0, 2));
+    th.glassStyle     = static_cast<uint8_t>(std::clamp<int>(th.glassStyle,     0, 2));
+    th.roundingIdx    = static_cast<uint8_t>(std::clamp<int>(th.roundingIdx,    0, 3));
+    th.opacityPct     = static_cast<uint8_t>(std::clamp<int>(th.opacityPct,    55, 100));
+
+    static constexpr float kRoundTable[4]  = {0.0f, 4.5f, 8.0f, 12.0f};
+    static constexpr float kBorderTable[4] = {1.0f, 1.5f, 2.2f, 3.0f};
+    th.roundingPx    = kRoundTable[th.roundingIdx];
+    th.borderWidthPx = kBorderTable[th.borderWidthIdx];
+
+    const auto& hdr = kHeaderSwatches[th.headerColorIdx % (sizeof(kHeaderSwatches) / sizeof(kHeaderSwatches[0]))];
+    const auto& bg  = kBgSwatches    [th.bgColorIdx     % (sizeof(kBgSwatches)     / sizeof(kBgSwatches[0]))];
+    const auto& acc = kAccentSwatches[th.accentColorIdx % (sizeof(kAccentSwatches) / sizeof(kAccentSwatches[0]))];
+    const auto& txt = kTextSwatches  [th.textColorIdx   % (sizeof(kTextSwatches)   / sizeof(kTextSwatches[0]))];
+    const auto& grn = kGreenSwatches [th.greenColorIdx  % (sizeof(kGreenSwatches)  / sizeof(kGreenSwatches[0]))];
+    const auto& yel = kYellowSwatches[th.yellowColorIdx % (sizeof(kYellowSwatches) / sizeof(kYellowSwatches[0]))];
+    const auto& red = kRedSwatches   [th.redColorIdx    % (sizeof(kRedSwatches)    / sizeof(kRedSwatches[0]))];
+    const auto& blu = kBlueSwatches  [th.blueColorIdx   % (sizeof(kBlueSwatches)   / sizeof(kBlueSwatches[0]))];
+
+    const float opScale = static_cast<float>(th.opacityPct) / 100.0f;
+    const uint8_t aBody = static_cast<uint8_t>(std::clamp(242.0f * opScale, 120.0f, 250.0f));
+    const uint8_t aHdr  = static_cast<uint8_t>(std::clamp(255.0f * std::min(1.0f, opScale + 0.12f), 175.0f, 252.0f));
+    const uint8_t aFoot = static_cast<uint8_t>(std::clamp(234.0f * opScale, 115.0f, 245.0f));
+
+    th.bgBody = PackThemeRgba(bg.r, bg.g, bg.b, aBody);
+    const float bgGradT = (th.glassStyle >= 2) ? 1.0f : 0.72f;
+    th.bgBodyBottom = PackThemeRgba(BlendU8(bg.r, bg.r2, bgGradT),
+                                    BlendU8(bg.g, bg.g2, bgGradT),
+                                    BlendU8(bg.b, bg.b2, bgGradT), aBody);
+
+    th.bgHeader = PackThemeRgba(hdr.r, hdr.g, hdr.b, aHdr);
+    const float hdrGradT = (th.headerGradient >= 2) ? 1.0f : (th.headerGradient == 1 ? 0.52f : 0.0f);
+    th.bgHeaderRight = PackThemeRgba(BlendU8(hdr.r, hdr.r2, hdrGradT),
+                                     BlendU8(hdr.g, hdr.g2, hdrGradT),
+                                     BlendU8(hdr.b, hdr.b2, hdrGradT), aHdr);
+
+    th.bgFooter     = PackThemeRgba(static_cast<uint8_t>(bg.r > 2 ? bg.r - 2 : 0),
+                                    static_cast<uint8_t>(bg.g > 2 ? bg.g - 2 : 0),
+                                    static_cast<uint8_t>(bg.b > 2 ? bg.b - 2 : 0), aFoot);
+    const float borderBlend = (th.accentColorIdx == 0) ? 0.35f : 0.78f;
+    const uint8_t borderA   = (th.accentColorIdx == 0) ? 132   : 196;
+    th.borderSubtle = th.showBorders
+        ? PackThemeRgba(BlendU8(185, acc.r, borderBlend), BlendU8(188, acc.g, borderBlend), BlendU8(196, acc.b, borderBlend), borderA)
+        : 0x00000000u;
+    th.divider      = PackThemeRgba(BlendU8(175, acc.r, (th.accentColorIdx == 0) ? 0.30f : 0.65f),
+                                    BlendU8(178, acc.g, (th.accentColorIdx == 0) ? 0.30f : 0.65f),
+                                    BlendU8(186, acc.b, (th.accentColorIdx == 0) ? 0.30f : 0.65f), 118);
+    th.selectFill   = PackThemeRgba(acc.r, acc.g, acc.b, (th.accentColorIdx == 0) ? 58 : 88);
+    th.accentStrip  = PackThemeRgba(acc.r2, acc.g2, acc.b2, 255);
+
+    th.textTitle    = PackThemeRgba(txt.r2, txt.g2, txt.b2, 255);
+    th.textSelected = PackThemeRgba(txt.r2, txt.g2, txt.b2, 255);
+    th.textNormal   = PackThemeRgba(txt.r,  txt.g,  txt.b,  255);
+    th.textCol      = PackThemeRgba(BlendU8(txt.r, 128, 0.32f), BlendU8(txt.g, 130, 0.32f), BlendU8(txt.b, 136, 0.32f), 255);
+    th.textSuccess  = PackThemeRgba(grn.r, grn.g, grn.b, 255);
+    th.textWarning  = PackThemeRgba(yel.r, yel.g, yel.b, 255);
+    th.textDanger   = PackThemeRgba(red.r, red.g, red.b, 255);
+    th.textInfo     = PackThemeRgba(blu.r, blu.g, blu.b, 255);
+    th.textPurple   = PackThemeRgba(198, 134, 248, 255);
+}
+
+void PopulatePresetValues(uint8_t presetId, modbus::UiThemeState& th) {
+    th.presetId       = presetId;
+    th.greenColorIdx  = 0;
+    th.yellowColorIdx = 0;
+    th.redColorIdx    = 0;
+    th.blueColorIdx   = 0;
+    switch (presetId) {
+        case 1: // GTA V Blue (iconic blue headers, borderless dark body!)
+            th.showBorders    = 0;
+            th.decorationId   = static_cast<uint8_t>(modbus::UiDecoration::Tactical);
+            th.headerGradient = 2;
+            th.glassStyle     = 0;
+            th.roundingIdx    = 0;
+            th.opacityPct     = 86;
+            th.headerColorIdx = 1; // GTA V Blue
+            th.bgColorIdx     = 1; // Pure Black
+            th.accentColorIdx = 1; // GTA V Blue
+            th.textColorIdx   = 0; // Pure White
+            th.blueColorIdx   = 1;
+            break;
+        case 2: // Midnight Glass (indigo gradient + frosted glass sheen + sky cyan)
+            th.showBorders    = 1;
+            th.decorationId   = static_cast<uint8_t>(modbus::UiDecoration::Tactical);
+            th.headerGradient = 2;
+            th.glassStyle     = 2;
+            th.roundingIdx    = 2;
+            th.opacityPct     = 80;
+            th.headerColorIdx = 2; // Deep Indigo
+            th.bgColorIdx     = 2; // Midnight Blue
+            th.accentColorIdx = 2; // Sky Cyan
+            th.textColorIdx   = 2; // Ice White
+            th.blueColorIdx   = 2;
+            break;
+        case 3: // Vice Neon (TRUE GTA Vice City 80s: hot magenta + electric cyan + sunset palm gold!)
+            th.showBorders    = 1;
+            th.decorationId   = static_cast<uint8_t>(modbus::UiDecoration::ViceNeon80s);
+            th.headerGradient = 2;
+            th.glassStyle     = 2;
+            th.roundingIdx    = 2;
+            th.opacityPct     = 84;
+            th.headerColorIdx = 6; // Vice Neon (Hot Pink -> Cyan!)
+            th.bgColorIdx     = 4; // Vice Night (Deep Violet -> Teal)
+            th.accentColorIdx = 6; // Vice Hot Pink
+            th.textColorIdx   = 5; // Vice Pastel
+            th.greenColorIdx  = 3; // Vice Mint
+            th.yellowColorIdx = 3; // Sunset Orange/Gold
+            th.redColorIdx    = 3; // Hot Pink Danger
+            th.blueColorIdx   = 2; // Electric Cyan
+            break;
+        case 4: // Warm Noir (crimson headers + obsidian body + warm ivory & amber)
+            th.showBorders    = 1;
+            th.decorationId   = static_cast<uint8_t>(modbus::UiDecoration::NoirClassic);
+            th.headerGradient = 2;
+            th.glassStyle     = 1;
+            th.roundingIdx    = 1;
+            th.opacityPct     = 88;
+            th.headerColorIdx = 3; // Crimson
+            th.bgColorIdx     = 3; // Warm Obsidian
+            th.accentColorIdx = 4; // Sunset Gold
+            th.textColorIdx   = 1; // Warm Ivory
+            th.yellowColorIdx = 1; // Amber
+            th.redColorIdx    = 2; // Crimson
+            break;
+        case 5: // Minimal Frameless (ultra-clean borderless dark matte)
+            th.showBorders    = 0;
+            th.decorationId   = static_cast<uint8_t>(modbus::UiDecoration::None);
+            th.headerGradient = 0;
+            th.glassStyle     = 0;
+            th.roundingIdx    = 1;
+            th.opacityPct     = 82;
+            th.headerColorIdx = 8; // Pitch Black
+            th.bgColorIdx     = 1; // Pure Black
+            th.accentColorIdx = 0; // Crisp White
+            th.textColorIdx   = 3; // Soft Silver
+            break;
+        case 6: // Grove Street (iconic emerald green + dark forest glass + lime gold!)
+            th.showBorders    = 1;
+            th.decorationId   = static_cast<uint8_t>(modbus::UiDecoration::GroveStripes);
+            th.headerGradient = 2;
+            th.glassStyle     = 1;
+            th.roundingIdx    = 1;
+            th.opacityPct     = 85;
+            th.headerColorIdx = 9; // Grove Green
+            th.bgColorIdx     = 6; // Grove Dark
+            th.accentColorIdx = 3; // Grove Emerald
+            th.textColorIdx   = 4; // Mint White
+            th.greenColorIdx  = 1; // Grove Emerald
+            th.yellowColorIdx = 0; // Classic Gold
+            th.blueColorIdx   = 2; // Electric Cyan
+            break;
+        case 7: // Cyber Gold (high-voltage yellow + cyber ink blue + electric cyan!)
+            th.showBorders    = 1;
+            th.decorationId   = static_cast<uint8_t>(modbus::UiDecoration::CyberTech);
+            th.headerGradient = 2;
+            th.glassStyle     = 2;
+            th.roundingIdx    = 0; // Sharp cyber tech edges!
+            th.opacityPct     = 86;
+            th.headerColorIdx = 10;// Cyber Gold -> Cyan
+            th.bgColorIdx     = 7; // Cyber Ink
+            th.accentColorIdx = 8; // Cyber Yellow
+            th.textColorIdx   = 6; // Cyber Cream
+            th.greenColorIdx  = 4; // Electric Cyan
+            th.yellowColorIdx = 2; // Cyber Yellow
+            th.redColorIdx    = 2; // Crimson
+            th.blueColorIdx   = 2; // Electric Cyan
+            break;
+        default: // 0: Modern SA (classic modernized dark GTA SA)
+            th.presetId       = 0;
+            th.showBorders    = 1;
+            th.decorationId   = static_cast<uint8_t>(modbus::UiDecoration::Tactical);
+            th.headerGradient = 1;
+            th.glassStyle     = 0;
+            th.roundingIdx    = 1;
+            th.opacityPct     = 84;
+            th.headerColorIdx = 0; // Dark Slate
+            th.bgColorIdx     = 0; // Charcoal
+            th.accentColorIdx = 0; // Crisp White
+            th.textColorIdx   = 0; // Pure White
+            break;
+    }
+    ResolveThemeState(th);
+}
+
+void SaveThemeToIni(const modbus::UiThemeState& th) {
+    if (g_iniPath.empty()) return;
+    auto writeInt = [&](const char* key, int val) {
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%d", val);
+        WritePrivateProfileStringA("Theme", key, buf, g_iniPath.c_str());
+    };
+    writeInt("Preset",         th.presetId);
+    writeInt("HudStyle",       th.hudStyle);
+    writeInt("Decoration",     th.decorationId);
+    writeInt("BorderWidth",    th.borderWidthIdx);
+    writeInt("RadarShape",     th.radarShape);
+    writeInt("VitalsLayout",   th.vitalsLayout);
+    writeInt("ShowBorders",    th.showBorders);
+    writeInt("HeaderGradient", th.headerGradient);
+    writeInt("GlassStyle",     th.glassStyle);
+    writeInt("Rounding",       th.roundingIdx);
+    writeInt("OpacityPct",     th.opacityPct);
+    writeInt("HeaderColor",    th.headerColorIdx);
+    writeInt("BgColor",        th.bgColorIdx);
+    writeInt("AccentColor",    th.accentColorIdx);
+    writeInt("TextColor",      th.textColorIdx);
+    writeInt("GreenColor",     th.greenColorIdx);
+    writeInt("YellowColor",    th.yellowColorIdx);
+    writeInt("RedColor",       th.redColorIdx);
+    writeInt("BlueColor",      th.blueColorIdx);
+}
+
+void LoadThemeFromIni() {
+    auto* bus = modbus::GetBus();
+    if (!bus) return;
+    const char* p = g_iniPath.c_str();
+    int preset = common::IniReadInt(p, "Theme", "Preset", 0);
+    if (preset >= 0 && preset < static_cast<int>(modbus::ThemePreset::PresetCount)) {
+        PopulatePresetValues(static_cast<uint8_t>(preset), bus->theme);
+    } else {
+        PopulatePresetValues(0, bus->theme);
+        bus->theme.presetId = static_cast<uint8_t>(modbus::ThemePreset::Custom);
+    }
+    // Always allow individual [Theme] overrides to apply cleanly when present!
+    auto readOpt = [&](const char* key, uint8_t& dst) {
+        int v = common::IniReadInt(p, "Theme", key, -1);
+        if (v >= 0) dst = static_cast<uint8_t>(v);
+    };
+    bus->theme.hudStyle       = 0; // 0 = GTA V / VI minimalist frameless, 1 = GTA SA Classic (ImGui)
+    bus->theme.borderWidthIdx = 0;
+    bus->theme.radarShape     = 0;
+    bus->theme.vitalsLayout   = 0;
+    readOpt("HudStyle",       bus->theme.hudStyle);
+    readOpt("Decoration",     bus->theme.decorationId);
+    readOpt("BorderWidth",    bus->theme.borderWidthIdx);
+    readOpt("RadarShape",     bus->theme.radarShape);
+    readOpt("VitalsLayout",   bus->theme.vitalsLayout);
+    readOpt("ShowBorders",    bus->theme.showBorders);
+    readOpt("HeaderGradient", bus->theme.headerGradient);
+    readOpt("GlassStyle",     bus->theme.glassStyle);
+    readOpt("Rounding",       bus->theme.roundingIdx);
+    readOpt("OpacityPct",     bus->theme.opacityPct);
+    readOpt("HeaderColor",    bus->theme.headerColorIdx);
+    readOpt("BgColor",        bus->theme.bgColorIdx);
+    readOpt("AccentColor",    bus->theme.accentColorIdx);
+    readOpt("TextColor",      bus->theme.textColorIdx);
+    readOpt("GreenColor",     bus->theme.greenColorIdx);
+    readOpt("YellowColor",    bus->theme.yellowColorIdx);
+    readOpt("RedColor",       bus->theme.redColorIdx);
+    readOpt("BlueColor",      bus->theme.blueColorIdx);
+    ResolveThemeState(bus->theme);
+}
+
+void __cdecl ApiDecodeText(const char* raw, char* outUtf8, int outCap) {
+    if (!outUtf8 || outCap <= 0) return;
+    outUtf8[0] = '\0';
+    if (!raw || !raw[0]) return;
+    std::string dec = SmartDecodeToUtf8(raw);
+    std::strncpy(outUtf8, dec.c_str(), static_cast<size_t>(outCap - 1));
+    outUtf8[outCap - 1] = '\0';
+}
+
+void __cdecl ApiApplyThemePreset(uint8_t presetId, bool persistIni) {
+    auto* bus = modbus::GetBus();
+    if (!bus) return;
+    if (presetId >= static_cast<uint8_t>(modbus::ThemePreset::PresetCount)) presetId = 0;
+    PopulatePresetValues(presetId, bus->theme);
+    if (persistIni) SaveThemeToIni(bus->theme);
+}
+
+void __cdecl ApiSetThemeField(uint8_t fieldId, int32_t value, bool persistIni) {
+    auto* bus = modbus::GetBus();
+    if (!bus) return;
+    auto& th = bus->theme;
+    auto wrap = [](int32_t v, int count) -> uint8_t {
+        if (count <= 0) return 0;
+        return static_cast<uint8_t>(((v % count) + count) % count);
+    };
+    switch (static_cast<modbus::ThemeField>(fieldId)) {
+        case modbus::ThemeField::ShowBorders:    th.showBorders    = value ? 1 : 0; break;
+        case modbus::ThemeField::HeaderGradient: th.headerGradient = wrap(value, 3); break;
+        case modbus::ThemeField::GlassStyle:     th.glassStyle     = wrap(value, 3); break;
+        case modbus::ThemeField::Rounding:       th.roundingIdx    = wrap(value, 4); break;
+        case modbus::ThemeField::OpacityPct:     th.opacityPct     = static_cast<uint8_t>(std::clamp<int>(value, 55, 100)); break;
+        case modbus::ThemeField::HeaderColor:    th.headerColorIdx = wrap(value, static_cast<int>(sizeof(kHeaderSwatches) / sizeof(kHeaderSwatches[0]))); break;
+        case modbus::ThemeField::BgColor:        th.bgColorIdx     = wrap(value, static_cast<int>(sizeof(kBgSwatches)     / sizeof(kBgSwatches[0])));     break;
+        case modbus::ThemeField::AccentColor:    th.accentColorIdx = wrap(value, static_cast<int>(sizeof(kAccentSwatches) / sizeof(kAccentSwatches[0]))); break;
+        case modbus::ThemeField::TextColor:      th.textColorIdx   = wrap(value, static_cast<int>(sizeof(kTextSwatches)   / sizeof(kTextSwatches[0])));   break;
+        case modbus::ThemeField::GreenColor:     th.greenColorIdx  = wrap(value, static_cast<int>(sizeof(kGreenSwatches)  / sizeof(kGreenSwatches[0])));  break;
+        case modbus::ThemeField::YellowColor:    th.yellowColorIdx = wrap(value, static_cast<int>(sizeof(kYellowSwatches) / sizeof(kYellowSwatches[0]))); break;
+        case modbus::ThemeField::RedColor:       th.redColorIdx    = wrap(value, static_cast<int>(sizeof(kRedSwatches)    / sizeof(kRedSwatches[0])));    break;
+        case modbus::ThemeField::BlueColor:      th.blueColorIdx   = wrap(value, static_cast<int>(sizeof(kBlueSwatches)   / sizeof(kBlueSwatches[0])));   break;
+        case modbus::ThemeField::HudStyle:
+            th.hudStyle = value ? 1 : 0;
+            ResolveThemeState(th);
+            if (persistIni) SaveThemeToIni(th);
+            return;
+        case modbus::ThemeField::Decoration:
+            th.decorationId = wrap(value, static_cast<int>(modbus::UiDecoration::Count));
+            ResolveThemeState(th);
+            if (persistIni) SaveThemeToIni(th);
+            return;
+        case modbus::ThemeField::BorderWidth:
+            th.borderWidthIdx = wrap(value, 4);
+            ResolveThemeState(th);
+            if (persistIni) SaveThemeToIni(th);
+            return;
+        case modbus::ThemeField::RadarShape:
+            th.radarShape = value ? 1 : 0;
+            ResolveThemeState(th);
+            if (persistIni) SaveThemeToIni(th);
+            return;
+        case modbus::ThemeField::VitalsLayout:
+            th.vitalsLayout = value ? 1 : 0;
+            ResolveThemeState(th);
+            if (persistIni) SaveThemeToIni(th);
+            return;
+    }
+    th.presetId = static_cast<uint8_t>(modbus::ThemePreset::Custom);
+    ResolveThemeState(th);
+    if (persistIni) SaveThemeToIni(th);
+}
+
+void __cdecl ApiResetThemeDefaults(bool persistIni) {
+    if (auto* bus = modbus::GetBus()) {
+        bus->theme.hudStyle       = 0;
+        bus->theme.borderWidthIdx = 0;
+        bus->theme.radarShape     = 0;
+        bus->theme.vitalsLayout   = 0;
+    }
+    ApiApplyThemePreset(0, persistIni);
+}
+
+const char* __cdecl ApiGetThemePresetName(uint8_t presetId) {
+    auto tr = [](const char* rus, const char* eng) -> const char* {
+        return ApiTranslateText(eng, rus, eng);
+    };
+    switch (presetId) {
+        case 0: return tr("Классика SA",     "Modern SA");
+        case 1: return tr("Синий GTA V",     "GTA V Blue");
+        case 2: return tr("Ночное стекло",   "Midnight Glass");
+        case 3: return tr("Неон Вайс",       "Vice Neon");
+        case 4: return tr("Тёплый нуар",     "Warm Noir");
+        case 5: return tr("Минимал без рам", "Minimal Frameless");
+        case 6: return tr("Гроув-Стрит",     "Grove Street");
+        case 7: return tr("Киберпанк",       "Cyber Gold");
+        default:return tr("Своя тема",       "Custom");
+    }
+}
+
+int __cdecl ApiGetThemeSwatchCount(uint8_t fieldId) {
+    switch (static_cast<modbus::ThemeField>(fieldId)) {
+        case modbus::ThemeField::ShowBorders:    return 2;
+        case modbus::ThemeField::HudStyle:       return 2;
+        case modbus::ThemeField::Decoration:     return static_cast<int>(modbus::UiDecoration::Count);
+        case modbus::ThemeField::BorderWidth:    return 4;
+        case modbus::ThemeField::RadarShape:     return 2;
+        case modbus::ThemeField::VitalsLayout:   return 2;
+        case modbus::ThemeField::HeaderGradient: return 3;
+        case modbus::ThemeField::GlassStyle:     return 3;
+        case modbus::ThemeField::Rounding:       return 4;
+        case modbus::ThemeField::HeaderColor:    return static_cast<int>(sizeof(kHeaderSwatches) / sizeof(kHeaderSwatches[0]));
+        case modbus::ThemeField::BgColor:        return static_cast<int>(sizeof(kBgSwatches)     / sizeof(kBgSwatches[0]));
+        case modbus::ThemeField::AccentColor:    return static_cast<int>(sizeof(kAccentSwatches) / sizeof(kAccentSwatches[0]));
+        case modbus::ThemeField::TextColor:      return static_cast<int>(sizeof(kTextSwatches)   / sizeof(kTextSwatches[0]));
+        case modbus::ThemeField::GreenColor:     return static_cast<int>(sizeof(kGreenSwatches)  / sizeof(kGreenSwatches[0]));
+        case modbus::ThemeField::YellowColor:    return static_cast<int>(sizeof(kYellowSwatches) / sizeof(kYellowSwatches[0]));
+        case modbus::ThemeField::RedColor:       return static_cast<int>(sizeof(kRedSwatches)    / sizeof(kRedSwatches[0]));
+        case modbus::ThemeField::BlueColor:      return static_cast<int>(sizeof(kBlueSwatches)   / sizeof(kBlueSwatches[0]));
+        default:                                 return 1;
+    }
+}
+
+const char* __cdecl ApiGetThemeSwatchName(uint8_t fieldId, int32_t idx) {
+    auto tr = [](const char* rus, const char* eng) -> const char* {
+        return ApiTranslateText(eng, rus, eng);
+    };
+    auto pick = [&](const ThemeSwatch* arr, size_t n) -> const char* {
+        size_t i = static_cast<size_t>(((idx % static_cast<int>(n)) + static_cast<int>(n)) % static_cast<int>(n));
+        return ApiTranslateText(arr[i].nameEng, arr[i].nameRus, arr[i].nameEng);
+    };
+    switch (static_cast<modbus::ThemeField>(fieldId)) {
+        case modbus::ThemeField::ShowBorders:
+            return idx ? tr("Вкл", "On") : tr("Выкл", "Off");
+        case modbus::ThemeField::HudStyle:
+            return idx ? tr("Классика GTA SA", "GTA SA Classic") : tr("GTA V / VI", "GTA V / VI");
+        case modbus::ThemeField::Decoration:
+            switch (((idx % 6) + 6) % 6) {
+                case 0: return tr("Нет",            "None");
+                case 1: return tr("Тактика",        "Tactical");
+                case 2: return tr("Неон 80-х",      "Vice 80s Neon");
+                case 3: return tr("Уличные полосы", "Street Stripes");
+                case 4: return tr("Киберпанк",      "Cyber Tech");
+                case 5: return tr("Нуар классика",  "Noir Classic");
+                default: return "";
+            }
+        case modbus::ThemeField::BorderWidth:
+            switch (((idx % 4) + 4) % 4) {
+                case 0: return tr("Тонкая",    "Thin");
+                case 1: return tr("Средняя",   "Medium");
+                case 2: return tr("Жирная",    "Bold");
+                case 3: return tr("Массивная", "Heavy");
+                default: return "";
+            }
+        case modbus::ThemeField::RadarShape:
+            return idx ? tr("Круг", "Circle") : tr("Квадрат", "Square");
+        case modbus::ThemeField::VitalsLayout:
+            return idx ? tr("Справа сверху", "Top-Right") : tr("У радара", "On Radar");
+        case modbus::ThemeField::HeaderGradient:
+            if (idx == 1) return tr("Мягкий", "Subtle");
+            if (idx == 2) return tr("Яркий",  "Vivid");
+            return tr("Выкл", "Off");
+        case modbus::ThemeField::GlassStyle:
+            if (idx == 1) return tr("Градиент", "Gradient");
+            if (idx == 2) return tr("Стекло",   "Frosted Glass");
+            return tr("Сплошной", "Solid");
+        case modbus::ThemeField::Rounding:
+            if (idx == 1) return tr("Лёгкое",  "Subtle");
+            if (idx == 2) return tr("Среднее", "Modern");
+            if (idx == 3) return tr("Мягкое",  "Soft");
+            return tr("Острые", "Sharp");
+        case modbus::ThemeField::HeaderColor: return pick(kHeaderSwatches, sizeof(kHeaderSwatches) / sizeof(kHeaderSwatches[0]));
+        case modbus::ThemeField::BgColor:     return pick(kBgSwatches,     sizeof(kBgSwatches)     / sizeof(kBgSwatches[0]));
+        case modbus::ThemeField::AccentColor: return pick(kAccentSwatches, sizeof(kAccentSwatches) / sizeof(kAccentSwatches[0]));
+        case modbus::ThemeField::TextColor:   return pick(kTextSwatches,   sizeof(kTextSwatches)   / sizeof(kTextSwatches[0]));
+        case modbus::ThemeField::GreenColor:  return pick(kGreenSwatches,  sizeof(kGreenSwatches)  / sizeof(kGreenSwatches[0]));
+        case modbus::ThemeField::YellowColor: return pick(kYellowSwatches, sizeof(kYellowSwatches) / sizeof(kYellowSwatches[0]));
+        case modbus::ThemeField::RedColor:    return pick(kRedSwatches,    sizeof(kRedSwatches)    / sizeof(kRedSwatches[0]));
+        case modbus::ThemeField::BlueColor:   return pick(kBlueSwatches,   sizeof(kBlueSwatches)   / sizeof(kBlueSwatches[0]));
+        default: return "";
+    }
+}
+
 modbus::ImGuiApi g_api = {
     false, {0, 0, 0},
     &ApiSetLayer,
@@ -1765,7 +2436,14 @@ modbus::ImGuiApi g_api = {
     &ApiGetGameGxtCount,
     &ApiGetGameGxtInfo,
     &ApiGetActiveGameGxt,
-    &ApiSetGameGxt
+    &ApiSetGameGxt,
+    &ApiDecodeText,
+    &ApiApplyThemePreset,
+    &ApiSetThemeField,
+    &ApiResetThemeDefaults,
+    &ApiGetThemePresetName,
+    &ApiGetThemeSwatchName,
+    &ApiGetThemeSwatchCount
 };
 
 // ============================================================================
@@ -2320,6 +2998,7 @@ void Init(HMODULE hModule, const char* configuredLangCode, const char* configure
     }
 
     SyncLanguageWithGame(true);
+    LoadThemeFromIni();
 
     g_api.isReady = true;
     if (auto* bus = modbus::GetBus()) {

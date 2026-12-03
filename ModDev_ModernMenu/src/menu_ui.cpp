@@ -23,6 +23,7 @@ namespace {
 // ============================================================================
 constexpr int8_t kPageMultiplayer = -10; // Virtual Main-Menu-only SA-COOP hub!
 constexpr int8_t kPageMods        = -11; // Virtual ModLoader hub (Main Menu + Pause Menu!)
+constexpr int8_t kPageTheme       = -12; // Virtual Theme & UI Customization screen inside Options!
 
 struct TopTabDef {
     int8_t      targetPage;
@@ -155,6 +156,9 @@ std::string GetPageBreadcrumb(bool inGame, int8_t effectivePage, uint8_t* mm) {
         return (inGame ? ui::Loc("ПАУЗА", "PAUSE") : ui::Loc("ГЛАВНОЕ МЕНЮ", "MAIN MENU")) +
                sep + ui::Loc("МОДЫ", "MODS");
     }
+    if (effectivePage == kPageTheme) {
+        return ui::Loc("НАСТРОЙКИ", "OPTIONS") + sep + ui::Loc("ТЕМА И ИНТЕРФЕЙС", "THEME & UI");
+    }
 
     switch (effectivePage) {
         case kPageMultiplayer: return ui::Loc("ГЛАВНОЕ МЕНЮ", "MAIN MENU") + sep + ui::Loc("МУЛЬТИПЛЕЕР", "MULTIPLAYER");
@@ -185,6 +189,9 @@ std::string NormalizeMenuLabelCase(const std::string& utf8);
 std::string GetPageHeaderTitle(int8_t effectivePage, uint8_t* mm = nullptr) {
     if (effectivePage == kPageMods) {
         return NormalizeMenuLabelCase(ui::Loc("МЕНЕДЖЕР МОДОВ", "MODLOADER MANAGER"));
+    }
+    if (effectivePage == kPageTheme) {
+        return NormalizeMenuLabelCase(ui::Loc("ТЕМА И ИНТЕРФЕЙС", "THEME & UI"));
     }
     if (effectivePage == kPageMultiplayer) {
         return NormalizeMenuLabelCase(ui::Loc("МУЛЬТИПЛЕЕР SA-COOP", "SA-COOP MULTIPLAYER"));
@@ -478,6 +485,10 @@ std::string GetEntryDescription(uint8_t actionType, const std::string& gxtKey, i
         return ui::Loc("Выбор шрифта интерфейса из встроенных пресетов или ваших TTF/OTF файлов в папке fonts/. Переключается мгновенно без перезапуска.",
                        "Choose the UI font from built-in presets or your custom TTF/OTF files inside fonts/. Switches live without restarting.");
     }
+    if (gxtKey == "MOD_THEME") {
+        return ui::Loc("Выбор готовой темы оформления или настройка цветов окон, шапок, рамок, градиентов, стекла и цветного текста для всей игры.",
+                       "Pick a ready-made UI theme or customize window colors, headers, borders, gradients, glass style, and colored text game-wide.");
+    }
     if (actionType == 252) {
         return ui::Loc("Переключить язык игры (.gxt) и синхронизировать перевод интерфейса.",
                        "Switch the active game text language (.gxt) and synchronize mod translations.");
@@ -725,6 +736,9 @@ struct MenuRuntimeState {
     bool     coopInitDone     = false;
     bool     inMultiplayerTab = false;
     bool     inModsTab        = false;
+    bool     inThemePage      = false;
+    int      themeSelected    = 0;
+    int      themeScroll      = 0;
     int8_t   lastPage         = -1;
     uint32_t openedAtMs       = 0;
     uint32_t lastTickMs       = 0;
@@ -827,6 +841,9 @@ int8_t SanitizeAndGetEffectivePage(uint8_t* mm) {
         if (g_st.inModsTab && integrations::modloader::IsLoaded()) {
             return kPageMods;
         }
+        if (g_st.inThemePage) {
+            return kPageTheme;
+        }
         return sdk::CurrentPage(mm);
     }
 
@@ -839,6 +856,9 @@ int8_t SanitizeAndGetEffectivePage(uint8_t* mm) {
     }
     if (g_st.inModsTab && integrations::modloader::IsLoaded()) {
         return kPageMods;
+    }
+    if (g_st.inThemePage) {
+        return kPageTheme;
     }
     if (g_st.inMultiplayerTab && integrations::sacoop::IsLoaded()) {
         return kPageMultiplayer;
@@ -1065,6 +1085,216 @@ void AdjustModsRow(int idx, int dir, bool activate) {
     }
 }
 
+// ============================================================================
+// Live Theme & UI Customization Screen Helpers (kPageTheme inside Options)
+// ============================================================================
+enum class ThemeRow : int {
+    Preset = 0,
+    HudStyle,
+    Decoration,
+    RadarShape,
+    VitalsLayout,
+    ShowBorders,
+    BorderWidth,
+    HeaderGradient,
+    GlassStyle,
+    Rounding,
+    Opacity,
+    HeaderColor,
+    BgColor,
+    AccentColor,
+    TextColor,
+    GreenColor,
+    YellowColor,
+    RedColor,
+    BlueColor,
+    ResetDefault,
+    Count
+};
+
+std::vector<ui::MenuOptionItem> BuildThemeItems() {
+    ui::SyncFromSharedBus();
+    const auto& th  = ui::Theme();
+    const auto* bus = modbus::GetBus();
+    auto*       api = modbus::GetImGui();
+    std::vector<ui::MenuOptionItem> out;
+    if (!bus || !api || !api->getThemePresetName || !api->getThemeSwatchName) return out;
+
+    const auto& bt = bus->theme;
+    auto addRow = [&](const char* rus, const char* eng, const std::string& val, sa::CRGBA col) {
+        ui::MenuOptionItem it{};
+        it.labelGame  = ui::Loc(rus, eng);
+        it.valueGame  = val;
+        it.valueColor = col;
+        it.enabled    = true;
+        out.push_back(std::move(it));
+    };
+
+    addRow("Готовая тема",          "Theme Preset",       api->getThemePresetName(bt.presetId), th.accentStrip);
+    addRow("Стиль HUD",             "HUD Style",          api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::HudStyle), bt.hudStyle), bt.hudStyle ? th.accentStrip : th.textSelected);
+    addRow("Декорации интерфейса",  "UI Decorations",     api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::Decoration), bt.decorationId), th.accentSecondary);
+    addRow("Форма радара",          "Radar Shape",        api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::RadarShape), bt.radarShape), th.textSelected);
+    addRow("Здоровье и броня",      "Health & Armor",     bt.hudStyle ? api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::HudStyle), 1)
+                                                                      : api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::VitalsLayout), bt.vitalsLayout),
+           bt.hudStyle ? th.textDisabled : th.textSelected);
+    addRow("Рамки окон",            "Window Borders",     api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::ShowBorders), bt.showBorders), bt.showBorders ? th.textSuccess : th.textCol);
+    addRow("Толщина обводки",       "Border Width",       api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::BorderWidth), bt.borderWidthIdx), th.textSelected);
+    addRow("Градиент шапки",    "Header Gradient",    api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::HeaderGradient), bt.headerGradient), th.textSelected);
+    addRow("Эффект фона",       "Background Style",   api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::GlassStyle), bt.glassStyle), th.textSelected);
+    addRow("Скругление углов",  "Corner Rounding",    api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::Rounding), bt.roundingIdx), th.textSelected);
+    {
+        char opBuf[16];
+        std::snprintf(opBuf, sizeof(opBuf), "%u%%", static_cast<unsigned>(bt.opacityPct));
+        addRow("Прозрачность окон", "Panel Opacity", opBuf, th.textSelected);
+    }
+    addRow("Цвет шапки",        "Header Color",       api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::HeaderColor), bt.headerColorIdx), th.textSelected);
+    addRow("Цвет фона окон",    "Window Background",  api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::BgColor), bt.bgColorIdx), th.textSelected);
+    addRow("Цвет выделения",    "Accent & Selection", api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::AccentColor), bt.accentColorIdx), th.accentStrip);
+    addRow("Основной текст",    "Main Text Color",    api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::TextColor), bt.textColorIdx), th.textNormal);
+    addRow("Зелёный текст",     "Success Text",       api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::GreenColor), bt.greenColorIdx), th.textSuccess);
+    addRow("Жёлтый текст",      "Warning Text",       api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::YellowColor), bt.yellowColorIdx), th.textWarning);
+    addRow("Красный текст",     "Danger Text",        api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::RedColor), bt.redColorIdx), th.textDanger);
+    addRow("Синий текст",       "Info Text",          api->getThemeSwatchName(static_cast<uint8_t>(modbus::ThemeField::BlueColor), bt.blueColorIdx), th.textInfo);
+    addRow("Сбросить тему",     "Reset to Default",   ui::Loc("СБРОС", "RESET"), th.textDanger);
+    return out;
+}
+
+void AdjustThemeRow(int rowIdx, int dir, bool isActivate) {
+    auto* bus = modbus::GetBus();
+    auto* api = modbus::GetImGui();
+    if (!bus || !api || !api->applyThemePreset || !api->setThemeField || !api->resetThemeDefaults) return;
+    const auto& bt = bus->theme;
+    const int step = (dir == 0) ? 1 : (dir > 0 ? 1 : -1);
+
+    switch (static_cast<ThemeRow>(rowIdx)) {
+        case ThemeRow::Preset: {
+            const int cnt = static_cast<int>(modbus::ThemePreset::PresetCount);
+            int cur = (bt.presetId < cnt) ? static_cast<int>(bt.presetId) : 0;
+            int nxt = (cur + step + cnt) % cnt;
+            api->applyThemePreset(static_cast<uint8_t>(nxt), true);
+            break;
+        }
+        case ThemeRow::HudStyle:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HudStyle), bt.hudStyle ? 0 : 1, true);
+            break;
+        case ThemeRow::Decoration:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::Decoration), static_cast<int>(bt.decorationId) + step, true);
+            break;
+        case ThemeRow::RadarShape:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::RadarShape), bt.radarShape ? 0 : 1, true);
+            break;
+        case ThemeRow::VitalsLayout:
+            if (!bt.hudStyle) {
+                api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::VitalsLayout), bt.vitalsLayout ? 0 : 1, true);
+            }
+            break;
+        case ThemeRow::ShowBorders:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::ShowBorders), bt.showBorders ? 0 : 1, true);
+            break;
+        case ThemeRow::BorderWidth:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::BorderWidth), static_cast<int>(bt.borderWidthIdx) + step, true);
+            break;
+        case ThemeRow::HeaderGradient:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HeaderGradient), static_cast<int>(bt.headerGradient) + step, true);
+            break;
+        case ThemeRow::GlassStyle:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::GlassStyle), static_cast<int>(bt.glassStyle) + step, true);
+            break;
+        case ThemeRow::Rounding:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::Rounding), static_cast<int>(bt.roundingIdx) + step, true);
+            break;
+        case ThemeRow::Opacity: {
+            int nv = static_cast<int>(bt.opacityPct) + step * 5;
+            if (isActivate && nv > 100) nv = 60;
+            nv = std::clamp(nv, 55, 100);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::OpacityPct), nv, true);
+            break;
+        }
+        case ThemeRow::HeaderColor:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HeaderColor), static_cast<int>(bt.headerColorIdx) + step, true);
+            break;
+        case ThemeRow::BgColor:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::BgColor), static_cast<int>(bt.bgColorIdx) + step, true);
+            break;
+        case ThemeRow::AccentColor:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::AccentColor), static_cast<int>(bt.accentColorIdx) + step, true);
+            break;
+        case ThemeRow::TextColor:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::TextColor), static_cast<int>(bt.textColorIdx) + step, true);
+            break;
+        case ThemeRow::GreenColor:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::GreenColor), static_cast<int>(bt.greenColorIdx) + step, true);
+            break;
+        case ThemeRow::YellowColor:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::YellowColor), static_cast<int>(bt.yellowColorIdx) + step, true);
+            break;
+        case ThemeRow::RedColor:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::RedColor), static_cast<int>(bt.redColorIdx) + step, true);
+            break;
+        case ThemeRow::BlueColor:
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::BlueColor), static_cast<int>(bt.blueColorIdx) + step, true);
+            break;
+        case ThemeRow::ResetDefault:
+            if (isActivate) {
+                api->resetThemeDefaults(true);
+            }
+            break;
+        default:
+            return;
+    }
+    ui::SyncFromSharedBus();
+    sa::PlayFrontendSound(isActivate ? sa::SFX_SELECT : sa::SFX_SCROLL);
+}
+
+void PopulateThemeRightCard(int selIdx, ui::MenuInfoCard& card) {
+    ui::SyncFromSharedBus();
+    const auto& th  = ui::Theme();
+    const auto* bus = modbus::GetBus();
+    auto*       api = modbus::GetImGui();
+    const char* pName = (bus && api && api->getThemePresetName) ? api->getThemePresetName(bus->theme.presetId) : "Modern SA";
+
+    card.SetHeader(ui::Loc("ПРЕДПРОСМОТР ТЕМЫ", "LIVE THEME PREVIEW"), pName ? pName : "");
+
+    std::string desc;
+    switch (static_cast<ThemeRow>(selIdx)) {
+        case ThemeRow::Preset:
+            desc = ui::Loc("Переключайте готовые стили оформления. Все изменения мгновенно применяются ко всем меню, HUD, уведомлениям и перехваченному интерфейсу.",
+                           "Switch curated visual themes. Every change applies live across all menus, HUD, notifications, and intercepted game UI.");
+            break;
+        case ThemeRow::ShowBorders:
+            desc = ui::Loc("Включить тонкую рамку вокруг окон или убрать её для чистого безрамочного стиля GTA V.",
+                           "Toggle crisp subtle window borders or disable them for a clean frameless GTA V look.");
+            break;
+        case ThemeRow::HeaderGradient:
+            desc = ui::Loc("Плавный цветовой градиент на заголовках всех окон и меню.",
+                           "Smooth horizontal gradient finish across all window headers and titles.");
+            break;
+        case ThemeRow::GlassStyle:
+            desc = ui::Loc("Выбор подложки окон: сплошная тёмная, плавный градиент или эффект матового стекла с верхним бликом.",
+                           "Choose panel surface style: solid dark, smooth vertical gradient, or frosted glass sheen.");
+            break;
+        case ThemeRow::ResetDefault:
+            desc = ui::Loc("Вернуть стандартную тему Modern SA и сохранить настройки в GTA5UIKit.ini.",
+                           "Restore the default Modern SA theme and save settings to GTA5UIKit.ini.");
+            break;
+        default:
+            desc = ui::Loc("Настройте цвета элементов интерфейса. Изменения сразу видны на этом окне и сохраняются автоматически.",
+                           "Fine-tune UI surface and semantic text colors. Changes preview live right here and save automatically.");
+            break;
+    }
+    card.SetDescription(desc);
+
+    // Live color swatch preview rows showing how every semantic text color looks right now!
+    card.AddRow(ui::Loc("Положительный (~g~)", "Success (~g~)"),  ui::Loc("~g~+250 ОП / Доступно", "~g~+250 XP / Owned"),     th.textSuccess);
+    card.AddRow(ui::Loc("Подсказка (~y~)",     "Warning (~y~)"),  ui::Loc("~y~Внимание / Бонус",   "~y~Notice / Bonus"),      th.textWarning);
+    card.AddRow(ui::Loc("Ошибка (~r~)",        "Danger (~r~)"),   ui::Loc("~r~Недостаточно средств","~r~Not enough cash"),    th.textDanger);
+    card.AddRow(ui::Loc("Информация (~b~)",    "Info (~b~)"),     ui::Loc("~b~Радио / Навигация",  "~b~Radio / Info"),        th.textInfo);
+    card.AddRow(ui::Loc("Обычный текст",       "Body Text"),      ui::Loc("Чистый Unicode шрифт",  "Crisp Unicode Font"),     th.textNormal);
+
+    card.SetFooterNote(ui::Loc("Все изменения сохраняются в GTA5UIKit.ini автоматически",
+                               "All theme changes save automatically to GTA5UIKit.ini"));
+}
+
 void BuildPageEntries(uint8_t* mm, int8_t page, std::vector<ResolvedEntry>& outEntries, std::string& outStaticPrompt) {
     outEntries.clear();
     outStaticPrompt.clear();
@@ -1142,6 +1372,29 @@ void BuildPageEntries(uint8_t* mm, int8_t page, std::vector<ResolvedEntry>& outE
         }
 
         outEntries.push_back(std::move(e));
+    }
+
+    // On Options root (page == 33), inject live Theme & UI Customization screen!
+    if (page == 33) {
+        if (auto* api = modbus::GetImGui(); api && api->getThemePresetName) {
+            const auto* bus = modbus::GetBus();
+            uint8_t pid = bus ? bus->theme.presetId : 0;
+            const char* pName = api->getThemePresetName(pid);
+            ResolvedEntry themeRow{};
+            themeRow.rawIndex          = -202;
+            themeRow.actionType        = 253;
+            themeRow.entryType         = 1;
+            themeRow.gxtKey            = "MOD_THEME";
+            themeRow.uiItem.labelGame  = ui::Loc("Тема и интерфейс", "Theme & UI");
+            themeRow.uiItem.valueGame  = pName ? pName : "";
+            themeRow.uiItem.valueColor = th.textSelected;
+            themeRow.uiItem.enabled    = true;
+            if (!outEntries.empty() && outEntries.back().uiItem.isBack) {
+                outEntries.insert(outEntries.end() - 1, std::move(themeRow));
+            } else {
+                outEntries.push_back(std::move(themeRow));
+            }
+        }
     }
 
     // On Options -> Display (page == 4), inject live UI Font selector (presets + fonts/*.ttf/*.otf!)
@@ -1930,7 +2183,7 @@ void PopulateRightInfoCard(uint8_t* mm, int8_t page,
             std::snprintf(hpStr, sizeof(hpStr), "%d%%", static_cast<int>(std::round(std::clamp(hp / maxHp, 0.0f, 1.0f) * 100.0f)));
             std::snprintf(armStr, sizeof(armStr), "%d%%", static_cast<int>(std::round(arm)));
             card.AddBar(ui::Loc("Здоровье", "Health"), hpStr, std::clamp(hp / maxHp, 0.0f, 1.0f), th.barGain);
-            card.AddBar(ui::Loc("Броня", "Armor"), armStr, arm * 0.01f, {165, 195, 225, 240});
+            card.AddBar(ui::Loc("Броня", "Armor"), armStr, arm * 0.01f, th.textInfo);
         }
 
         char cashBuf[32];
@@ -2074,7 +2327,8 @@ void ActivateTopTab(uint8_t* mm, int tabIdx) {
     const int8_t target = tabs[tabIdx].targetPage;
     if (target == kPageMultiplayer) {
         if (inGame || !integrations::sacoop::IsLoaded()) return;
-        g_st.inModsTab = false;
+        g_st.inModsTab   = false;
+        g_st.inThemePage = false;
         if (!g_st.inMultiplayerTab) {
             g_st.inMultiplayerTab = true;
             g_st.textEditActive   = false;
@@ -2087,6 +2341,7 @@ void ActivateTopTab(uint8_t* mm, int tabIdx) {
     if (target == kPageMods) {
         if (!integrations::modloader::IsLoaded()) return;
         g_st.inMultiplayerTab = false;
+        g_st.inThemePage      = false;
         g_st.textEditActive   = false;
         if (sdk::CurrentPage(mm) == 38) sdk::CancelKeybindCapture(mm);
         if (!g_st.inModsTab) {
@@ -2098,9 +2353,10 @@ void ActivateTopTab(uint8_t* mm, int tabIdx) {
         return;
     }
 
-    const bool wasVirtual = g_st.inMultiplayerTab || g_st.inModsTab;
+    const bool wasVirtual = g_st.inMultiplayerTab || g_st.inModsTab || g_st.inThemePage;
     g_st.inMultiplayerTab = false;
     g_st.inModsTab        = false;
+    g_st.inThemePage      = false;
     g_st.textEditActive   = false;
 
     if (!wasVirtual && target == sdk::CurrentPage(mm)) return;
@@ -2131,6 +2387,7 @@ bool ShouldPassThrough(uint8_t* mm) {
     if (!mm || !g_cfg.enableModernMenu) return true;
     if (sdk::LoadingScreenFlag(mm) != 0) return true;
     if (g_st.inModsTab && integrations::modloader::IsLoaded()) return false;
+    if (g_st.inThemePage) return false;
     int8_t page = sdk::CurrentPage(mm);
     // CRITICAL: Pages 13 (LOAD_FIRST_SAVE), 14 (DELETE_FIRST_SAVE), and 18 (SAVE_WRITE)
     // execute the actual save/load/delete engine routines inside CMenuManager::DrawStandardMenus!
@@ -2274,6 +2531,44 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
         footer.SetHints(
             ui::Loc("W/S/КОЛЕСО - СПИСОК   ЛКМ/F/ENTER - ВКЛ/ВЫКЛ   A/D - ПРИОРИТЕТ",
                     "W/S/WHEEL - LIST   LMB/F/ENTER - TOGGLE   A/D - PRIORITY"),
+            ui::Loc("Q/E - ВКЛАДКИ   ПКМ/BACKSPACE - НАЗАД", "Q/E - TABS   RMB/BACKSPACE - BACK"));
+        footer.Render();
+
+        if (!coopOverlay) ui::RenderMenuCursor(mx, my);
+        return;
+    }
+
+    // 4C. DEDICATED THEME & UI CUSTOMIZATION PAGE (Options -> Theme & UI!)
+    if (page == kPageTheme) {
+        auto themeItems = BuildThemeItems();
+        int count = static_cast<int>(themeItems.size());
+        g_st.themeSelected = std::clamp(g_st.themeSelected, 0, std::max(0, count - 1));
+
+        ui::MenuOptionList leftList;
+        leftList.SetBounds(m.frameX, m.contentY, m.leftColW, m.contentH);
+        int maxVis = leftList.GetMaxVisibleRows();
+        if (g_st.themeSelected < g_st.themeScroll) g_st.themeScroll = g_st.themeSelected;
+        if (g_st.themeSelected >= g_st.themeScroll + maxVis) g_st.themeScroll = g_st.themeSelected - maxVis + 1;
+        g_st.themeScroll = std::clamp(g_st.themeScroll, 0, std::max(0, count - maxVis));
+
+        char badge[24];
+        std::snprintf(badge, sizeof(badge), "%d / %d", g_st.themeSelected + 1, std::max(1, count));
+        leftList.SetHeader(GetPageHeaderTitle(kPageTheme), badge)
+                .SetSelection(g_st.themeSelected, g_st.hoveredRow)
+                .SetScrollOffset(g_st.themeScroll)
+                .ClearItems();
+        for (const auto& it : themeItems) leftList.AddItem(it);
+        leftList.Render();
+
+        ui::MenuInfoCard rightCard;
+        rightCard.SetBounds(m.rightColX, m.contentY, m.rightColW, m.contentH);
+        PopulateThemeRightCard(g_st.themeSelected, rightCard);
+        rightCard.Render();
+
+        ui::MenuFooterBar footer;
+        footer.SetHints(
+            ui::Loc("W/S/КОЛЕСО - СПИСОК   A/D/ENTER/ЛКМ - ИЗМЕНИТЬ",
+                    "W/S/WHEEL - LIST   A/D/ENTER/LMB - CHANGE"),
             ui::Loc("Q/E - ВКЛАДКИ   ПКМ/BACKSPACE - НАЗАД", "Q/E - TABS   RMB/BACKSPACE - BACK"));
         footer.Render();
 
@@ -2719,9 +3014,58 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
 
         if (justBack || justRmb || justEsc) {
             if (justEsc) ConsumeNativeEscKey();
-            g_st.inModsTab = false;
+            g_st.inModsTab   = false;
+        g_st.inThemePage = false;
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::NavigateToPage(mm, inGame ? 41 : 34);
+        }
+        commitPrevKeys();
+        return;
+    }
+
+    // 2C. DEDICATED THEME & UI CUSTOMIZATION INPUT (Options -> Theme & UI)
+    if (page == kPageTheme) {
+        auto themeItems = BuildThemeItems();
+        int count = static_cast<int>(themeItems.size());
+        ui::MenuOptionList leftList;
+        leftList.SetBounds(m.frameX, m.contentY, m.leftColW, m.contentH)
+                .SetHeader(GetPageHeaderTitle(kPageTheme))
+                .SetScrollOffset(g_st.themeScroll)
+                .ClearItems();
+        for (const auto& it : themeItems) leftList.AddItem(it);
+
+        const int prevHover = g_st.hoveredRow;
+        g_st.hoveredRow = leftList.HitTestRow(mx, my);
+        if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
+            if (g_st.hoveredRow != g_st.themeSelected) {
+                g_st.themeSelected = g_st.hoveredRow;
+                sa::PlayFrontendSound(sa::SFX_SCROLL);
+            }
+        }
+
+        if (count > 0) {
+            if (repUp || wheelUp) {
+                g_st.themeSelected = (g_st.themeSelected - 1 + count) % count;
+                sa::PlayFrontendSound(sa::SFX_SCROLL);
+            } else if (repDown || wheelDown) {
+                g_st.themeSelected = (g_st.themeSelected + 1) % count;
+                sa::PlayFrontendSound(sa::SFX_SCROLL);
+            }
+
+            if (repLeft || repRight) {
+                AdjustThemeRow(g_st.themeSelected, repRight ? 1 : -1, false);
+            } else if (justEnter || justF || (justLmb && g_st.hoveredRow >= 0)) {
+                int tgt = (justLmb && g_st.hoveredRow >= 0) ? g_st.hoveredRow : g_st.themeSelected;
+                g_st.themeSelected = tgt;
+                AdjustThemeRow(tgt, 1, true);
+            }
+        }
+
+        if (justBack || justRmb || justEsc) {
+            if (justEsc) ConsumeNativeEscKey();
+            g_st.inThemePage = false;
+            sa::PlayFrontendSound(sa::SFX_BACK);
+            sdk::NavigateToPage(mm, 33);
         }
         commitPrevKeys();
         return;
@@ -3082,6 +3426,14 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 commitPrevKeys();
                 return;
             }
+            if (clicked.actionType == 253) {
+                g_st.inThemePage   = true;
+                g_st.themeSelected = 0;
+                g_st.themeScroll   = 0;
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+                commitPrevKeys();
+                return;
+            }
             if (clicked.gxtKey == "ML_FEO" && integrations::modloader::IsLoaded()) {
                 g_st.inModsTab  = true;
                 g_st.modsLoaded = false;
@@ -3137,6 +3489,14 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             }
             if (cur.actionType == 252) {
                 ActivateGameGxtEntry(cur.gxtKey);
+                commitPrevKeys();
+                return;
+            }
+            if (cur.actionType == 253) {
+                g_st.inThemePage   = true;
+                g_st.themeSelected = 0;
+                g_st.themeScroll   = 0;
+                sa::PlayFrontendSound(sa::SFX_SELECT);
                 commitPrevKeys();
                 return;
             }

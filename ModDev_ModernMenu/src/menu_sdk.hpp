@@ -330,12 +330,30 @@ inline std::string ReadGxtKey8(const char key8[8]) {
     return std::string(buf);
 }
 
+inline std::string DecodeAnyGameText(const char* raw) {
+    if (!raw || !raw[0]) return "";
+    if (auto* api = modbus::GetImGui(); api && api->decodeText) {
+        char buf[512];
+        buf[0] = '\0';
+        api->decodeText(raw, buf, static_cast<int>(sizeof(buf)));
+        return std::string(buf);
+    }
+    const auto* bus = modbus::GetBus();
+    const bool gxtRus = bus ? bus->gxtIsRussian : false;
+    bool allowWestern = false;
+    if (bus && bus->activeLangCode[0]) {
+        const char* lc = bus->activeLangCode;
+        allowWestern = (_stricmp(lc, "fr") == 0 || _stricmp(lc, "de") == 0 ||
+                        _stricmp(lc, "es") == 0 || _stricmp(lc, "it") == 0);
+    }
+    return integrations::mskl::DecodeGameTextToUtf8(raw, gxtRus, allowWestern);
+}
+
 inline std::string GetGxtText(const char* key) {
     if (!key || !key[0]) return "";
     const char* s = sa::TextGet(key);
     if (!s || !s[0]) return "";
-    const bool gxtRus = modbus::GetBus() ? modbus::GetBus()->gxtIsRussian : false;
-    return integrations::mskl::DecodeGameTextToUtf8(s, gxtRus);
+    return DecodeAnyGameText(s);
 }
 
 // Save Slot Info (0..7) verified against 0x00C16EBC, 0x00619030 & 0x00618D00
@@ -355,9 +373,9 @@ inline SaveSlotInfo GetSaveSlotInfo(int slot0to7) {
     if (out.status == 0) {
         using NameFn = char*(__cdecl*)(int);
         const char* nm = reinterpret_cast<NameFn>(0x00619030)(slot0to7);
-        if (nm && nm[0]) out.nameGame = nm;
+        if (nm && nm[0]) out.nameGame = DecodeAnyGameText(nm);
         const char* dt = reinterpret_cast<NameFn>(0x00618D00)(slot0to7);
-        if (dt && dt[0]) out.dateGame = dt;
+        if (dt && dt[0]) out.dateGame = DecodeAnyGameText(dt);
     }
     return out;
 }

@@ -47,6 +47,8 @@ UiKitBootCfg LoadConfig(HMODULE hModule) {
     bool otsAimCam        = common::IniReadBool(p, "Features", "OverTheShoulderCam",   true);
     bool enableRadioWheel = common::IniReadBool(p, "Features", "EnableRadioWheel",     true);
     int  radioWheelKey    = common::IniReadInt (p, "Features", "RadioWheelKey",        'R');
+    bool interceptText    = common::IniReadBool(p, "Features", "InterceptAllVanillaText", true);
+    bool interceptRects   = common::IniReadBool(p, "Features", "InterceptVanillaRects",   true);
     bool enableLog        = common::IniReadBool(p, "General",  "EnableLog",            true);
     std::string coopProf = common::IniReadString(p, "Coop", "ProfileName", "");
 
@@ -70,8 +72,10 @@ UiKitBootCfg LoadConfig(HMODULE hModule) {
         bus->restyleLoadingScreen = restyleLoad;
         bus->restyleCrosshair     = restyleCrosshair;
         bus->overTheShoulderCam   = otsAimCam;
-        bus->enableRadioWheel     = enableRadioWheel;
-        bus->radioWheelKey        = (radioWheelKey > 0 && radioWheelKey < 255) ? radioWheelKey : 'R';
+        bus->enableRadioWheel        = enableRadioWheel;
+        bus->radioWheelKey           = (radioWheelKey > 0 && radioWheelKey < 255) ? radioWheelKey : 'R';
+        bus->interceptAllVanillaText = interceptText;
+        bus->interceptVanillaRects   = interceptRects;
         std::strncpy(bus->coopProfileName, coopProf.c_str(), sizeof(bus->coopProfileName) - 1);
         bus->coopProfileName[sizeof(bus->coopProfileName) - 1] = '\0';
     }

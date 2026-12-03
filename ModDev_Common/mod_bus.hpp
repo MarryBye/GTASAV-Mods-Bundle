@@ -11,9 +11,102 @@
 namespace modbus {
 
 constexpr uint32_t BUS_MAGIC        = 0x47544135u; // 'GTA5'
-constexpr uint32_t BUS_VERSION      = 10;
+constexpr uint32_t BUS_VERSION      = 12;
 constexpr int      MAX_PANEL_CLAIMS = 16;
 constexpr int      MAX_PHONE_ADDONS = 24;
+
+// Built-in UI Theme Presets (live-switchable in Options -> Theme & UI)
+enum class ThemePreset : uint8_t {
+    ModernSA         = 0, // Classic modernized dark GTA SA with subtle silver border
+    GtaVBlue         = 1, // Iconic GTA V deep blue header, borderless dark body
+    MidnightGlass    = 2, // Deep indigo gradient + frosted glass sheen & cyan accents
+    ViceNeon         = 3, // Authentic 80s GTA Vice City: hot pink, electric cyan & sunset gold!
+    WarmNoir         = 4, // Obsidian charcoal + crimson headers & warm ivory typography
+    MinimalFrameless = 5, // Ultra-clean frameless dark matte high-contrast style
+    GroveStreet      = 6, // Iconic Los Santos Grove Street emerald green & street stripes
+    CyberGold        = 7, // High-voltage cyberpunk yellow & electric cyan tech aesthetic
+    Custom           = 8, // Activated automatically when user tweaks individual colors/styles
+    PresetCount      = 8  // Number of selectable built-in presets (0..7; 8 = Custom)
+};
+
+// Granular customizable UI Theme Fields (used by ImGuiApi::setThemeField / getThemeSwatchName)
+enum class ThemeField : uint8_t {
+    ShowBorders     = 0, // 0=Off, 1=On
+    HeaderGradient  = 1, // 0=Off, 1=Subtle, 2=Vivid
+    GlassStyle      = 2, // 0=Solid, 1=Gradient, 2=Frosted Glass
+    Rounding        = 3, // 0=Sharp(0px), 1=Subtle(4px), 2=Modern(8px), 3=Soft(12px)
+    OpacityPct      = 4, // 60..100
+    HeaderColor     = 5, // Swatch index
+    BgColor         = 6, // Swatch index
+    AccentColor     = 7, // Swatch index
+    TextColor       = 8, // Swatch index
+    GreenColor      = 9, // ~g~ / Success swatch index
+    YellowColor     = 10,// ~y~ / Warning swatch index
+    RedColor        = 11,// ~r~ / Danger swatch index
+    BlueColor       = 12,// ~b~ / Info swatch index
+    HudStyle        = 13,// 0=Minimalist, 1=Extended (ornamental themed HUD frames & patterns!)
+    Decoration      = 14,// 0=None, 1=Tactical, 2=Vice 80s Neon, 3=Street Stripes, 4=Cyber Tech, 5=Noir Classic
+    BorderWidth     = 15,// 0=Thin(1px), 1=Medium(1.5px), 2=Bold(2.2px), 3=Heavy(3.0px)
+    RadarShape      = 16,// 0=Square (GTA V), 1=Circle (GTA IV / Vice City)
+    VitalsLayout    = 17 // 0=On Radar (bars / GTA IV ring), 1=Top-Right (Classic SA / VC)
+};
+
+// Independent UI Decoration presets (bind automatically to Theme presets, yet freely mixable!)
+enum class UiDecoration : uint8_t {
+    None          = 0,
+    Tactical      = 1,
+    ViceNeon80s   = 2,
+    GroveStripes  = 3,
+    CyberTech     = 4,
+    NoirClassic   = 5,
+    Count         = 6
+};
+
+// Pure C-ABI live theme state synchronized across ALL suite modules + vanilla UI interceptor
+struct UiThemeState {
+    uint8_t  presetId;
+    uint8_t  showBorders;
+    uint8_t  headerGradient;
+    uint8_t  glassStyle;
+    uint8_t  roundingIdx;
+    uint8_t  opacityPct;
+    uint8_t  headerColorIdx;
+    uint8_t  bgColorIdx;
+    uint8_t  accentColorIdx;
+    uint8_t  textColorIdx;
+    uint8_t  greenColorIdx;
+    uint8_t  yellowColorIdx;
+    uint8_t  redColorIdx;
+    uint8_t  blueColorIdx;
+    uint8_t  hudStyle;        // 0 = Minimalist, 1 = Extended
+    uint8_t  decorationId;    // UiDecoration (0..5)
+    uint8_t  borderWidthIdx;  // 0..3 -> 1.0, 1.5, 2.2, 3.0 px
+    uint8_t  radarShape;      // 0 = Square, 1 = Circle
+    uint8_t  vitalsLayout;    // 0 = On Radar, 1 = Top-Right
+    uint8_t  _pad0;
+
+    // Resolved live packed 0xRRGGBBAA colors (computed centrally by GTA5UIKit!)
+    float    roundingPx;
+    float    borderWidthPx;
+    uint32_t bgBody;
+    uint32_t bgBodyBottom;
+    uint32_t bgHeader;
+    uint32_t bgHeaderRight;
+    uint32_t bgFooter;
+    uint32_t borderSubtle;
+    uint32_t divider;
+    uint32_t selectFill;
+    uint32_t accentStrip;
+    uint32_t textTitle;
+    uint32_t textNormal;
+    uint32_t textSelected;
+    uint32_t textCol;
+    uint32_t textSuccess;
+    uint32_t textWarning;
+    uint32_t textDanger;
+    uint32_t textInfo;
+    uint32_t textPurple;
+};
 
 // Centralized Input Priority Levels (Rule 1d):
 //   1 = StoryPhone   (native GTA SA incoming call prompt — owns TAB, never blocked!)
@@ -171,6 +264,15 @@ struct ImGuiApi {
     bool  (__cdecl* getGameGxtInfo)(int idx, char* outFile, int fileCap, char* outNameUtf8, int nameCap);
     const char* (__cdecl* getActiveGameGxt)();
     void  (__cdecl* setGameGxt)(const char* gxtFile, bool persistIni);
+
+    // Universal Mixed-Language Text Decoder & Live Theme Customization API (v11)
+    void  (__cdecl* decodeText)(const char* raw, char* outUtf8, int outCap);
+    void  (__cdecl* applyThemePreset)(uint8_t presetId, bool persistIni);
+    void  (__cdecl* setThemeField)(uint8_t fieldId, int32_t value, bool persistIni);
+    void  (__cdecl* resetThemeDefaults)(bool persistIni);
+    const char* (__cdecl* getThemePresetName)(uint8_t presetId);
+    const char* (__cdecl* getThemeSwatchName)(uint8_t fieldId, int32_t idx);
+    int   (__cdecl* getThemeSwatchCount)(uint8_t fieldId);
 };
 
 using FnBoolNoArgs  = bool(__cdecl*)();
@@ -222,7 +324,10 @@ struct SharedBus {
     bool     overTheShoulderCam;
     bool     enableRadioWheel;
     int      radioWheelKey;
+    bool     interceptAllVanillaText;
+    bool     interceptVanillaRects;
     float    uiScale;
+    UiThemeState theme;
     char     coopProfileName[48];
     uint32_t menuInputUnlockMs;
     uint32_t postCloseShieldMs;
@@ -301,6 +406,39 @@ inline void InitBusDefaults(SharedBus* bus) {
     bus->overTheShoulderCam   = true;
     bus->enableRadioWheel     = true;
     bus->radioWheelKey        = 'R';
+    bus->interceptAllVanillaText = true;
+    bus->interceptVanillaRects   = true;
+    bus->theme.presetId       = 0;
+    bus->theme.hudStyle       = 0; // 0 = GTA V / VI minimalist frameless, 1 = GTA SA Classic (ImGui)
+    bus->theme.decorationId   = 1; // Tactical brackets default
+    bus->theme.borderWidthIdx = 0; // Thin (1.0px) default
+    bus->theme.radarShape     = 0; // Square (GTA V) default
+    bus->theme.vitalsLayout   = 0; // On Radar default
+    bus->theme.showBorders    = 1;
+    bus->theme.headerGradient = 1;
+    bus->theme.glassStyle     = 0;
+    bus->theme.roundingIdx    = 1;
+    bus->theme.opacityPct     = 84;
+    bus->theme.roundingPx     = 4.5f;
+    bus->theme.borderWidthPx  = 1.15f;
+    bus->theme.bgBody         = 0x08080ACCu;
+    bus->theme.bgBodyBottom   = 0x0E1016CCu;
+    bus->theme.bgHeader       = 0x040406EEu;
+    bus->theme.bgHeaderRight  = 0x10131BEEu;
+    bus->theme.bgFooter       = 0x060608C6u;
+    bus->theme.borderSubtle   = 0xB9B9C076u;
+    bus->theme.divider        = 0xAFAFB65Fu;
+    bus->theme.selectFill     = 0xE1E1E63Au;
+    bus->theme.accentStrip    = 0xF2F2F5FFu;
+    bus->theme.textTitle      = 0xF2F2F5FFu;
+    bus->theme.textNormal     = 0xCCCCD0FFu;
+    bus->theme.textSelected   = 0xFFFFFFFFu;
+    bus->theme.textCol        = 0xAFAFB4FFu;
+    bus->theme.textSuccess    = 0x73E882FFu;
+    bus->theme.textWarning    = 0xF0D05CFFu;
+    bus->theme.textDanger     = 0xEE5656FFu;
+    bus->theme.textInfo       = 0x69B2FAFFu;
+    bus->theme.textPurple     = 0xC686F8FFu;
     bus->phoneKey             = VK_F6;
     bus->playerRank           = 1;
     bus->playerNextLevelXp    = 200;

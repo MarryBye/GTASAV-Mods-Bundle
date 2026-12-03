@@ -10,24 +10,36 @@
 #include "imgui_host.hpp"
 #include "integrations/mskl_rus.hpp"
 #include "integrations/proper_shaders.hpp"
+#include "integrations/sacoop.hpp"
 #include "integrations/widescreen_fix.hpp"
 #include "log.hpp"
 #include "memory.hpp"
 #include "mod_bus.hpp"
 #include "sa_sdk.hpp"
+#include "ui_kit.hpp"
 
 namespace uikit_hud {
 
 namespace {
 
-using FnVoid        = void(__cdecl*)();
-using FnLimitRadar  = float(__cdecl*)(float*);
-using FnPrintString = void(__cdecl*)(float, float, const char*);
-using FnDrawSprite  = void(__thiscall*)(void*, const sa::CRect&, const sa::CRGBA&);
+using FnVoid             = void(__cdecl*)();
+using FnLimitRadar       = float(__cdecl*)(float*);
+using FnPrintString      = void(__cdecl*)(float, float, const char*);
+using FnDrawSprite       = void(__thiscall*)(void*, const sa::CRect&, const sa::CRGBA&);
+using FnProcessAimWeapon = void(__thiscall*)(void*, sa::CVector*, float, float, float);
+using FnFind3rdCamTarget = void(__thiscall*)(void*, float, sa::CVector, sa::CVector*, sa::CVector*);
+using FnPadBool          = bool(__thiscall*)(void*);
 
 // Hooked originals
-FnVoid        g_origDrawPlayerInfo   = nullptr;
-FnVoid        g_origDrawWanted       = nullptr;
+FnVoid             g_origDrawPlayerInfo   = nullptr;
+FnVoid             g_origDrawWanted       = nullptr;
+FnVoid             g_origDrawCrossHairs   = nullptr;
+FnProcessAimWeapon g_origProcessAimWeapon = nullptr;
+FnFind3rdCamTarget g_origFireAimRay       = nullptr;
+FnVoid             g_origScriptsProcess   = nullptr;
+FnPrintString      g_origPrintRadioName   = nullptr;
+FnPadBool          g_origRadioCycleUp     = nullptr;
+FnPadBool          g_origRadioCycleDown   = nullptr;
 FnVoid        g_origDrawMissionTimer = nullptr;
 FnVoid        g_origDrawRadarMask    = nullptr;
 FnLimitRadar  g_origLimitRadarPoint  = nullptr;
@@ -128,6 +140,787 @@ bool ShouldUseImGuiSubtitles() {
 bool ShouldUseImGuiLoading() {
     auto* bus = modbus::GetBus();
     return bus && bus->restyleLoadingScreen && bus->imguiApi && bus->imguiApi->isReady;
+}
+
+bool ShouldUseImGuiCrosshair() {
+    auto* bus = modbus::GetBus();
+    return bus && bus->restyleCrosshair && bus->imguiApi && bus->imguiApi->isReady;
+}
+
+bool ShouldUseOtsAimCam() {
+    auto* bus = modbus::GetBus();
+    return bus && bus->overTheShoulderCam;
+}
+
+// ============================================================================
+// 0. GTA 5/6 Over-The-Shoulder Aiming Camera + GTA 6 Dynamic ImGui Crosshair
+// ============================================================================
+bool     g_aimGlobalsCaptured = false;
+float    g_origCHairMultX     = 0.530f;
+float    g_origCHairMultY     = 0.400f;
+bool     g_otsAppliedCrosshair= false;
+
+uint32_t g_lastCrossWeapId    = 0;
+uint32_t g_lastCrossClip      = 0;
+uint32_t g_lastCrossTotal     = 0;
+uint32_t g_lastCrossState     = 0;
+uint32_t g_lastBloomMs        = 0;
+float    g_crossBloom01       = 0.0f;
+float    g_smoothSpreadPx     = 0.0f;
+uint32_t g_spreadRngState     = 0x6D2B79F5u;
+
+inline float SpreadRand01() {
+    uint32_t x = g_spreadRngState ^ (GetTickCount() * 0x9E3779B9u);
+    if (x == 0) x = 0x12345678u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_spreadRngState = x;
+    return static_cast<float>(x & 0x00FFFFFFu) / 16777216.0f;
+}
+
+inline bool IsThirdPersonFirearm(uint32_t wid) {
+    return (wid >= 22 && wid <= 33) || wid == 37 || wid == 38;
+}
+
+inline bool IsShotgunWeapon(uint32_t wid) {
+    return wid == 25 || wid == 26 || wid == 27;
+}
+
+// Single source of truth for BOTH real random bullet scatter AND ImGui crosshair circle radius!
+// Tight GTA 5/6 gunplay: steady first shot is practically laser-accurate on the center dot,
+// sustained firing blooms modestly inside a compact circle tightened by Weapon Skill, Mods & Crouch.
+float ComputeTightSpreadRad(const sa::CPed* ped, uint32_t wid, float bloom01) {
+    float minTap = 0.0018f; // ~0.10 deg (practically pinpoint on single slow shots)
+    float maxSpr = 0.0155f; // ~0.89 deg (compact GTA 5/6 spray cone)
+    if (wid == 22 || wid == 23 || wid == 24) {
+        minTap = 0.0016f;
+        maxSpr = 0.0145f;
+    } else if (wid == 28 || wid == 29 || wid == 32) {
+        minTap = 0.0024f;
+        maxSpr = 0.0195f;
+    } else if (wid == 30 || wid == 31) {
+        minTap = 0.0015f;
+        maxSpr = 0.0145f;
+    } else if (wid == 33) {
+        minTap = 0.0008f;
+        maxSpr = 0.0075f;
+    } else if (wid == 38) {
+        minTap = 0.0065f;
+        maxSpr = 0.0190f;
+    }
+
+    const float b = std::clamp(bloom01, 0.0f, 1.0f);
+    float rad = minTap + (maxSpr - minTap) * b;
+
+    if (sa::IsPedValid(ped)) {
+        const int8_t tier = (wid >= 22 && wid <= 32) ? std::clamp<int8_t>(ped->GetWeaponSkill(wid), 0, 2) : 1;
+        if (const sa::CWeaponInfo* wi = sa::GetWeaponInfo(wid, tier); wi && wi->m_fAccuracy > 0.05f) {
+            // Higher skill & weapon mods raise m_fAccuracy -> smoothly tightens real cone & reticle circle!
+            const float accScale = std::clamp(1.0f / std::sqrt(std::max(0.25f, wi->m_fAccuracy)), 0.42f, 1.25f);
+            rad *= accScale;
+        }
+        const bool crouched = ((*reinterpret_cast<const uint32_t*>(ped->Raw() + 0x46C)) & 0x04000000u) != 0;
+        if (crouched) rad *= 0.65f;
+    }
+    return std::clamp(rad, 0.0006f, 0.028f);
+}
+
+// Verified at 0x007403BE inside CWeapon::FireInstantHit -> CCamera::Find3rdPersonCamTargetVector (ret 0x18):
+// Replaces GTA SA's deterministic spinning-circle bullet pattern with true center-weighted random disk scatter
+// matching our exact tight GTA 6 crosshair circle 1:1!
+void __fastcall HookedFireInstantHitAimRay(void* theCam, void*, float dist, sa::CVector muzzle,
+                                           sa::CVector* outSrc, sa::CVector* outTarget)
+{
+    if (!g_origFireAimRay) return;
+    g_origFireAimRay(theCam, dist, muzzle, outSrc, outTarget);
+
+    if (!ShouldUseImGuiCrosshair() || !outSrc || !outTarget) return;
+    sa::CPed* ped = sa::FindPlayerPed(0);
+    if (!sa::IsPedValid(ped)) return;
+    const sa::CWeapon* aw = ped->GetActiveWeapon();
+    if (!aw || !IsThirdPersonFirearm(aw->m_nType) || IsShotgunWeapon(aw->m_nType)) return;
+
+    // Neutralize vanilla GTA SA's deterministic sin/cos spinning-circle spread (0x00740460: fmul [playerData+0x2C])
+    if (auto* playerData = *reinterpret_cast<uint8_t* const*>(ped->Raw() + 0x480)) {
+        *reinterpret_cast<float*>(playerData + 0x2C) = 0.0f;
+    }
+
+    const uint32_t wid = aw->m_nType;
+    const float spreadRad = ComputeTightSpreadRad(ped, wid, g_crossBloom01);
+
+    sa::CVector diff = *outTarget - *outSrc;
+    const float rayLen = diff.Length();
+    if (rayLen > 0.25f) {
+        sa::CVector dir{diff.x / rayLen, diff.y / rayLen, diff.z / rayLen};
+        // Orthonormal basis perpendicular to aim ray
+        sa::CVector worldUp = (std::fabs(dir.z) > 0.92f) ? sa::CVector{1.0f, 0.0f, 0.0f} : sa::CVector{0.0f, 0.0f, 1.0f};
+        sa::CVector right{
+            dir.y * worldUp.z - dir.z * worldUp.y,
+            dir.z * worldUp.x - dir.x * worldUp.z,
+            dir.x * worldUp.y - dir.y * worldUp.x
+        };
+        const float rLen = right.Length();
+        if (rLen > 0.001f) {
+            right = {right.x / rLen, right.y / rLen, right.z / rLen};
+            sa::CVector up{
+                right.y * dir.z - right.z * dir.y,
+                right.z * dir.x - right.x * dir.z,
+                right.x * dir.y - right.y * dir.x
+            };
+            // True random disk scatter (slightly center-weighted so shots cluster naturally near the dot!)
+            const float maxOff = rayLen * std::tan(spreadRad);
+            const float u      = SpreadRand01();
+            const float theta  = SpreadRand01() * 6.28318530718f;
+            const float r      = std::pow(u, 0.62f) * maxOff;
+            const float ox     = std::cos(theta) * r;
+            const float oy     = std::sin(theta) * r;
+            outTarget->x += right.x * ox + up.x * oy;
+            outTarget->y += right.y * ox + up.y * oy;
+            outTarget->z += right.z * ox + up.z * oy;
+        }
+    }
+}
+
+inline void EnsureCHairDefaultsCaptured() {
+    if (g_aimGlobalsCaptured) return;
+    g_origCHairMultX = *reinterpret_cast<const float*>(0x00B6EC14);
+    g_origCHairMultY = *reinterpret_cast<const float*>(0x00B6EC10);
+    if (!std::isfinite(g_origCHairMultX) || g_origCHairMultX < 0.2f || g_origCHairMultX > 0.8f) g_origCHairMultX = 0.530f;
+    if (!std::isfinite(g_origCHairMultY) || g_origCHairMultY < 0.2f || g_origCHairMultY > 0.8f) g_origCHairMultY = 0.400f;
+    g_aimGlobalsCaptured = true;
+}
+
+inline void RestoreVanillaCHairOffsets() {
+    if (!g_otsAppliedCrosshair || !g_aimGlobalsCaptured) return;
+    *reinterpret_cast<float*>(0x00B6EC14) = g_origCHairMultX;
+    *reinterpret_cast<float*>(0x00B6EC10) = g_origCHairMultY;
+    g_otsAppliedCrosshair = false;
+}
+
+// Verified at 0x00527A95 -> CCam::Process_AimWeapon (0x00521500, ret 0x10):
+// Positions the camera closer over CJ's right shoulder (GTA 5/6 framing) and centers the aim
+// reticle while letting GTA SA's native DuckPedAdjustment & CameraColDetAndReact handle crouch & walls!
+void __fastcall HookedProcessAimWeapon(void* cam, void*, sa::CVector* target, float targetOrient, float f1, float f2) {
+    if (!g_origProcessAimWeapon) return;
+    EnsureCHairDefaultsCaptured();
+
+    auto* camRaw = reinterpret_cast<uint8_t*>(cam);
+    const uint16_t mode = *reinterpret_cast<const uint16_t*>(camRaw + 0x0C);
+    void* targetEnt     = *reinterpret_cast<void* const*>(camRaw + 0x21C);
+    sa::CPed* playerPed = sa::FindPlayerPed(0);
+
+    bool applyOts = false;
+    uint32_t wid  = 0;
+    if (ShouldUseOtsAimCam() && mode == 53 && target != nullptr &&
+        sa::IsPedValid(playerPed) && targetEnt == playerPed &&
+        !playerPed->IsInVehicle() && !sa::IsCutsceneRunning() &&
+        !sa::IsPauseMenuActive() && !modbus::IsAnyModalMenuOpen())
+    {
+        if (const sa::CWeapon* aw = playerPed->GetActiveWeapon(); aw && IsThirdPersonFirearm(aw->m_nType)) {
+            wid      = aw->m_nType;
+            applyOts = true;
+        }
+    }
+
+    if (!applyOts) {
+        RestoreVanillaCHairOffsets();
+        g_origProcessAimWeapon(cam, target, targetOrient, f1, f2);
+        return;
+    }
+
+    // Center crosshair horizontally & bring slightly closer to screen center (GTA 5/6 aiming ergonomics)
+    *reinterpret_cast<float*>(0x00B6EC14) = 0.500f;
+    *reinterpret_cast<float*>(0x00B6EC10) = 0.455f;
+    g_otsAppliedCrosshair = true;
+
+    // Select weapon-class-aware over-the-shoulder framing so pistols, shotguns, SMGs & rifles all match GTA 5/6:
+    // Vanilla on-foot entry @ 0x008CC4C0: baseDist=1.00, cosDist=1.60 (total 2.60m), zOff=0.00
+    float baseDist   = 0.62f;
+    float cosDist    = 0.88f; // ~1.50m level dist for 70-deg FOV pistols/SMGs/shotguns
+    float zOff       = 0.07f;
+    float extraRight = 0.24f; // + vanilla 0.20m = 0.44m total right-shoulder offset
+    if (wid == 30 || wid == 31) {
+        // AK-47 / M4 (50-deg aim FOV)
+        baseDist   = 0.72f;
+        cosDist    = 1.02f;
+        zOff       = 0.06f;
+        extraRight = 0.21f;
+    } else if (wid == 33) {
+        // Country Rifle (35-deg aim FOV)
+        baseDist   = 0.85f;
+        cosDist    = 1.20f;
+        zOff       = 0.05f;
+        extraRight = 0.18f;
+    }
+
+    // Horizontal right vector from CCam::m_fAlpha (+0xBC): front=(-cos a, -sin a), right=(-sin a, cos a)
+    const float alpha  = *reinterpret_cast<const float*>(camRaw + 0xBC);
+    const float rightX = -std::sin(alpha);
+    const float rightY =  std::cos(alpha);
+
+    sa::CVector modTarget = *target;
+    sa::CVector probeStart{modTarget.x, modTarget.y, modTarget.z + 0.50f};
+    sa::CVector probeEnd{modTarget.x + rightX * (extraRight + 0.10f),
+                         modTarget.y + rightY * (extraRight + 0.10f),
+                         modTarget.z + 0.50f};
+    sa::CColPoint cp{};
+    sa::CEntity* hitEnt = nullptr;
+    float safeRight = extraRight;
+    if (sa::ProcessLineOfSight(probeStart, probeEnd, cp, hitEnt, true, true, false, true, false, false, false, false)) {
+        float dx = cp.m_vecPoint.x - probeStart.x;
+        float dy = cp.m_vecPoint.y - probeStart.y;
+        float d  = std::sqrt(dx * dx + dy * dy);
+        safeRight = std::clamp(d - 0.08f, 0.0f, extraRight);
+    }
+    modTarget.x += rightX * safeRight;
+    modTarget.y += rightY * safeRight;
+
+    // Temporarily override on-foot aim distance & height constants during this single call
+    auto* pBaseDist = reinterpret_cast<float*>(0x008CC4C0);
+    auto* pCosDist  = reinterpret_cast<float*>(0x008CC4C4);
+    auto* pZOff     = reinterpret_cast<float*>(0x008CC4D0);
+    const float saveBase = *pBaseDist;
+    const float saveCos  = *pCosDist;
+    const float saveZ    = *pZOff;
+
+    *pBaseDist = baseDist;
+    *pCosDist  = cosDist;
+    *pZOff     = zOff;
+
+    g_origProcessAimWeapon(cam, &modTarget, targetOrient, f1, f2);
+
+    *pBaseDist = saveBase;
+    *pCosDist  = saveCos;
+    *pZOff     = saveZ;
+}
+
+// Verified at 0x0058FBBF -> CHud::DrawCrossHairs (0x0058E020):
+// Replaces 3rd-person firearm crosshairs with our dumb Dear ImGui GTA 6 Crosshair component while
+// passing Sniper/RPG/Camera/Vehicle-turret/Gamepad-lockon cleanly through to vanilla!
+void __cdecl HookedDrawCrossHairs() {
+    uikit_imgui::EnsureAttached();
+    const uint16_t camMode = sa::camera::GetActiveCamMode();
+    if (camMode != 53) {
+        RestoreVanillaCHairOffsets();
+    }
+
+    if (!ShouldUseImGuiCrosshair()) {
+        if (g_origDrawCrossHairs) g_origDrawCrossHairs();
+        return;
+    }
+
+    // Pass first-person sniper/rocket/camera/turret modes straight through to vanilla scope/viewfinder!
+    if (camMode != 53 && camMode != 55 && camMode != 65) {
+        if (g_origDrawCrossHairs) g_origDrawCrossHairs();
+        return;
+    }
+
+    sa::CPed* ped = sa::FindPlayerPed(0);
+    if (!sa::IsPedValid(ped)) {
+        g_crossBloom01 = 0.0f;
+        return;
+    }
+
+    // If gamepad auto-lock target is active ([ped+0x71C] != nullptr), let vanilla draw its target lock ring
+    void* targetedObj = *reinterpret_cast<void* const*>(ped->Raw() + 0x71C);
+    if (targetedObj != nullptr) {
+        if (g_origDrawCrossHairs) g_origDrawCrossHairs();
+        return;
+    }
+
+    // Match vanilla CHud::DrawCrossHairs visibility rules (verified at 0x0058E136..0x0058E1E1):
+    // CPlayerPedData::m_bFreeAiming bit 0x08 @ [playerData + 0x34]
+    const uint8_t* playerData = *reinterpret_cast<const uint8_t* const*>(ped->Raw() + 0x480);
+    if (!playerData || (playerData[0x34] & 0x08u) == 0) {
+        g_crossBloom01 = 0.0f;
+        return;
+    }
+    const uint32_t pedState = ped->GetPedState();
+    if (pedState == 0x3B || pedState == 0x39) {
+        g_crossBloom01 = 0.0f;
+        return;
+    }
+    if (camMode == 53 && *reinterpret_cast<const uint8_t*>(0x00B6F080) != 0) {
+        return;
+    }
+
+    const sa::CWeapon* aw = ped->GetActiveWeapon();
+    if (!aw || !IsThirdPersonFirearm(aw->m_nType)) {
+        if (g_origDrawCrossHairs) g_origDrawCrossHairs();
+        return;
+    }
+
+    if (!sa::hud_raw::IsHudVisible() || sa::IsPauseMenuActive() || sa::IsCutsceneRunning() ||
+        sa::camera::GetFadeAlpha() >= 140.0f || modbus::IsAnyModalMenuOpen())
+    {
+        return;
+    }
+
+    const uint32_t wid       = aw->m_nType;
+    const uint32_t clip      = aw->m_nAmmoInClip;
+    const uint32_t totalAmmo = aw->m_nTotalAmmo;
+    const uint32_t wstate    = aw->m_nState;
+    const uint32_t nowMs     = GetTickCount();
+    const bool     isShotgun = IsShotgunWeapon(wid);
+
+    float dt = (g_lastBloomMs != 0) ? (static_cast<float>(nowMs - g_lastBloomMs) * 0.001f) : 0.016f;
+    dt = std::clamp(dt, 0.001f, 0.08f);
+    g_lastBloomMs = nowMs;
+
+    // Detect fired shots cleanly across semi-auto, shotguns & rapid full-auto weapons
+    bool firedShot = false;
+    if (wid == g_lastCrossWeapId) {
+        if (clip < g_lastCrossClip || totalAmmo < g_lastCrossTotal) {
+            firedShot = true;
+        } else if (wstate == 1 && g_lastCrossState != 1) {
+            firedShot = true;
+        }
+    } else {
+        g_crossBloom01 = 0.0f;
+    }
+    g_lastCrossWeapId = wid;
+    g_lastCrossClip   = clip;
+    g_lastCrossTotal  = totalAmmo;
+    g_lastCrossState  = wstate;
+
+    if (firedShot) {
+        if (isShotgun) {
+            g_crossBloom01 = 1.0f;
+        } else if (wid == 22 || wid == 23 || wid == 24 || wid == 33) {
+            // Single slow pistol taps produce only a light, crisp bloom pulse; rapid tapping builds smoothly
+            g_crossBloom01 = std::min(1.0f, g_crossBloom01 + 0.28f);
+        } else {
+            g_crossBloom01 = std::min(1.0f, g_crossBloom01 + 0.20f);
+        }
+    } else {
+        const float decayRate = isShotgun ? 6.0f : 8.5f;
+        g_crossBloom01 *= std::exp(-dt * decayRate);
+        if (g_crossBloom01 < 0.008f) g_crossBloom01 = 0.0f;
+    }
+
+    // Exact screen projection matching CCamera::Find3rdPersonCamTargetVector & CHud::DrawCrossHairs
+    const float sw = static_cast<float>(std::max(640, sa::GetScreenWidth()));
+    const float sh = static_cast<float>(std::max(448, sa::GetScreenHeight()));
+    const float cx = sw * (*reinterpret_cast<const float*>(0x00B6EC14));
+    const float cy = sh * (*reinterpret_cast<const float*>(0x00B6EC10));
+
+    // Subtle hostile red tint when aiming directly at any living ped
+    ui::CrosshairTone tone = ui::CrosshairTone::Neutral;
+    sa::CVector aimSrc{}, aimDst{};
+    sa::camera::Find3rdPersonCamTargetVector(85.0f, sa::camera::GetPosition(), &aimSrc, &aimDst);
+    sa::CColPoint cp{};
+    sa::CEntity* hitEnt = nullptr;
+    if (sa::ProcessLineOfSight(aimSrc, aimDst, cp, hitEnt, true, true, true, false, false, false, false, false) &&
+        hitEnt != nullptr && hitEnt != ped && ((reinterpret_cast<const uint8_t*>(hitEnt)[0x36] & 0x07u) == 3u))
+    {
+        auto* targetPed = reinterpret_cast<const sa::CPed*>(hitEnt);
+        if (targetPed->GetHealth() > 0.0f) {
+            tone = ui::CrosshairTone::Hostile;
+        }
+    }
+
+    const float uiScale  = modbus::GetBus() ? modbus::GetBus()->uiScale : 1.0f;
+    const float dpiScale = std::clamp((sh / 1080.0f) * uiScale, 0.80f, 1.85f);
+
+    // 1:1 Synchronized Tight Spread Radius (EXACT match with HookedFireInstantHitAimRay above!)
+    float targetSpreadPx = 0.0f;
+    {
+        const float aspect   = std::clamp(*reinterpret_cast<const float*>(0x00C3EFA4), 1.0f, 3.5f);
+        const float hFovRad  = std::clamp(sa::camera::GetActiveCamFov(), 15.0f, 120.0f) * (3.14159265f / 180.0f);
+        const float halfTanY = std::max(0.05f, std::tan(hFovRad * 0.5f) / aspect);
+
+        if (isShotgun) {
+            const int8_t skillTier = std::clamp<int8_t>(ped->GetWeaponSkill(wid), 0, 2);
+            const sa::CWeaponInfo* wi = sa::GetWeaponInfo(wid, skillTier);
+            const float invAcc = (wi && wi->m_fAccuracy > 0.05f) ? (1.0f / std::sqrt(wi->m_fAccuracy)) : 1.0f;
+            targetSpreadPx = std::clamp(13.0f * dpiScale * invAcc, 9.0f * dpiScale, 26.0f * dpiScale);
+        } else if (g_crossBloom01 > 0.015f) {
+            const float spreadRad = ComputeTightSpreadRad(ped, wid, g_crossBloom01);
+            const float rawPx     = (std::tan(spreadRad) / halfTanY) * (sh * 0.5f);
+            targetSpreadPx        = std::clamp(rawPx + 2.5f * dpiScale, 5.5f * dpiScale, 32.0f * dpiScale);
+        }
+    }
+    if (g_smoothSpreadPx <= 0.1f || targetSpreadPx > g_smoothSpreadPx) {
+        const float kUp = 1.0f - std::exp(-dt * 28.0f);
+        g_smoothSpreadPx += (targetSpreadPx - g_smoothSpreadPx) * kUp;
+    } else {
+        const float kDn = 1.0f - std::exp(-dt * 14.0f);
+        g_smoothSpreadPx += (targetSpreadPx - g_smoothSpreadPx) * kDn;
+    }
+
+    ui::CrosshairProps props{};
+    props.cx             = cx;
+    props.cy             = cy;
+    props.style          = isShotgun ? ui::CrosshairStyle::Shotgun : ui::CrosshairStyle::Dot;
+    props.tone           = tone;
+    props.bloom01        = g_crossBloom01;
+    props.spreadRadiusPx = g_smoothSpreadPx;
+    props.scale          = dpiScale;
+    props.alpha          = 1.0f;
+    ui::RenderCrosshair(props);
+}
+
+// ============================================================================
+// 0B. GTA 5-Style ImGui Radio Wheel + Native MODELS\FRONTEN1.TXD Station Logos
+// ============================================================================
+struct RadioStationDef {
+    int8_t      stationId;   // CAERadioTrackManager ID (1..12 = stations, 13 = Off)
+    const char* texName;     // Sprite in MODELS\FRONTEN1.TXD (nullptr for Off)
+    const char* shortCode;   // Clean fallback label
+    const char* nameRus;
+    const char* nameEng;
+    const char* genreRus;
+    const char* genreEng;
+};
+
+constexpr RadioStationDef kRadioStations[13] = {
+    {13, nullptr,              "OFF",  "Радио выкл.",        "Radio Off",          "Тишина",        "Muted"},
+    { 1, "radio_playback",     "PBFM", "Playback FM",        "Playback FM",        "Классич. рэп",  "Classic Hip-Hop"},
+    { 2, "radio_krose",        "KROS", "K-Rose",             "K-Rose",             "Кантри",        "Country"},
+    { 3, "radio_KDST",         "KDST", "K-DST",              "K-DST",              "Классич. рок",  "Classic Rock"},
+    { 4, "radio_bounce",       "BNCE", "Bounce FM",          "Bounce FM",          "Фанк",          "Funk"},
+    { 5, "radio_SFUR",         "SFUR", "SF-UR",              "SF-UR",              "Хаус",          "House"},
+    { 6, "radio_RLS",          "RLS",  "Radio Los Santos",   "Radio Los Santos",   "Западный рэп",  "West Coast Rap"},
+    { 7, "radio_RADIOX",       "RADX", "Radio X",            "Radio X",            "Альтернатива",  "Alternative Rock"},
+    { 8, "radio_csr",          "CSR",  "CSR 103.9",          "CSR 103.9",          "Нью-джек-свинг","New Jack Swing"},
+    { 9, "radio_kjah",         "KJAH", "K-JAH West",         "K-JAH West",         "Регги и даб",   "Reggae & Dub"},
+    {10, "radio_mastersounds", "MSTR", "Master Sounds 98.3", "Master Sounds 98.3", "Соул и грув",   "Rare Groove"},
+    {11, "radio_WCTR",         "WCTR", "WCTR",               "WCTR",               "Разговорное",   "Talk Radio"},
+    {12, "radio_TPLAYER",      "USER", "Своя музыка",        "User Track Player",  "Свой плейлист", "Custom Tracks"},
+};
+
+void*    g_radioTextures[13]  = {};
+int32_t  g_radioTxdSlot       = -1;
+bool     g_radioTxdAttempted  = false;
+
+enum class RadioWheelMode : uint8_t {
+    Closed = 0,
+    HoldKey,
+    QuickScroll
+};
+
+RadioWheelMode g_radioMode          = RadioWheelMode::Closed;
+bool           g_radioKeyWasDown    = false;
+bool           g_radioF5WasDown     = false;
+uint32_t       g_radioKeyDownMs     = 0;
+uint32_t       g_radioQuickUntilMs  = 0;
+int            g_radioHoveredSec    = 0;
+float          g_radioVecX          = 0.0f;
+float          g_radioVecY          = -44.0f;
+int8_t         g_radioBannerStation = -1;
+uint32_t       g_radioBannerUntilMs = 0;
+
+bool ShouldUseRadioWheel() {
+    auto* bus = modbus::GetBus();
+    return bus && bus->enableRadioWheel && bus->imguiApi && bus->imguiApi->isReady;
+}
+
+int8_t GetCurrentRadioStationId() {
+    using Fn = int8_t(__thiscall*)(void*);
+    int8_t id = reinterpret_cast<Fn>(0x004E83F0)(reinterpret_cast<void*>(0x008CB6F8));
+    if (id < 1 || id > 13) return 13;
+    return id;
+}
+
+void TuneRadioStation(int8_t stationId) {
+    if (stationId < 1 || stationId > 13) stationId = 13;
+    using FnStart = void(__thiscall*)(void*, int8_t, int8_t, float, uint8_t);
+    reinterpret_cast<FnStart>(0x004EB3C0)(reinterpret_cast<void*>(0x008CB6F8), stationId, 0, 0.0f, 0);
+}
+
+int FindRadioSectorById(int8_t stationId) {
+    for (int i = 0; i < 13; ++i) {
+        if (kRadioStations[i].stationId == stationId) return i;
+    }
+    return 0;
+}
+
+void EnsureRadioIconsLoaded() {
+    if (g_radioTxdAttempted) return;
+    g_radioTxdAttempted = true;
+
+    using FnFindSlot = int32_t(__cdecl*)(const char*);
+    using FnAddSlot  = int32_t(__cdecl*)(const char*);
+    using FnLoadTxd  = bool(__cdecl*)(int32_t, const char*);
+    using FnVoidSlot = void(__cdecl*)(int32_t);
+    using FnVoidNo   = void(__cdecl*)();
+    using FnTexRead  = void*(__cdecl*)(const char*, const char*);
+
+    const auto findSlot = reinterpret_cast<FnFindSlot>(0x00731850);
+    const auto addSlot  = reinterpret_cast<FnAddSlot>(0x00731C80);
+    const auto loadTxd  = reinterpret_cast<FnLoadTxd>(0x007320B0);
+    const auto addRef   = reinterpret_cast<FnVoidSlot>(0x00731A00);
+    const auto setCur   = reinterpret_cast<FnVoidSlot>(0x007319C0);
+    const auto pushCur  = reinterpret_cast<FnVoidNo>(0x007316A0);
+    const auto popCur   = reinterpret_cast<FnVoidNo>(0x007316B0);
+    const auto texRead  = reinterpret_cast<FnTexRead>(0x007F3AC0);
+
+    int32_t slot = findSlot("gta5_radio");
+    if (slot < 0) slot = addSlot("gta5_radio");
+    if (slot < 0) return;
+
+    if (!loadTxd(slot, "MODELS\\FRONTEN1.TXD")) {
+        modlog::Info("[RadioWheel] Could not load MODELS\\FRONTEN1.TXD into slot %d (using text fallback).", slot);
+        return;
+    }
+    addRef(slot);
+    g_radioTxdSlot = slot;
+
+    pushCur();
+    setCur(slot);
+    int loaded = 0;
+    for (int i = 0; i < 13; ++i) {
+        if (kRadioStations[i].texName) {
+            g_radioTextures[i] = texRead(kRadioStations[i].texName, "");
+            if (g_radioTextures[i]) ++loaded;
+        }
+    }
+    popCur();
+    modlog::Info("[RadioWheel] Loaded %d/12 native radio station icons from MODELS\\FRONTEN1.TXD (slot=%d).", loaded, slot);
+}
+
+// Intercepts CAERadioTrackManager::DisplayRadioStationName -> CFont::PrintString @ 0x004E9FF1
+// Suppresses the ugly vanilla yellow top-center radio label!
+void __cdecl HookedPrintRadioName(float x, float y, const char* text) {
+    if (ShouldUseRadioWheel()) {
+        // When entering a vehicle or switching via script, show compact modern station chip if wheel isn't open
+        if (g_radioMode == RadioWheelMode::Closed) {
+            g_radioBannerStation = GetCurrentRadioStationId();
+            g_radioBannerUntilMs = GetTickCount() + 2000u;
+        }
+        return;
+    }
+    if (g_origPrintRadioName) g_origPrintRadioName(x, y, text);
+}
+
+// Pre-Scripts input tick (0x0053BFC7): runs BEFORE GTA SA's vehicle radio & camera consume Mouse Wheel / R / F5!
+void TickRadioWheelInput() {
+    auto* bus = modbus::GetBus();
+    if (!ShouldUseRadioWheel() || !bus || sa::GetGameState() != 9) {
+        g_radioMode       = RadioWheelMode::Closed;
+        g_radioKeyWasDown = false;
+        g_radioF5WasDown  = false;
+        return;
+    }
+
+    sa::CPed* ped = sa::FindPlayerPed(0);
+    const bool canUse = sa::IsPedValid(ped) && ped->IsInVehicle() &&
+                        !sa::IsPauseMenuActive() && !sa::IsCutsceneRunning() &&
+                        !modbus::IsAnyModalMenuOpen() &&
+                        integrations::sacoop::IsGameWindowFocused() &&
+                        !integrations::sacoop::IsOverlayActive();
+    if (!canUse) {
+        g_radioMode       = RadioWheelMode::Closed;
+        g_radioKeyWasDown = false;
+        g_radioF5WasDown  = false;
+        return;
+    }
+
+    const uint32_t nowMs = GetTickCount();
+    const int vk = (bus->radioWheelKey > 0 && bus->radioWheelKey < 255) ? bus->radioWheelKey : 'R';
+    const bool keyDown  = (GetAsyncKeyState(vk) & 0x8000) != 0;
+    const bool keyJust  = keyDown && !g_radioKeyWasDown;
+    const bool keyRel   = !keyDown && g_radioKeyWasDown;
+    const bool f5Down   = (GetAsyncKeyState(VK_F5) & 0x8000) != 0;
+    const bool f5Just   = f5Down && !g_radioF5WasDown;
+    g_radioKeyWasDown   = keyDown;
+    g_radioF5WasDown    = f5Down;
+
+    auto* ms = sa::GetNewMouseState();
+    const bool wheelUp   = ms && (ms->wheelUp != 0);
+    const bool wheelDown = ms && (ms->wheelDown != 0);
+
+    auto syncCursorVecToHovered = [&]() {
+        constexpr float kPi2 = 6.28318530718530717959f;
+        const float mid = -1.57079632f + static_cast<float>(g_radioHoveredSec) * (kPi2 / 13.0f);
+        g_radioVecX = std::cos(mid) * 44.0f;
+        g_radioVecY = std::sin(mid) * 44.0f;
+    };
+
+    auto openQuickStep = [&](int delta) {
+        EnsureRadioIconsLoaded();
+        if (g_radioMode == RadioWheelMode::Closed) {
+            g_radioHoveredSec = FindRadioSectorById(GetCurrentRadioStationId());
+        }
+        g_radioHoveredSec   = (g_radioHoveredSec + delta + 13) % 13;
+        g_radioMode         = RadioWheelMode::QuickScroll;
+        g_radioQuickUntilMs = nowMs + 1450u;
+        syncCursorVecToHovered();
+        TuneRadioStation(kRadioStations[g_radioHoveredSec].stationId);
+        sa::PlayFrontendSound(sa::SFX_SCROLL);
+    };
+
+    if (keyJust) {
+        g_radioKeyDownMs = nowMs;
+        if (g_radioMode == RadioWheelMode::Closed) {
+            g_radioHoveredSec = FindRadioSectorById(GetCurrentRadioStationId());
+            syncCursorVecToHovered();
+        }
+    }
+
+    // Hold RadioWheelKey (>= 90ms) -> Full interactive 13-sector GTA 5 Radio Wheel!
+    if (keyDown && g_radioMode != RadioWheelMode::HoldKey && (nowMs - g_radioKeyDownMs) >= 90u) {
+        EnsureRadioIconsLoaded();
+        if (g_radioMode == RadioWheelMode::Closed) {
+            g_radioHoveredSec = FindRadioSectorById(GetCurrentRadioStationId());
+            syncCursorVecToHovered();
+        }
+        g_radioMode = RadioWheelMode::HoldKey;
+        sa::PlayFrontendSound(sa::SFX_SCROLL);
+    }
+
+    if (g_radioMode == RadioWheelMode::HoldKey) {
+        if (!keyDown) {
+            const int8_t targetId = kRadioStations[std::clamp(g_radioHoveredSec, 0, 12)].stationId;
+            if (targetId != GetCurrentRadioStationId()) {
+                TuneRadioStation(targetId);
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+            }
+            g_radioMode = RadioWheelMode::Closed;
+            return;
+        }
+        if (ms) {
+            const float dx = ms->X;
+            const float dy = -ms->Y;
+            if (std::fabs(dx) > 0.25f || std::fabs(dy) > 0.25f) {
+                g_radioVecX += dx * 0.85f;
+                g_radioVecY += dy * 0.85f;
+                const float len = std::sqrt(g_radioVecX * g_radioVecX + g_radioVecY * g_radioVecY);
+                if (len > 62.0f) {
+                    g_radioVecX = (g_radioVecX / len) * 62.0f;
+                    g_radioVecY = (g_radioVecY / len) * 62.0f;
+                }
+                if (len >= 12.0f) {
+                    constexpr float kPi2 = 6.28318530718530717959f;
+                    float ang = std::atan2(g_radioVecY, g_radioVecX) + 1.57079632f;
+                    while (ang < 0.0f) ang += kPi2;
+                    while (ang >= kPi2) ang -= kPi2;
+                    int nextSec = static_cast<int>(std::floor((ang + (kPi2 / 26.0f)) / (kPi2 / 13.0f))) % 13;
+                    if (nextSec != g_radioHoveredSec) {
+                        g_radioHoveredSec = nextSec;
+                        sa::PlayFrontendSound(sa::SFX_SCROLL);
+                    }
+                }
+            }
+            if (wheelUp) {
+                g_radioHoveredSec = (g_radioHoveredSec - 1 + 13) % 13;
+                syncCursorVecToHovered();
+                sa::PlayFrontendSound(sa::SFX_SCROLL);
+            } else if (wheelDown) {
+                g_radioHoveredSec = (g_radioHoveredSec + 1) % 13;
+                syncCursorVecToHovered();
+                sa::PlayFrontendSound(sa::SFX_SCROLL);
+            }
+            // Absorb mouse look & wheel while holding Radio Wheel so vehicle camera doesn't spin!
+            ms->X = 0.0f;
+            ms->Y = 0.0f;
+            ms->wheelUp   = 0;
+            ms->wheelDown = 0;
+        }
+        return;
+    }
+
+    // Quick Tap R / F5 / Mouse Wheel in vehicle -> pop up GTA 5 Radio Wheel in QuickScroll mode!
+    if (keyRel && (nowMs - g_radioKeyDownMs) < 220u) {
+        openQuickStep(+1);
+    } else if (f5Just) {
+        openQuickStep(-1);
+    } else if (wheelUp || wheelDown) {
+        openQuickStep(wheelUp ? -1 : +1);
+        if (ms) {
+            // Prevent GTA SA's native mouse-wheel radio handler from double-skipping 2 stations!
+            ms->wheelUp   = 0;
+            ms->wheelDown = 0;
+        }
+    }
+
+    if (g_radioMode == RadioWheelMode::QuickScroll && static_cast<int32_t>(nowMs - g_radioQuickUntilMs) >= 0) {
+        g_radioMode = RadioWheelMode::Closed;
+    }
+}
+
+void __cdecl HookedScriptsProcessRadio() {
+    TickRadioWheelInput();
+    if (g_origScriptsProcess) g_origScriptsProcess();
+}
+
+// Suppresses GTA SA's native CPad::CycleRadioStationUp/Down inside CAERadioTrackManager::CheckForRetune
+// (0x004EB72A & 0x004EB753) while our Radio Wheel is enabled -> zero double-step on R/F5/Wheel and
+// zero accidental skip when holding R to open the wheel!
+bool __fastcall HookedRadioCycleUp(void* pad, void*) {
+    if (ShouldUseRadioWheel()) return false;
+    return g_origRadioCycleUp ? g_origRadioCycleUp(pad) : false;
+}
+
+bool __fastcall HookedRadioCycleDown(void* pad, void*) {
+    if (ShouldUseRadioWheel()) return false;
+    return g_origRadioCycleDown ? g_origRadioCycleDown(pad) : false;
+}
+
+void RenderRadioWheelHud(sa::CPed* ped, float sw, float sh, float xScale, float sy) {
+    if (!ShouldUseRadioWheel()) return;
+    auto* api = modbus::GetImGui();
+    if (!api) return;
+    const uint32_t nowMs = GetTickCount();
+
+    if (g_radioMode != RadioWheelMode::Closed && sa::IsPedValid(ped) && ped->IsInVehicle()) {
+        EnsureRadioIconsLoaded();
+        const int8_t activeId = GetCurrentRadioStationId();
+        ui::RadialWheel rw;
+        rw.SetSectorCount(13);
+        for (int i = 0; i < 13; ++i) {
+            ui::WheelSectorProps sp{};
+            sp.hasItems      = true;
+            sp.isActive      = (kRadioStations[i].stationId == activeId);
+            sp.iconTex       = g_radioTextures[i];
+            sp.fallbackLabel = (i == 0) ? ui::Loc("ВЫКЛ", "OFF") : kRadioStations[i].shortCode;
+            rw.SetSector(i, sp);
+        }
+        const auto& hov = kRadioStations[std::clamp(g_radioHoveredSec, 0, 12)];
+        rw.SetHovered(g_radioHoveredSec);
+        rw.SetCenter(ui::Loc(hov.nameRus, hov.nameEng), ui::Loc(hov.genreRus, hov.genreEng),
+                     (hov.stationId == activeId) ? ui::ColorSuccess() : ui::ColorNormal());
+        rw.Render();
+    } else if (g_radioBannerStation >= 1 && static_cast<int32_t>(g_radioBannerUntilMs - nowMs) > 0) {
+        EnsureRadioIconsLoaded();
+        const int idx = FindRadioSectorById(g_radioBannerStation);
+        const auto& st = kRadioStations[idx];
+        const float rem = static_cast<float>(g_radioBannerUntilMs - nowMs) / 2000.0f;
+        const float alpha01 = std::clamp(rem * 3.5f, 0.0f, 1.0f);
+        const uint8_t aFill = static_cast<uint8_t>(210.0f * alpha01);
+        const uint8_t aText = static_cast<uint8_t>(252.0f * alpha01);
+        const uint8_t aBdr  = static_cast<uint8_t>(145.0f * alpha01);
+
+        const std::string title = ui::Loc(st.nameRus, st.nameEng);
+        const std::string genre = ui::Loc(st.genreRus, st.genreEng);
+        const float titlePx = std::clamp(16.0f * sy * 0.56f, 14.5f, 21.0f);
+        const float subPx   = std::clamp(12.5f * sy * 0.56f, 11.5f, 16.0f);
+        const float iconSz  = g_radioTextures[idx] ? std::clamp(32.0f * sy * 0.58f, 28.0f, 42.0f) : 0.0f;
+        const float tw = std::max(
+            api->measureTextWidth(title.c_str(), static_cast<uint8_t>(modbus::FontRole::Bold), titlePx),
+            api->measureTextWidth(genre.c_str(), static_cast<uint8_t>(modbus::FontRole::Regular), subPx));
+        const float padX = 12.0f;
+        const float padY = 7.0f;
+        const float cardW = padX + (iconSz > 0.0f ? (iconSz + 10.0f) : 0.0f) + tw + padX + 4.0f;
+        const float cardH = std::max(iconSz + padY * 2.0f, titlePx + subPx + padY * 2.0f + 4.0f);
+        const float bx    = (sw - cardW) * 0.5f;
+        const float by    = 16.0f * sy;
+
+        api->setLayer(static_cast<int32_t>(modbus::UiLayer::HudBase));
+        api->drawRect(bx, by, cardW, cardH, PackRgba(9, 10, 14, aFill), 6.0f);
+        api->drawBorder(bx, by, cardW, cardH, 1.0f, PackRgba(195, 200, 212, aBdr), 6.0f);
+        float tx = bx + padX;
+        if (g_radioTextures[idx]) {
+            api->drawRwTexture(g_radioTextures[idx], tx, by + (cardH - iconSz) * 0.5f, iconSz, iconSz,
+                               PackRgba(255, 255, 255, aText), 4.0f);
+            tx += iconSz + 10.0f;
+        }
+        api->drawText(tx, by + padY - 1.0f, tw + 8.0f, title.c_str(),
+                      static_cast<uint8_t>(modbus::FontRole::Bold), titlePx, 1, PackRgba(250, 250, 255, aText), true);
+        api->drawText(tx, by + padY + titlePx + 1.5f, tw + 8.0f, genre.c_str(),
+                      static_cast<uint8_t>(modbus::FontRole::Regular), subPx, 1, PackRgba(175, 182, 196, aText), true);
+    }
 }
 
 // ============================================================================
@@ -454,6 +1247,8 @@ void RenderModernPlayerHud() {
             }
         }
     }
+    // Row 4: GTA 5 Radio Wheel (Hold/Tap R, F5, or Mouse Wheel in vehicle) + Modern Radio Quick-Switch Pill
+    RenderRadioWheelHud(ped, sw, sh, xScale, sy);
 }
 
 void __cdecl HookedDrawPlayerInfo() {
@@ -463,6 +1258,14 @@ void __cdecl HookedDrawPlayerInfo() {
         return;
     }
     if (g_origDrawPlayerInfo) g_origDrawPlayerInfo();
+    if (ShouldUseRadioWheel() && sa::GetGameState() == 9 && !sa::IsPauseMenuActive() &&
+        !sa::IsCutsceneRunning() && sa::camera::GetFadeAlpha() < 140.0f)
+    {
+        float sw = 0, sh = 0, xScale = 1.0f, sy = 1.0f;
+        float uiScale = modbus::GetBus() ? modbus::GetBus()->uiScale : 1.0f;
+        integrations::widescreen::GetScreenScales(sw, sh, xScale, sy, uiScale);
+        RenderRadioWheelHud(sa::FindPlayerPed(0), sw, sh, xScale, sy);
+    }
 }
 
 void __cdecl HookedDrawWanted() {
@@ -891,6 +1694,24 @@ void __cdecl HookedLoadBar3() { HandleLoadBar(g_origLoadBar3); }
 } // namespace
 
 void InstallHooks() {
+    // 0. GTA 6 ImGui Crosshair + GTA 5/6 Over-The-Shoulder Aiming Camera
+    DWORD oldProt = 0;
+    VirtualProtect(reinterpret_cast<void*>(0x008CC4C0), 0x18, PAGE_EXECUTE_READWRITE, &oldProt);
+    g_origProcessAimWeapon = reinterpret_cast<FnProcessAimWeapon>(
+        mem::HookCall(0x00527A95, reinterpret_cast<uintptr_t>(&HookedProcessAimWeapon)));
+    g_origFireAimRay = reinterpret_cast<FnFind3rdCamTarget>(
+        mem::HookCall(0x007403BE, reinterpret_cast<uintptr_t>(&HookedFireInstantHitAimRay)));
+    g_origDrawCrossHairs = reinterpret_cast<FnVoid>(
+        mem::HookCall(0x0058FBBF, reinterpret_cast<uintptr_t>(&HookedDrawCrossHairs)));
+    g_origScriptsProcess = reinterpret_cast<FnVoid>(
+        mem::HookCall(0x0053BFC7, reinterpret_cast<uintptr_t>(&HookedScriptsProcessRadio)));
+    g_origPrintRadioName = reinterpret_cast<FnPrintString>(
+        mem::HookCall(0x004E9FF1, reinterpret_cast<uintptr_t>(&HookedPrintRadioName)));
+    g_origRadioCycleUp = reinterpret_cast<FnPadBool>(
+        mem::HookCall(0x004EB72A, reinterpret_cast<uintptr_t>(&HookedRadioCycleUp)));
+    g_origRadioCycleDown = reinterpret_cast<FnPadBool>(
+        mem::HookCall(0x004EB753, reinterpret_cast<uintptr_t>(&HookedRadioCycleDown)));
+
     // 1. Player HUD & Wanted & Rectangular Radar Mask + Circular Disc Suppression
     g_origDrawPlayerInfo   = reinterpret_cast<FnVoid>(mem::HookCall(0x0058FBD6, reinterpret_cast<uintptr_t>(&HookedDrawPlayerInfo)));
     g_origDrawWanted       = reinterpret_cast<FnVoid>(mem::HookCall(0x0058FBDB, reinterpret_cast<uintptr_t>(&HookedDrawWanted)));
@@ -924,7 +1745,11 @@ void InstallHooks() {
     g_origLoadBar2 = reinterpret_cast<FnVoid>(mem::HookCall(0x005905B4, reinterpret_cast<uintptr_t>(&HookedLoadBar2)));
     g_origLoadBar3 = reinterpret_cast<FnVoid>(mem::HookCall(0x005908E6, reinterpret_cast<uintptr_t>(&HookedLoadBar3)));
 
-    modlog::Info("[HudOverhaul] Installed ImGui HUD, Rectangular Radar, Subtitles, Mission Timers & Loading Screen hooks.");
+    modlog::Info("[HudOverhaul] Installed ImGui HUD, GTA 6 Crosshair, OTS Aim Camera, Rectangular Radar, Subtitles & Loading Screen hooks.");
+}
+
+void Shutdown() {
+    RestoreVanillaCHairOffsets();
 }
 
 } // namespace uikit_hud

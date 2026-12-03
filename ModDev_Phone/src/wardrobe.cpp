@@ -411,7 +411,9 @@ void DeletePreset(int presetIdx) {
     SaveNow();
 }
 
-void SaveNow() {
+void SaveNow(bool explicitGameSave) {
+    // In Singleplayer & SA-COOP Host, keep wardrobe/outfits in RAM until explicit GenericSave.
+    if (!explicitGameSave && !integrations::sacoop::IsCoopClient()) return;
     std::string path = GetSaveFilePath(g_saveSlot);
     if (path.empty()) return; // Unsaved Singleplayer/Host New Game: keep in RAM until saved to slot 1..8
     FILE* f = std::fopen(path.c_str(), "w");
@@ -440,7 +442,7 @@ void SaveNow() {
 void OnGameSave(int slot1to8) {
     if (slot1to8 >= 1 && slot1to8 <= 8) g_saveSlot = slot1to8;
     SyncWornClothesToOwned(sa::FindPlayerPed(0));
-    SaveNow();
+    SaveNow(true);
 }
 
 void OnGameLoad(int slot1to8) {

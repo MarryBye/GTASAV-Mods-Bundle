@@ -322,12 +322,12 @@ std::string GetCarrierName90s() {
         sa::CPed* ped = sa::FindPlayerPed(0);
         if (sa::IsPedValid(ped)) {
             sa::CVector p = ped->GetPosition();
-            if (p.x < -900.0f && p.y > -600.0f)      name = ui::Loc("СЕТЬ СФ", "SF CELL");
-            else if (p.y > 550.0f && p.x > 600.0f)   name = ui::Loc("СЕТЬ ЛВ", "LV CELL");
-            else if (p.x > -100.0f && p.y < 100.0f)  name = ui::Loc("СЕТЬ ЛС", "LS CELL");
-            else                                     name = ui::Loc("СЕТЬ СА", "SA CELL");
+            if (p.x < -900.0f && p.y > -600.0f)      name = ui::Loc("СФ-ПЕЙДЖ", "SF-PAGE");
+            else if (p.y > 550.0f && p.x > 600.0f)   name = ui::Loc("ЛВ-ПЕЙДЖ", "LV-PAGE");
+            else if (p.x > -100.0f && p.y < 100.0f)  name = ui::Loc("ЛС-ПЕЙДЖ", "LS-PAGE");
+            else                                     name = ui::Loc("СА-ПЕЙДЖ", "SA-PAGE");
         } else {
-            name = ui::Loc("СЕТЬ СА", "SA CELL");
+            name = ui::Loc("СА-ПЕЙДЖ", "SA-PAGE");
         }
     }
     if (pcfg::Get().silentMode) name += " [X]";
@@ -336,17 +336,17 @@ std::string GetCarrierName90s() {
 
 const char* ThemeNameRus(int id) {
     switch (id) {
-        case 1:  return "Nokia 92";
-        case 2:  return "Янтарный";
+        case 1:  return "Зелёный ЖК";
+        case 2:  return "Янтарный ЖК";
         case 3:  return "Синий ЖК";
         default: return "Классика";
     }
 }
 const char* ThemeNameEng(int id) {
     switch (id) {
-        case 1:  return "Nokia 92";
-        case 2:  return "Amber 90s";
-        case 3:  return "Night Blue";
+        case 1:  return "Green LCD";
+        case 2:  return "Amber LCD";
+        case 3:  return "Blue LCD";
         default: return "Classic SA";
     }
 }
@@ -376,7 +376,9 @@ std::string GetCooldownSavePath(int slot, bool forLoading = false) {
     return integrations::sacoop::BuildSaveProfilePath("GTA5PhoneSaves", pcfg::Get().modDir, "phone", slot, ov);
 }
 
-void PersistCooldownsNow() {
+void PersistCooldownsNow(bool explicitGameSave = false) {
+    // In Singleplayer & SA-COOP Host, keep phone cooldowns in RAM until explicit GenericSave.
+    if (!explicitGameSave && !integrations::sacoop::IsCoopClient()) return;
     std::string path = GetCooldownSavePath(g_saveSlot);
     if (path.empty()) return;
     FILE* f = std::fopen(path.c_str(), "w");
@@ -1146,7 +1148,7 @@ void Render2D() {
             } else if (integrations::sacoop::IsInMultiplayer()) {
                 homeSub = ui::Loc("Профиль: ", "Profile: ") + integrations::sacoop::GetPlayerProfileName();
             }
-            phone.SetHeader(ui::Loc("ТЕЛЕФОН", "MOBILE"), homeSub)
+            phone.SetHeader(ui::Loc("ПЕЙДЖЕР", "PAGER"), homeSub)
                  .SetFooter(ui::StandardFooter("Откр.", "Open", "Убрать", "Close"));
             break;
         }
@@ -1179,7 +1181,7 @@ void Render2D() {
             break;
         }
         case Screen::Settings:
-            phone.SetHeader(ui::Loc("НАСТРОЙКИ", "SETTINGS"), ui::Loc("Параметры трубки", "Handset Options"))
+            phone.SetHeader(ui::Loc("НАСТРОЙКИ", "SETTINGS"), ui::Loc("Параметры пейджера", "Pager Options"))
                  .SetFooter(ui::StandardFooter("Изм.", "Change", "Назад", "Back", "A/D", "A/D"));
             break;
         default:
@@ -1204,7 +1206,7 @@ void ReturnToMain() {
 
 void OnGameSave(int slot1to8) {
     if (slot1to8 >= 1 && slot1to8 <= 8) g_saveSlot = slot1to8;
-    PersistCooldownsNow();
+    PersistCooldownsNow(true);
 }
 
 void OnGameLoad(int slot1to8) {

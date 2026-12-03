@@ -399,6 +399,8 @@ void TickSafehousePersistence() {
 int GetActiveSaveSlot() { return g_activeSaveSlot; }
 
 void SaveNow() {
+    // In Singleplayer & SA-COOP Host, keep garage/tuning/wear changes in RAM until explicit GenericSave.
+    if (!integrations::sacoop::IsCoopClient()) return;
     storage::SaveGarageToSlot(g_activeSaveSlot, g_slots, &g_safehouseCars);
 }
 
@@ -412,7 +414,7 @@ void OnGameSave(int slot1to8) {
         sa::GetVehicleHandle(g_activeVeh) == g_activeVehHandle) {
         SnapshotVehicleToSlot(g_activeVeh, g_activeSlot);
     }
-    SaveNow();
+    storage::SaveGarageToSlot(g_activeSaveSlot, g_slots, &g_safehouseCars);
 }
 
 void InstallSafehouseHooks() {

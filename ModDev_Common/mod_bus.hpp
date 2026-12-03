@@ -11,7 +11,7 @@
 namespace modbus {
 
 constexpr uint32_t BUS_MAGIC        = 0x47544135u; // 'GTA5'
-constexpr uint32_t BUS_VERSION      = 8;
+constexpr uint32_t BUS_VERSION      = 10;
 constexpr int      MAX_PANEL_CLAIMS = 16;
 constexpr int      MAX_PHONE_ADDONS = 24;
 
@@ -218,6 +218,10 @@ struct SharedBus {
     bool     restyleHud;
     bool     restyleSubtitles;
     bool     restyleLoadingScreen;
+    bool     restyleCrosshair;
+    bool     overTheShoulderCam;
+    bool     enableRadioWheel;
+    int      radioWheelKey;
     float    uiScale;
     char     coopProfileName[48];
     uint32_t menuInputUnlockMs;
@@ -293,6 +297,10 @@ inline void InitBusDefaults(SharedBus* bus) {
     bus->restyleHud           = true;
     bus->restyleSubtitles     = true;
     bus->restyleLoadingScreen = true;
+    bus->restyleCrosshair     = true;
+    bus->overTheShoulderCam   = true;
+    bus->enableRadioWheel     = true;
+    bus->radioWheelKey        = 'R';
     bus->phoneKey             = VK_F6;
     bus->playerRank           = 1;
     bus->playerNextLevelXp    = 200;

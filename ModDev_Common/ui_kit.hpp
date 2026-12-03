@@ -385,15 +385,19 @@ inline const ListInputController& ListInput() {
 }
 
 // Reusable 3D Preview Orbit Camera Rig (LMB drag yaw+pitch, Mouse Wheel zoom, C reset + wall raycast)
+// Uses smooth GTA 5-style exponential inertia/damping for silky camera rotation and zoom!
 // Shared across Barber, Tattoo, Clothes, Workshop & Dealership previews!
 struct OrbitCameraRig {
     bool  active         = false;
     bool  collideObjects = true;
     float angle          = 0.0f;
+    float targetAngle    = 0.0f;
     float baseAngle      = 0.0f;
     float pitch          = 0.0f;
+    float targetPitch    = 0.0f;
     float basePitch      = 0.0f;
     float dist           = 1.2f;
+    float targetDist     = 1.2f;
     float baseDist       = 1.2f;
     float zoomOffset     = 0.0f;
     float heightOffset   = 0.08f;
@@ -410,13 +414,16 @@ struct OrbitCameraRig {
                bool checkObjects = true)
     {
         angle          = initAngle;
+        targetAngle    = initAngle;
         baseAngle      = initAngle;
         pitch          = 0.0f;
+        targetPitch    = 0.0f;
         basePitch      = 0.0f;
         minDist        = minD;
         maxDist        = maxD;
         baseDist       = std::clamp(initDist, minD, maxD);
         dist           = baseDist;
+        targetDist     = baseDist;
         zoomOffset     = 0.0f;
         heightOffset   = initHeightOff;
         sideShiftRatio = sideShift;
@@ -438,17 +445,27 @@ struct OrbitCameraRig {
         Begin(initAng, initD, initH, minD, maxD, sideShift, checkObjects);
     }
 
-    void Update(const CameraInput& cam) {
+    void Update(const CameraInput& cam, float dt = -1.0f) {
         if (!active) return;
-        angle     += cam.orbitDelta;
-        pitch      = std::clamp(pitch + cam.pitchDelta, -0.42f, 0.62f);
-        zoomOffset = std::clamp(zoomOffset + cam.zoomDelta, minDist - baseDist, maxDist - baseDist);
-        if (cam.resetCam) {
-            angle      = baseAngle;
-            pitch      = basePitch;
-            zoomOffset = 0.0f;
+        if (dt <= 0.0f) {
+            dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
         }
-        dist = std::clamp(baseDist + zoomOffset, minDist, maxDist);
+        targetAngle += cam.orbitDelta;
+        targetPitch  = std::clamp(targetPitch + cam.pitchDelta, -0.42f, 0.62f);
+        zoomOffset   = std::clamp(zoomOffset + cam.zoomDelta, minDist - baseDist, maxDist - baseDist);
+        if (cam.resetCam) {
+            targetAngle = baseAngle;
+            targetPitch = basePitch;
+            zoomOffset  = 0.0f;
+        }
+        targetDist = std::clamp(baseDist + zoomOffset, minDist, maxDist);
+
+        // Critically-damped smooth GTA 5 camera inertia (frame-rate independent!)
+        const float kRot  = 1.0f - std::exp(-dt * 11.5f);
+        const float kZoom = 1.0f - std::exp(-dt * 9.5f);
+        angle += (targetAngle - angle) * kRot;
+        pitch += (targetPitch - pitch) * kRot;
+        dist  += (targetDist  - dist)  * kZoom;
     }
 
     void Apply(const sa::CVector& pivot, float lookZOffset = 0.0f, float rayZOffset = 0.0f) const {
@@ -1345,13 +1362,41 @@ public:
                           pw - 6.0f * xScale, 0.8f * sy, th.divider);
         }
 
-        // 4. Rows (register each row rect for instant mouse-hover & click selection!)
+        // 4. Rows (register each row rect + silky smooth gliding highlight bar!)
         float mx = -10000.0f, my = -10000.0f;
         auto* api = modbus::GetImGui();
         if (api) {
             api->getMouseState(&mx, &my, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
         }
         const sa::CRGBA selFill = m_useCustomAccent ? m_accent : th.selectFill;
+        const float rowsStartY = py + headerH + colBarH;
+
+        // Smoothly glide selection highlight strip vertically (instant input, zero harsh visual snap!)
+        {
+            static uint32_t s_lastGlideMs  = 0;
+            static float    s_glideY       = -1000.0f;
+            static float    s_lastListX    = -1000.0f;
+            static int      s_lastRowCount = -1;
+            const uint32_t nowMs = GetTickCount();
+            const float targetY  = rowsStartY + static_cast<float>(selIdx - scrollTop) * rowH;
+            if (s_lastGlideMs == 0 || (nowMs - s_lastGlideMs) > 220u ||
+                std::fabs(px - s_lastListX) > 4.0f || totalRows != s_lastRowCount ||
+                std::fabs(targetY - s_glideY) > rowH * 4.5f)
+            {
+                s_glideY = targetY;
+            } else {
+                const float dt = std::clamp(static_cast<float>(nowMs - s_lastGlideMs) * 0.001f, 0.001f, 0.05f);
+                const float k  = 1.0f - std::exp(-dt * 24.0f);
+                s_glideY += (targetY - s_glideY) * k;
+            }
+            s_lastGlideMs  = nowMs;
+            s_lastListX    = px;
+            s_lastRowCount = totalRows;
+
+            const float padInner = 1.6f * xScale;
+            prim::Rect(px + padInner, s_glideY + 0.35f * sy, pw - padInner * 2.0f, rowH - 0.70f * sy, selFill);
+        }
+
         for (int i = 0; i < visible; ++i) {
             int idx = scrollTop + i;
             const auto& r = m_rows[idx];
@@ -1364,11 +1409,12 @@ public:
                                (mx >= rowBox.x && mx <= rowBox.x + rowBox.w &&
                                 my >= rowBox.y && my <= rowBox.y + rowBox.h);
             widget::Row(rowBox.x, rowBox.y, rowBox.w, rowBox.h, padX,
-                        r.leftGame, r.rightGame, isSel || isHov, r.enabled,
+                        r.leftGame, r.rightGame, isHov, r.enabled,
                         th.fontRowX * xScale, th.fontRowY * sy, xScale, sy,
-                        isSel ? selFill : th.selectMuted,
-                        th.textNormal, r.rightColor,
-                        isSel ? th.textSelected : th.textTitle, th.textDisabled);
+                        th.selectMuted,
+                        isSel ? th.textSelected : th.textNormal,
+                        isSel ? r.rightColor : r.rightColor,
+                        th.textTitle, th.textDisabled);
         }
 
         // 5. Framed Concise Footer
@@ -1741,7 +1787,10 @@ private:
 };
 
 // ============================================================================
-// TIER 2 — COMPOSITE CONTAINER 4: PhoneFrame (1990s Keypad Handset)
+// TIER 2 — COMPOSITE CONTAINER 4: PhoneFrame (1992 Alphanumeric Pocket Pager)
+// Period-authentic 1990-1992 Motorola Advisor / Bravo Express aesthetic:
+// molded dark casing, top belt-clip ridge, piezo speaker grille, status LED,
+// recessed backlit monochrome LCD window, and tactile 3-control rubber deck.
 // ============================================================================
 enum class PhoneTheme : uint8_t {
     ClassicSA = 0,
@@ -1753,36 +1802,39 @@ enum class PhoneTheme : uint8_t {
 
 struct PhonePalette {
     sa::CRGBA lcdBg, lcdTop, lcdSel, lcdBorder, lcdTitle, lcdText, lcdAccent;
-    sa::CRGBA chassisBg, chassisCap, earpiece, navKey, numKey, callKey, endKey;
+    sa::CRGBA chassisBg, chassisHighlight, chassisRecess, keyBg, keyRim, keyOk, keyBack;
 };
 
 inline PhonePalette GetPhonePalette(PhoneTheme theme) {
-    const sa::CRGBA chassisBg  = {22, 22, 26, 242};
-    const sa::CRGBA chassisCap = {38, 38, 44, 245};
-    const sa::CRGBA earpiece   = {120, 120, 128, 210};
-    const sa::CRGBA navKey     = {78, 78, 86, 220};
-    const sa::CRGBA numKey     = {52, 52, 58, 215};
-    const sa::CRGBA callKey    = {65, 165, 80, 215};
-    const sa::CRGBA endKey     = {185, 65, 65, 215};
+    const sa::CRGBA chassisBg        = {24, 25, 29, 246};
+    const sa::CRGBA chassisHighlight = {76, 80, 90, 215};
+    const sa::CRGBA chassisRecess    = {10, 11, 14, 245};
+    const sa::CRGBA keyBg            = {42, 44, 50, 242};
+    const sa::CRGBA keyRim           = {96, 100, 112, 180};
+    const sa::CRGBA keyOk            = {64, 178, 92, 232};
+    const sa::CRGBA keyBack          = {190, 70, 70, 224};
 
     if (theme == PhoneTheme::Nokia92) {
-        return {{18, 30, 16, 225}, {12, 22, 10, 242}, {135, 195, 110, 78},
-                {120, 150, 110, 180}, {205, 245, 185, 255}, {172, 215, 152, 255}, {160, 245, 130, 255},
-                chassisBg, chassisCap, earpiece, navKey, numKey, callKey, endKey};
+        return {{16, 30, 15, 235}, {11, 22, 10, 246}, {132, 202, 108, 86},
+                {116, 156, 104, 195}, {210, 250, 188, 255}, {172, 220, 150, 255}, {144, 242, 118, 255},
+                {22, 25, 23, 246}, {74, 86, 76, 210}, {9, 13, 10, 248},
+                {38, 44, 40, 242}, {92, 110, 94, 185}, {76, 190, 92, 238}, keyBack};
     }
     if (theme == PhoneTheme::Amber90s) {
-        return {{26, 17, 6, 225}, {18, 11, 4, 242}, {235, 175, 70, 75},
-                {175, 135, 75, 180}, {255, 220, 145, 255}, {230, 188, 115, 255}, {255, 210, 110, 255},
-                chassisBg, chassisCap, earpiece, navKey, numKey, callKey, endKey};
+        return {{26, 17, 6, 235}, {18, 11, 4, 246}, {238, 174, 68, 82},
+                {180, 136, 74, 195}, {255, 222, 148, 255}, {232, 190, 116, 255}, {255, 202, 92, 255},
+                {26, 23, 20, 246}, {92, 80, 68, 210}, {12, 10, 8, 248},
+                {46, 41, 36, 242}, {118, 100, 80, 185}, {220, 156, 56, 238}, keyBack};
     }
     if (theme == PhoneTheme::NightBlue) {
-        return {{10, 18, 34, 225}, {6, 12, 24, 242}, {110, 165, 240, 76},
-                {115, 145, 195, 180}, {215, 235, 255, 255}, {180, 205, 238, 255}, {135, 205, 255, 255},
-                chassisBg, chassisCap, earpiece, navKey, numKey, callKey, endKey};
+        return {{10, 18, 34, 235}, {6, 12, 24, 246}, {108, 168, 244, 82},
+                {112, 146, 198, 195}, {218, 238, 255, 255}, {180, 208, 242, 255}, {122, 204, 255, 255},
+                {20, 24, 31, 246}, {76, 88, 108, 210}, {8, 10, 16, 248},
+                {36, 42, 54, 242}, {92, 108, 134, 185}, {72, 158, 228, 238}, keyBack};
     }
     const auto& th = Theme();
     return {th.bgBody, th.bgHeader, th.selectFill, th.borderSubtle, th.textTitle, th.textNormal, th.textSuccess,
-            chassisBg, chassisCap, earpiece, navKey, numKey, callKey, endKey};
+            chassisBg, chassisHighlight, chassisRecess, keyBg, keyRim, keyOk, keyBack};
 }
 
 class PhoneFrame {
@@ -1814,77 +1866,126 @@ public:
 
         const auto pal = GetPhonePalette(m_theme);
         const auto& th = Theme();
+        auto* api      = modbus::GetImGui();
 
-        const float pw       = 148.0f * xScale;
-        const float bezelX   = 4.5f * xScale;
-        const float bezelTop = 7.0f * sy;
-        const float keypadH  = 28.0f * sy;
-        const float statusH  = 11.0f * sy;
-        const float headerH  = 15.5f * sy;
-        const float subH     = m_subtitle.empty() ? 0.0f : (9.8f * sy);
-        const float bannerH  = m_banner.empty()   ? 0.0f : (12.5f * sy);
-        const float rowH     = 12.6f * sy;
-        const float footerH  = 13.0f * sy;
-        const float padX     = 5.0f * xScale;
+        // Authentic 1992 pocket alphanumeric pager proportions (wide chunky shell, deep LCD window, ergonomic deck)
+        const float pw         = 162.0f * xScale;
+        const float bezelX     = 7.0f * xScale;
+        const float glassPadX  = 2.6f * xScale;
+        const float glassPadY  = 2.4f * sy;
+        const float bezelTop   = 15.5f * sy;
+        const float deckH      = 31.0f * sy;
+        const float statusH    = 11.5f * sy;
+        const float headerH    = 15.0f * sy;
+        const float subH       = m_subtitle.empty() ? 0.0f : (9.8f * sy);
+        const float bannerH    = m_banner.empty()   ? 0.0f : (12.5f * sy);
+        const float rowH       = 12.6f * sy;
+        const bool  hasFooter  = !m_footer.empty();
+        const float footerH    = hasFooter ? (12.0f * sy) : 0.0f;
+        const float padX       = 5.2f * xScale;
 
         const int totalRows = static_cast<int>(m_rows.size());
         const int visible   = std::min(std::max(1, totalRows), m_maxVisible);
         int sel             = (totalRows > 0) ? std::clamp(m_selected, 0, totalRows - 1) : 0;
         int scrollTop       = (totalRows > visible) ? std::clamp(sel - (visible / 2), 0, totalRows - visible) : 0;
 
-        const float screenH = statusH + headerH + subH + bannerH + (visible * rowH) + 3.5f * sy + footerH;
-        const float totalW  = pw + bezelX * 2.0f;
-        const float totalH  = bezelTop + screenH + keypadH;
+        const float screenH = statusH + headerH + subH + bannerH + (visible * rowH) + 3.0f * sy + footerH;
+        const float glassW  = pw + glassPadX * 2.0f;
+        const float glassH  = screenH + glassPadY * 2.0f;
+        const float totalW  = glassW + bezelX * 2.0f;
+        const float totalH  = bezelTop + glassH + deckH;
 
         const float marginX = 16.0f * xScale;
-        const float marginY = 34.0f * sy; // Keep handset cleanly above bottom HintBar pills!
+        const float marginY = 34.0f * sy; // Keep pager cleanly above bottom HintBar pills
         const float ox = std::clamp(sw - totalW - marginX, marginX, std::max(marginX, sw - totalW - marginX));
         const float oy = std::clamp(sh - totalH - marginY, 14.0f * sy, std::max(14.0f * sy, sh - totalH - marginY));
 
         prim::SetLayer(modbus::UiLayer::CustomMenu);
-        prim::RegisterInteractiveRect(ox, oy - 12.5f * sy, totalW, totalH + 12.5f * sy);
+        prim::RegisterInteractiveRect(ox, oy - 4.0f * sy, totalW, totalH + 4.0f * sy);
         prim::RequestCursor(true);
 
-        // 1. Handset stub antenna, chassis & earpiece
-        const float antW = 5.5f * xScale, antH = 12.5f * sy;
-        const float antX = ox + totalW - 15.0f * xScale;
-        prim::Panel(antX, oy - antH, antW, antH, pal.chassisBg, pal.lcdBorder, 0.6f * xScale, 0.5f * sy);
-        prim::Rect(antX - 0.8f * xScale, oy - antH - 1.2f * sy, antW + 1.6f * xScale, 3.4f * sy, pal.chassisCap);
-
-        prim::Panel(ox, oy, totalW, totalH, pal.chassisBg, pal.lcdBorder, 0.9f * xScale, 0.9f * sy);
-        for (int d = -1; d <= 1; ++d) {
-            float dx = ox + totalW * 0.5f + d * 4.5f * xScale;
-            prim::Rect(dx - 1.1f * xScale, oy + 2.6f * sy, 2.2f * xScale, 1.6f * sy, pal.earpiece);
+        // 1. Molded 1992 Pager Belt-Clip Ridge & Outer Textured Plastic Shell
+        const float clipW = totalW * 0.42f;
+        const float clipH = 3.6f * sy;
+        const float clipX = ox + (totalW - clipW) * 0.5f;
+        if (api) {
+            // Subtle molded belt-clip lip along top edge
+            api->drawRect(clipX, oy - clipH + 1.0f, clipW, clipH + 2.0f, prim::PackRgba({18, 19, 23, 245}), 4.0f);
+            api->drawBorder(clipX, oy - clipH + 1.0f, clipW, clipH + 2.0f, 1.0f, prim::PackRgba(pal.chassisHighlight), 4.0f);
+            // Outer molded pager body with crisp double-bevel depth
+            api->drawRect(ox, oy, totalW, totalH, prim::PackRgba(pal.chassisBg), 10.0f);
+            api->drawBorder(ox, oy, totalW, totalH, 1.5f, prim::PackRgba(pal.chassisHighlight), 10.0f);
+            api->drawBorder(ox + 2.0f, oy + 2.0f, totalW - 4.0f, totalH - 4.0f, 1.0f, prim::PackRgba({8, 9, 12, 185}), 8.5f);
+        } else {
+            prim::Panel(clipX, oy - clipH, clipW, clipH, pal.chassisBg, pal.chassisHighlight, 0.7f * xScale, 0.7f * sy);
+            prim::Panel(ox, oy, totalW, totalH, pal.chassisBg, pal.chassisHighlight, 1.0f * xScale, 1.0f * sy);
         }
 
-        // 2. Recessed LCD Screen Panel
-        const float sx = ox + bezelX, syTop = oy + bezelTop;
-        prim::Panel(sx, syTop, pw, screenH, pal.lcdBg, pal.lcdBorder, 0.7f * xScale, 0.7f * sy);
+        // 2. Top Bezel Hardware Details: Piezo Buzzer Grille (left), "ADVISOR 92" Embossed Badge (center), Status LED (right)
+        const float topMidY = oy + bezelTop * 0.52f;
+        for (int s = 0; s < 4; ++s) {
+            float slX = ox + bezelX + static_cast<float>(s) * (3.6f * xScale);
+            float slH = (s == 1 || s == 2) ? (4.4f * sy) : (3.2f * sy);
+            if (api) {
+                api->drawRect(slX, topMidY - slH * 0.5f, 1.8f * xScale, slH, prim::PackRgba({8, 9, 12, 235}), 1.0f);
+            } else {
+                prim::Rect(slX, topMidY - slH * 0.5f, 1.8f * xScale, slH, pal.chassisRecess);
+            }
+        }
+        prim::LabelInBox(ox + totalW * 0.5f, oy + 1.5f * sy, bezelTop - 2.5f * sy, totalW * 0.54f,
+                         "ADVISOR '92", 2, 0.54f, 10.5f, 14.0f, 0, pal.chassisHighlight);
+
+        // Glowing 1992 Status LED dot in top-right bezel
+        const float ledCx = ox + totalW - bezelX - 4.0f * xScale;
+        const float ledR  = std::clamp(2.4f * sy * 0.65f, 2.6f, 4.2f);
+        if (api) {
+            api->drawDisc(ledCx, topMidY, ledR + 1.6f, 14, prim::PackRgba({8, 9, 12, 235}));
+            api->drawDisc(ledCx, topMidY, ledR,        14, prim::PackRgba(pal.lcdAccent));
+        } else {
+            prim::Disc(ledCx, topMidY, ledR + 1.0f, 12, pal.chassisRecess);
+            prim::Disc(ledCx, topMidY, ledR,        12, pal.lcdAccent);
+        }
+
+        // 3. Recessed Dark Glass LCD Frame + Backlit LCD Screen Panel
+        const float gx = ox + bezelX;
+        const float gy = oy + bezelTop;
+        if (api) {
+            api->drawRect(gx, gy, glassW, glassH, prim::PackRgba(pal.chassisRecess), 5.0f);
+            api->drawBorder(gx, gy, glassW, glassH, 1.1f, prim::PackRgba(pal.lcdBorder), 5.0f);
+        } else {
+            prim::Panel(gx, gy, glassW, glassH, pal.chassisRecess, pal.lcdBorder, 0.8f * xScale, 0.8f * sy);
+        }
+
+        const float sx    = gx + glassPadX;
+        const float syTop = gy + glassPadY;
+        prim::Panel(sx, syTop, pw, screenH, pal.lcdBg, pal.lcdBorder, 0.6f * xScale, 0.6f * sy);
 
         VStack lcd({sx, syTop, pw, screenH}, 0.0f);
 
-        // 3. Status Bar
+        // 4. LCD Status Bar (Signal bars, 1992 Paging Network, Clock & Battery Icon)
         RectBox stBox = lcd.Next(statusH);
         prim::Rect(stBox.x, stBox.y, stBox.w, stBox.h, pal.lcdTop);
         for (int b = 0; b < 4; ++b) {
-            float bh = (2.0f + b * 1.3f) * sy;
+            float bh = (2.2f + b * 1.3f) * sy;
             prim::Rect(stBox.x + padX + b * 2.3f * xScale, stBox.y + statusH - 2.0f * sy - bh,
                        1.4f * xScale, bh, pal.lcdText);
         }
         if (!m_statusLeft.empty()) {
-            prim::LabelInBox(stBox.x + padX + 11.5f * xScale, stBox.y, stBox.h, pw * 0.44f, m_statusLeft.c_str(),
-                             2, 0.56f, 11.0f, 16.0f, 1, pal.lcdText);
+            prim::LabelInBox(stBox.x + padX + 11.5f * xScale, stBox.y, stBox.h, pw * 0.48f, m_statusLeft.c_str(),
+                             2, 0.56f, 11.0f, 15.5f, 1, pal.lcdText);
         }
-        const float batW = 8.2f * xScale, batH = 4.4f * sy;
-        const float batX = stBox.x + pw - padX - batW, batY = stBox.y + (stBox.h - batH) * 0.5f;
-        prim::Panel(batX + 0.9f * xScale, batY + 0.8f * sy, batW - 2.3f * xScale, batH - 1.6f * sy,
-                    pal.lcdAccent, pal.lcdBorder, 0.8f * xScale, 0.7f * sy);
+        const float batW = 8.4f * xScale, batH = 4.6f * sy;
+        const float batX = stBox.x + pw - padX - batW - 1.2f * xScale;
+        const float batY = stBox.y + (stBox.h - batH) * 0.5f;
+        prim::Panel(batX, batY, batW, batH, pal.lcdTop, pal.lcdBorder, 0.7f * xScale, 0.7f * sy);
+        prim::Rect(batX + 1.2f * xScale, batY + 1.0f * sy, batW - 2.4f * xScale, batH - 2.0f * sy, pal.lcdAccent);
+        prim::Rect(batX + batW + 0.3f * xScale, batY + batH * 0.28f, 1.2f * xScale, batH * 0.44f, pal.lcdBorder);
         if (!m_clockStr.empty()) {
-            prim::LabelInBox(batX - 3.2f * xScale, stBox.y, stBox.h, 34.0f * xScale, m_clockStr.c_str(),
-                             2, 0.56f, 11.0f, 16.0f, 2, pal.lcdTitle);
+            prim::LabelInBox(batX - 3.6f * xScale, stBox.y, stBox.h, 36.0f * xScale, m_clockStr.c_str(),
+                             2, 0.56f, 11.0f, 15.5f, 2, pal.lcdTitle);
         }
 
-        // 4. App Header
+        // 5. LCD App Header & Optional Subtitle / Banner
         std::string cntBadge;
         if (totalRows > visible) {
             char cbuf[20];
@@ -1901,7 +2002,7 @@ public:
         if (!m_subtitle.empty()) {
             RectBox subBox = lcd.Next(subH);
             prim::LabelInBox(subBox.x + padX, subBox.y, subBox.h, pw - padX * 2.0f, m_subtitle.c_str(),
-                             1, 0.58f, 11.5f, 16.5f, 1, pal.lcdText);
+                             1, 0.58f, 11.5f, 16.0f, 1, pal.lcdText);
             prim::Divider(subBox.x + 2.0f * xScale, subBox.y + subBox.h - 0.6f * sy,
                           pw - 4.0f * xScale, 0.6f * sy, pal.lcdBorder);
         }
@@ -1913,8 +2014,7 @@ public:
                            xScale, sy, th.bgBanner, m_bannerCol);
         }
 
-        // 5. Rows (clickable & hoverable on ImGui handset!)
-        auto* api = modbus::GetImGui();
+        // 6. LCD Menu Rows (hoverable & clickable via ImGui)
         for (int i = 0; i < visible && (scrollTop + i) < totalRows; ++i) {
             int idx = scrollTop + i;
             const auto& r = m_rows[idx];
@@ -1928,25 +2028,75 @@ public:
                         pal.lcdSel, pal.lcdText, r.rightColor, th.textSelected, th.textDisabled);
         }
 
-        // 6. Softkey Footer
-        widget::Footer(sx, syTop + screenH - footerH, pw, footerH, padX,
-                       m_footer, th.fontBadgeX * 0.95f * xScale, th.fontBadgeY * 0.95f * sy,
-                       xScale, sy, pal.lcdTop, pal.lcdText, {0, 0, 0, 0}, pal.lcdBorder);
+        // 7. Optional Legacy Softkey Footer (hidden in ImGui mode when HintBar handles hints -> zero empty void!)
+        if (hasFooter) {
+            widget::Footer(sx, syTop + screenH - footerH, pw, footerH, padX,
+                           m_footer, th.fontBadgeX * 0.95f * xScale, th.fontBadgeY * 0.95f * sy,
+                           xScale, sy, pal.lcdTop, pal.lcdText, {0, 0, 0, 0}, pal.lcdBorder);
+        }
 
-        // 7. Physical 1990s keypad cluster
-        const float kpTop = syTop + screenH + 3.2f * sy;
-        prim::Rect(sx + 8.0f * xScale, kpTop, 18.0f * xScale, 3.4f * sy, pal.callKey);
-        prim::Rect(sx + pw * 0.5f - 14.0f * xScale, kpTop - 0.6f * sy, 28.0f * xScale, 4.8f * sy, pal.navKey);
-        prim::Rect(sx + pw - 26.0f * xScale, kpTop, 18.0f * xScale, 3.4f * sy, pal.endKey);
+        // 8. Authentic 1992 Pager Tactile 3-Control Rubber Deck (chunky, well-proportioned, zero squished slivers!)
+        const float deckTop = gy + glassH + 4.8f * sy;
+        const float btnH    = 16.5f * sy;
+        const float gap     = 6.5f * xScale;
+        const float sideW   = (glassW - gap * 2.0f) * 0.28f;
+        const float midW    = glassW - sideW * 2.0f - gap * 2.0f;
+        const float leftX   = gx;
+        const float midX    = leftX + sideW + gap;
+        const float rightX  = midX + midW + gap;
 
-        const float gridTop = kpTop + 6.8f * sy;
-        const float btnW = 24.0f * xScale, btnH = 3.2f * sy, gapX = 12.0f * xScale;
-        const float gx0 = sx + (pw - (btnW * 3.0f + gapX * 2.0f)) * 0.5f;
-        for (int r = 0; r < 3; ++r) {
-            float by = gridTop + r * (btnH + 2.2f * sy);
-            for (int c = 0; c < 3; ++c) {
-                prim::Rect(gx0 + c * (btnW + gapX), by, btnW, btnH, pal.numKey);
+        auto drawRubberKey = [&](float kx, float ky, float kw, float kh, sa::CRGBA fillCol, sa::CRGBA pipCol,
+                                 const char* label, sa::CRGBA lblCol) {
+            if (api) {
+                // Recessed plastic well + beveled rubber keycap
+                api->drawRect(kx - 1.0f, ky - 1.0f, kw + 2.0f, kh + 2.5f, prim::PackRgba(pal.chassisRecess), 6.0f);
+                api->drawRect(kx, ky, kw, kh, prim::PackRgba(fillCol), 5.0f);
+                api->drawBorder(kx, ky, kw, kh, 1.0f, prim::PackRgba(pal.keyRim), 5.0f);
+                // Crisp subtle colored tactile pip bar along top of rubber button
+                if (pipCol.a > 0) {
+                    const float pipW = std::min(kw * 0.42f, 18.0f * xScale);
+                    api->drawRect(kx + (kw - pipW) * 0.5f, ky + 2.4f, pipW, 2.2f, prim::PackRgba(pipCol), 1.0f);
+                }
+            } else {
+                prim::Panel(kx, ky, kw, kh, fillCol, pal.keyRim, 0.8f * xScale, 0.8f * sy);
             }
+            if (label && label[0]) {
+                prim::LabelInBox(kx + kw * 0.5f, ky + 1.5f * sy, kh - 1.5f * sy, kw - 4.0f * xScale,
+                                 label, 2, 0.56f, 10.5f, 14.5f, 0, lblCol);
+            }
+        };
+
+        // Left button: ESC / Back (matte charcoal rubber with subtle red tactile pip)
+        drawRubberKey(leftX, deckTop, sideW, btnH, pal.keyBg, pal.keyBack, "ESC", pal.lcdText);
+
+        // Center button: Wide 1992 Motorola Up/Down Rocker with crisp arrows & center tactile rib
+        if (api) {
+            api->drawRect(midX - 1.0f, deckTop - 1.0f, midW + 2.0f, btnH + 2.5f, prim::PackRgba(pal.chassisRecess), 7.5f);
+            api->drawRect(midX, deckTop, midW, btnH, prim::PackRgba(pal.keyBg), 6.5f);
+            api->drawBorder(midX, deckTop, midW, btnH, 1.0f, prim::PackRgba(pal.keyRim), 6.5f);
+            // Center vertical tactile divider rib
+            const float ribX = midX + midW * 0.5f;
+            api->drawLine(ribX, deckTop + 3.5f, ribX, deckTop + btnH - 3.5f, 1.2f, prim::PackRgba(pal.chassisRecess));
+            // Left half: Up triangle; Right half: Down triangle
+            const float triSz = std::clamp(btnH * 0.24f, 4.0f, 6.5f);
+            const float midY  = deckTop + btnH * 0.50f;
+            const float ux    = midX + midW * 0.25f;
+            const float dx    = midX + midW * 0.75f;
+            const uint32_t arCol = prim::PackRgba(pal.lcdText);
+            api->drawTriangle(ux, midY - triSz * 0.75f, ux - triSz, midY + triSz * 0.65f, ux + triSz, midY + triSz * 0.65f, arCol);
+            api->drawTriangle(dx, midY + triSz * 0.75f, dx - triSz, midY - triSz * 0.65f, dx + triSz, midY - triSz * 0.65f, arCol);
+        } else {
+            drawRubberKey(midX, deckTop, midW, btnH, pal.keyBg, {0, 0, 0, 0}, "^  v", pal.lcdText);
+        }
+
+        // Right button: OK / Read (matte charcoal rubber with theme-accented tactile pip)
+        drawRubberKey(rightX, deckTop, sideW, btnH, pal.keyBg, pal.keyOk, "OK", pal.lcdTitle);
+
+        // Subtle bottom molded grip groove
+        const float grooveY = oy + totalH - 4.4f * sy;
+        const float grooveW = totalW * 0.28f;
+        if (api) {
+            api->drawRect(ox + (totalW - grooveW) * 0.5f, grooveY, grooveW, 2.0f, prim::PackRgba(pal.chassisRecess), 1.0f);
         }
     }
 
@@ -2069,10 +2219,17 @@ struct WheelSectorProps {
 
 class RadialWheel {
 public:
-    void SetSector(int idx, const WheelSectorProps& props) {
-        if (idx >= 0 && idx < 8) m_sectors[idx] = props;
+    static constexpr int kMaxSectors = 16;
+
+    RadialWheel& SetSectorCount(int n) {
+        m_sectorCount = std::clamp(n, 4, kMaxSectors);
+        m_hovered     = std::clamp(m_hovered, 0, m_sectorCount - 1);
+        return *this;
     }
-    void SetHovered(int idx) { m_hovered = std::clamp(idx, 0, 7); }
+    void SetSector(int idx, const WheelSectorProps& props) {
+        if (idx >= 0 && idx < kMaxSectors) m_sectors[idx] = props;
+    }
+    void SetHovered(int idx) { m_hovered = std::clamp(idx, 0, m_sectorCount - 1); }
     void SetCenter(const std::string& titleGame, const std::string& subGame,
                    sa::CRGBA subCol = Theme().textNormal) {
         m_centerTitle    = titleGame;
@@ -2089,13 +2246,16 @@ public:
         constexpr float kPi2 = 6.28318530718530717959f;
 
         const auto& th      = Theme();
+        const int   nSec    = std::clamp(m_sectorCount, 4, kMaxSectors);
+        const bool  dense   = (nSec > 8);
         const float cx      = sw * 0.5f;
         const float cy      = sh * 0.48f;
-        const float innerR  = 40.0f * sy;
-        const float outerR  = 98.0f * sy;
-        const float rimR    = 101.5f * sy;
-        const float gapRad  = 0.032f;
-        const float stepRad = kPi2 / 8.0f;
+        const float innerR  = (dense ? 52.0f : 40.0f) * sy;
+        const float outerR  = (dense ? 116.0f : 98.0f) * sy;
+        const float rimR    = outerR + 3.5f * sy;
+        const float gapRad  = dense ? 0.018f : 0.032f;
+        const float stepRad = kPi2 / static_cast<float>(nSec);
+        const int   arcSteps= dense ? 12 : 18;
 
         prim::SetLayer(modbus::UiLayer::RadialWheel);
 
@@ -2105,7 +2265,7 @@ public:
             if (!useImGui) {
                 integrations::proper_shaders::RwRenderStateGuard rwGuard;
                 rwGuard.Configure2DFlat();
-                for (int i = 0; i < 8; ++i) {
+                for (int i = 0; i < nSec; ++i) {
                     const float mid = -kPi * 0.5f + static_cast<float>(i) * stepRad;
                     const float a0  = mid - stepRad * 0.5f + gapRad;
                     const float a1  = mid + stepRad * 0.5f - gapRad;
@@ -2114,15 +2274,15 @@ public:
                     sa::CRGBA fill = hov ? th.wheelFillHover
                                          : (s.isActive ? th.wheelFillEquipped
                                                        : (s.hasItems ? th.wheelFill : th.wheelFillEmpty));
-                    prim::Arc(cx, cy, innerR, outerR, a0, a1, 14, fill);
+                    prim::Arc(cx, cy, innerR, outerR, a0, a1, arcSteps, fill);
                     sa::CRGBA rim = hov ? th.wheelRimHover
                                         : (s.hasItems ? th.wheelRim : th.wheelRimEmpty);
-                    prim::Arc(cx, cy, outerR, hov ? rimR : (outerR + 1.6f * sy), a0, a1, 14, rim);
+                    prim::Arc(cx, cy, outerR, hov ? rimR : (outerR + 1.6f * sy), a0, a1, arcSteps, rim);
                 }
                 prim::Disc(cx, cy, innerR - 2.0f * sy, 36, th.wheelHubBg);
                 prim::Arc(cx, cy, innerR - 3.2f * sy, innerR - 2.0f * sy, 0.0f, kPi2, 40, th.wheelHubRim);
             } else {
-                for (int i = 0; i < 8; ++i) {
+                for (int i = 0; i < nSec; ++i) {
                     const float mid = -kPi * 0.5f + static_cast<float>(i) * stepRad;
                     const float a0  = mid - stepRad * 0.5f + gapRad;
                     const float a1  = mid + stepRad * 0.5f - gapRad;
@@ -2131,33 +2291,33 @@ public:
                     sa::CRGBA fill = hov ? th.wheelFillHover
                                          : (s.isActive ? th.wheelFillEquipped
                                                        : (s.hasItems ? th.wheelFill : th.wheelFillEmpty));
-                    prim::Arc(cx, cy, innerR, outerR, a0, a1, 18, fill);
+                    prim::Arc(cx, cy, innerR, outerR, a0, a1, arcSteps, fill);
                     sa::CRGBA rim = hov ? th.wheelRimHover
                                         : (s.hasItems ? th.wheelRim : th.wheelRimEmpty);
-                    prim::Arc(cx, cy, outerR, hov ? rimR : (outerR + 1.6f * sy), a0, a1, 18, rim);
+                    prim::Arc(cx, cy, outerR, hov ? rimR : (outerR + 1.6f * sy), a0, a1, arcSteps, rim);
                 }
-                prim::Disc(cx, cy, innerR - 2.0f * sy, 40, th.wheelHubBg);
-                prim::Arc(cx, cy, innerR - 3.2f * sy, innerR - 2.0f * sy, 0.0f, kPi2, 44, th.wheelHubRim);
+                prim::Disc(cx, cy, innerR - 2.0f * sy, 44, th.wheelHubBg);
+                prim::Arc(cx, cy, innerR - 3.2f * sy, innerR - 2.0f * sy, 0.0f, kPi2, 48, th.wheelHubRim);
             }
         }
 
         // 2. Icons & sector labels via Tier 1 prim::Icon + prim::Label
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < nSec; ++i) {
             const auto& s = m_sectors[i];
             if (!s.hasItems) continue;
             const float mid   = -kPi * 0.5f + static_cast<float>(i) * stepRad;
-            const float iconR = (innerR + outerR) * 0.50f;
+            const float iconR = (innerR + outerR) * (dense ? 0.51f : 0.50f);
             const float ix    = cx + std::cos(mid) * iconR;
-            const float iy    = cy + std::sin(mid) * iconR - 3.5f * sy;
+            const float iy    = cy + std::sin(mid) * iconR - (dense ? 0.0f : 3.5f * sy);
             const bool hov    = (i == m_hovered);
-            const float half  = (hov ? 18.0f : 16.0f) * sy;
+            const float half  = dense ? ((hov ? 17.5f : 14.5f) * sy) : ((hov ? 18.0f : 16.0f) * sy);
 
             if (s.iconTex) {
                 prim::Icon(s.iconTex, ix, iy, half, half,
                            hov ? th.textSelected : WithAlpha(th.textNormal, 0.88f));
             } else if (!s.fallbackLabel.empty()) {
-                prim::LabelInBox(ix, iy - 7.0f * sy, 14.0f * sy, 52.0f * xScale, s.fallbackLabel.c_str(),
-                                 2, 0.56f, 13.0f, 19.0f, 0,
+                prim::LabelInBox(ix, iy - 7.0f * sy, 14.0f * sy, (dense ? 42.0f : 52.0f) * xScale, s.fallbackLabel.c_str(),
+                                 2, 0.56f, 12.0f, 18.0f, 0,
                                  hov ? th.textSelected : th.textNormal);
             }
             if (!s.subLabel.empty()) {
@@ -2187,7 +2347,8 @@ public:
     }
 
 private:
-    WheelSectorProps m_sectors[8];
+    WheelSectorProps m_sectors[kMaxSectors];
+    int              m_sectorCount    = 8;
     int              m_hovered        = 0;
     std::string      m_centerTitle;
     std::string      m_centerSub;
@@ -2754,6 +2915,35 @@ public:
         const float rightPad = needsScroll ? (padX + 4.5f * xScale) : padX;
 
         const int startIdx = std::clamp(m_scrollOffset, 0, std::max(0, totalItems - 1));
+
+        // Silky smooth gliding selection highlight bar (instant input, zero harsh visual snap!)
+        if (m_selected >= startIdx && m_selected < totalItems && (m_selected - startIdx) < maxVis) {
+            static uint32_t s_optGlideMs   = 0;
+            static float    s_optGlideY    = -1000.0f;
+            static int      s_optLastCount = -1;
+            const uint32_t nowMs = GetTickCount();
+            const float targetY  = topY + static_cast<float>(m_selected - startIdx) * rowH;
+            if (s_optGlideMs == 0 || (nowMs - s_optGlideMs) > 220u ||
+                totalItems != s_optLastCount || std::fabs(targetY - s_optGlideY) > rowH * 4.5f)
+            {
+                s_optGlideY = targetY;
+            } else {
+                const float dt = std::clamp(static_cast<float>(nowMs - s_optGlideMs) * 0.001f, 0.001f, 0.05f);
+                const float k  = 1.0f - std::exp(-dt * 24.0f);
+                s_optGlideY += (targetY - s_optGlideY) * k;
+            }
+            s_optGlideMs   = nowMs;
+            s_optLastCount = totalItems;
+
+            const auto& selIt = m_items[m_selected];
+            sa::CRGBA rowFill = selIt.isCapturing ? sa::CRGBA{95, 76, 26, 175}
+                                                  : (selIt.enabled ? th.selectFill : th.selectMuted);
+            sa::CRGBA barCol  = selIt.isCapturing ? th.textWarning
+                                                  : (selIt.enabled ? th.textSelected : th.textDisabled);
+            prim::Rect(m_x + 1.0f * xScale, s_optGlideY, m_w - (needsScroll ? 5.5f : 2.0f) * xScale, rowH, rowFill);
+            prim::AccentStrip(m_x + 1.0f * xScale, s_optGlideY + 1.0f * sy, 2.2f * xScale, rowH - 2.0f * sy, barCol);
+        }
+
         int drawn = 0;
         for (int i = startIdx; i < totalItems && drawn < maxVis; ++i, ++drawn) {
             const float ry = topY + static_cast<float>(drawn) * rowH;
@@ -2763,14 +2953,7 @@ public:
             const bool isSel = (i == m_selected);
             const bool isHov = (i == m_hovered) && !isSel && it.enabled;
 
-            if (isSel) {
-                sa::CRGBA rowFill = it.isCapturing ? sa::CRGBA{95, 76, 26, 175}
-                                                   : (it.enabled ? th.selectFill : th.selectMuted);
-                sa::CRGBA barCol  = it.isCapturing ? th.textWarning
-                                                   : (it.enabled ? th.textSelected : th.textDisabled);
-                prim::Rect(m_x + 1.0f * xScale, ry, m_w - (needsScroll ? 5.5f : 2.0f) * xScale, rowH, rowFill);
-                prim::AccentStrip(m_x + 1.0f * xScale, ry + 1.0f * sy, 2.2f * xScale, rowH - 2.0f * sy, barCol);
-            } else if (isHov) {
+            if (isHov) {
                 prim::Rect(m_x + 1.0f * xScale, ry, m_w - (needsScroll ? 5.5f : 2.0f) * xScale, rowH, th.selectMuted);
             }
 
@@ -3236,6 +3419,102 @@ private:
     std::string m_left;
     std::string m_right;
 };
+
+// ============================================================================
+// TIER 2 — COMPOSITE HUD WIDGET 8: Crosshair (GTA 6 Style Dynamic ImGui Reticle)
+// 100% dumb presentational component: receives screen center, style, tone, bloom.
+//   - Dot (Default): crisp outlined center dot; subtle circle expands when firing.
+//   - Shotgun: crisp outlined center dot + dual left/right bars that spread on fire.
+// ============================================================================
+enum class CrosshairStyle : uint8_t {
+    Dot     = 0,
+    Shotgun = 1
+};
+
+enum class CrosshairTone : uint8_t {
+    Neutral = 0,
+    Hostile = 1
+};
+
+struct CrosshairProps {
+    float          cx             = 0.0f;
+    float          cy             = 0.0f;
+    CrosshairStyle style          = CrosshairStyle::Dot;
+    CrosshairTone  tone           = CrosshairTone::Neutral;
+    float          bloom01        = 0.0f; // 0.0 (steady) .. 1.0 (shot kick intensity / ring visibility)
+    float          spreadRadiusPx = 0.0f; // Exact synchronized bullet spread radius in screen pixels!
+    float          scale          = 1.0f; // DPI / resolution scale multiplier
+    float          alpha          = 1.0f;
+};
+
+inline void RenderCrosshair(const CrosshairProps& p) {
+    auto* api = modbus::GetImGui();
+    if (!api || p.alpha <= 0.01f) return;
+
+    constexpr float kPi  = 3.14159265358979323846f;
+    constexpr float kPi2 = 6.28318530718530717959f;
+
+    const float s     = std::clamp(p.scale, 0.70f, 2.20f);
+    const float bloom = std::clamp(p.bloom01, 0.0f, 1.0f);
+    const float a     = std::clamp(p.alpha, 0.0f, 1.0f);
+
+    const sa::CRGBA fgBase = (p.tone == CrosshairTone::Hostile)
+        ? sa::CRGBA{248, 74, 74, static_cast<uint8_t>(250.0f * a)}
+        : sa::CRGBA{252, 252, 255, static_cast<uint8_t>(248.0f * a)};
+    const sa::CRGBA bgBase = {6, 7, 10, static_cast<uint8_t>(210.0f * a)};
+
+    api->setLayer(static_cast<int32_t>(modbus::UiLayer::HudBase));
+
+    // 1. Center Dot (shared crisp GTA 6 core dot with dark halo for bright-sky contrast)
+    const float dotR = 1.95f * s;
+    const float outR = dotR + 1.15f * s;
+    api->drawDisc(p.cx, p.cy, outR, 20, prim::PackRgba(bgBase));
+    api->drawDisc(p.cx, p.cy, dotR, 20, prim::PackRgba(fgBase));
+
+    if (p.style == CrosshairStyle::Shotgun) {
+        // 2a. GTA 6 Shotgun Reticle: two crisp left/right curved side bars synced to real pellet choke + fire kick!
+        const float baseR    = (p.spreadRadiusPx > 1.0f) ? p.spreadRadiusPx : (11.5f * s);
+        const float spreadR  = std::clamp(baseR + bloom * 8.5f * s, 8.5f * s, 96.0f * s);
+        const float halfThk  = 0.95f * s;
+        const float outPad   = 0.90f * s;
+        const float halfArc  = 0.44f;
+        const uint32_t fgCol = prim::PackRgba(fgBase);
+        const uint32_t bgCol = prim::PackRgba({6, 7, 10, static_cast<uint8_t>(185.0f * a)});
+
+        // Right bar (centered at angle 0)
+        api->drawArc(p.cx, p.cy, spreadR - halfThk - outPad, spreadR + halfThk + outPad,
+                     -halfArc - 0.04f, +halfArc + 0.04f, 14, bgCol);
+        api->drawArc(p.cx, p.cy, spreadR - halfThk, spreadR + halfThk,
+                     -halfArc, +halfArc, 14, fgCol);
+
+        // Left bar (centered at angle PI)
+        api->drawArc(p.cx, p.cy, spreadR - halfThk - outPad, spreadR + halfThk + outPad,
+                     kPi - halfArc - 0.04f, kPi + halfArc + 0.04f, 14, bgCol);
+        api->drawArc(p.cx, p.cy, spreadR - halfThk, spreadR + halfThk,
+                     kPi - halfArc, kPi + halfArc, 14, fgCol);
+    } else if (bloom > 0.015f || p.spreadRadiusPx > 3.2f * s) {
+        // 2b. GTA 6 Dynamic Dot Reticle: expanding recoil ring synced 1:1 with real FireInstantHit bullet cone!
+        const float visFromSpread = (p.spreadRadiusPx > 3.2f * s)
+            ? std::clamp((p.spreadRadiusPx - 2.5f * s) / (8.0f * s), 0.0f, 0.92f)
+            : 0.0f;
+        const float ringA   = std::max(std::clamp(bloom * 2.25f, 0.0f, 0.92f), visFromSpread) * a;
+        const float ringR   = (p.spreadRadiusPx > 1.0f)
+            ? std::clamp(p.spreadRadiusPx, 5.2f * s, 140.0f * s)
+            : (4.8f + bloom * 13.5f) * s;
+        const float halfThk = 0.78f * s;
+        const float outPad  = 0.85f * s;
+
+        const sa::CRGBA rFg = (p.tone == CrosshairTone::Hostile)
+            ? sa::CRGBA{248, 78, 78, static_cast<uint8_t>(240.0f * ringA)}
+            : sa::CRGBA{252, 252, 255, static_cast<uint8_t>(232.0f * ringA)};
+        const sa::CRGBA rBg = {6, 7, 10, static_cast<uint8_t>(165.0f * ringA)};
+
+        api->drawArc(p.cx, p.cy, std::max(0.5f, ringR - halfThk - outPad), ringR + halfThk + outPad,
+                     0.0f, kPi2, 44, prim::PackRgba(rBg));
+        api->drawArc(p.cx, p.cy, std::max(0.5f, ringR - halfThk), ringR + halfThk,
+                     0.0f, kPi2, 44, prim::PackRgba(rFg));
+    }
+}
 
 // 7. MenuCursor: Crisp vector arrow pointer via Dear ImGui (never blurry or aspect-stretched!)
 inline void RenderMenuCursor(float mouseX, float mouseY) {

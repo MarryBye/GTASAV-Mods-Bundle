@@ -40,10 +40,14 @@ UiKitBootCfg LoadConfig(HMODULE hModule) {
 
     bool restyleVanilla = common::IniReadBool(p, "Features", "RestyleVanillaMenus",  true);
     bool restyleHelp    = common::IniReadBool(p, "Features", "RestyleHelpBoxes",     true);
-    bool restyleHud     = common::IniReadBool(p, "Features", "RestyleHud",           true);
-    bool restyleSubs    = common::IniReadBool(p, "Features", "RestyleSubtitles",     true);
-    bool restyleLoad    = common::IniReadBool(p, "Features", "RestyleLoadingScreen", true);
-    bool enableLog      = common::IniReadBool(p, "General",  "EnableLog",            true);
+    bool restyleHud       = common::IniReadBool(p, "Features", "RestyleHud",           true);
+    bool restyleSubs      = common::IniReadBool(p, "Features", "RestyleSubtitles",     true);
+    bool restyleLoad      = common::IniReadBool(p, "Features", "RestyleLoadingScreen", true);
+    bool restyleCrosshair = common::IniReadBool(p, "Features", "RestyleCrosshair",     true);
+    bool otsAimCam        = common::IniReadBool(p, "Features", "OverTheShoulderCam",   true);
+    bool enableRadioWheel = common::IniReadBool(p, "Features", "EnableRadioWheel",     true);
+    int  radioWheelKey    = common::IniReadInt (p, "Features", "RadioWheelKey",        'R');
+    bool enableLog        = common::IniReadBool(p, "General",  "EnableLog",            true);
     std::string coopProf = common::IniReadString(p, "Coop", "ProfileName", "");
 
     modlog::Enabled() = enableLog;
@@ -64,6 +68,10 @@ UiKitBootCfg LoadConfig(HMODULE hModule) {
         bus->restyleHud           = restyleHud;
         bus->restyleSubtitles     = restyleSubs;
         bus->restyleLoadingScreen = restyleLoad;
+        bus->restyleCrosshair     = restyleCrosshair;
+        bus->overTheShoulderCam   = otsAimCam;
+        bus->enableRadioWheel     = enableRadioWheel;
+        bus->radioWheelKey        = (radioWheelKey > 0 && radioWheelKey < 255) ? radioWheelKey : 'R';
         std::strncpy(bus->coopProfileName, coopProf.c_str(), sizeof(bus->coopProfileName) - 1);
         bus->coopProfileName[sizeof(bus->coopProfileName) - 1] = '\0';
     }
@@ -90,6 +98,7 @@ void Init(HMODULE hModule) {
 }
 
 void Shutdown() {
+    uikit_hud::Shutdown();
     uikit_imgui::Shutdown();
     if (auto* bus = modbus::GetBus()) {
         bus->vanillaMenuOpen    = false;

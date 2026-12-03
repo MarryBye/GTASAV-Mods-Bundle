@@ -60,6 +60,7 @@ FnMenuProcess g_origMenuProcess = nullptr;
 bool     g_shopActive         = false;
 bool     g_forwardExit        = false;
 uint32_t g_exitCooldownUntilMs= 0;
+uint32_t g_restoreEnexUntilMs = 0;
 int      g_exitPulseCounter   = 0;
 
 Screen   g_screen             = Screen::Categories;
@@ -74,12 +75,18 @@ uint32_t              g_activeWeaponId = 0;
 ModSlot               g_activeModSlot  = ModSlot::Muzzle;
 
 bool     g_inspectCamActive   = false;
-float    g_inspectDist        = 0.78f;
+bool     g_userRotatedWeapon  = false;
+float    g_inspectDist        = 0.62f;
+float    g_targetDist         = 0.62f;
+float    g_inspectDefaultDist = 0.62f;
+float    g_inspectMinDist     = 0.28f;
+float    g_inspectMaxDist     = 1.10f;
 float    g_objYawDeg          = 0.0f;
+float    g_targetYawDeg       = 0.0f;
 float    g_objPitchDeg        = 0.0f;
+float    g_targetPitchDeg     = 0.0f;
 float    g_baseYawDeg         = 0.0f;
-float    g_camOrbitYaw        = 0.0f;
-float    g_camOrbitPitch      = 0.0f;
+sa::CVector g_localCenter{};
 ui::OrbitCameraRig g_shopOrbit{};
 int32_t  g_previewObjHandle   = -1;
 int32_t  g_previewObjModelId  = 0;
@@ -270,6 +277,109 @@ wdata::WeaponLoadout BuildPreviewLoadout(uint32_t weaponId) {
     return L;
 }
 
+void ComputeWeaponShowcaseMetrics(const wdata::WeaponDef* def) {
+    g_localCenter        = {0.0f, 0.0f, 0.0f};
+    g_inspectDefaultDist = 0.62f;
+    g_inspectMinDist     = 0.28f;
+    g_inspectMaxDist     = 1.08f;
+    if (!def) return;
+
+    const auto& m = def->mount;
+    const float dx = m.mx - m.rx;
+    const float dy = m.my - m.ry;
+    const float dz = m.mz - m.rz;
+    const float barrelLen = std::sqrt(dx * dx + dy * dy + dz * dz);
+
+    if (barrelLen > 0.08f) {
+        g_localCenter        = {(m.rx + m.mx) * 0.5f, (m.ry + m.my) * 0.5f, (m.rz + m.mz) * 0.45f};
+        g_inspectDefaultDist = std::clamp(0.30f + barrelLen * 0.74f, 0.44f, 0.94f);
+        g_inspectMinDist     = std::clamp(g_inspectDefaultDist * 0.50f, 0.24f, 0.44f);
+        g_inspectMaxDist     = std::clamp(g_inspectDefaultDist * 1.55f, 0.78f, 1.28f);
+    } else if (def->id == 5 || def->id == 8 || def->id == 9 ||
+               def->id == 35 || def->id == 36 || def->id == 37 || def->id == 38) {
+        g_localCenter        = {0.16f, 0.0f, 0.04f};
+        g_inspectDefaultDist = 0.88f;
+        g_inspectMinDist     = 0.40f;
+        g_inspectMaxDist     = 1.30f;
+    } else {
+        g_localCenter        = {0.0f, 0.0f, 0.02f};
+        g_inspectDefaultDist = 0.46f;
+        g_inspectMinDist     = 0.24f;
+        g_inspectMaxDist     = 0.84f;
+    }
+}
+
+struct RwSphereAccum {
+    sa::CVector sumCenter{};
+    float       maxRadius = 0.0f;
+    int         count     = 0;
+};
+
+void* __cdecl CollectAtomicLocalSphereCb(void* atomic, void* data) {
+    if (!atomic || !data) return atomic;
+    auto* raw = reinterpret_cast<uint8_t*>(atomic);
+    if ((raw[0x4C] & 0x02u) != 0) {
+        // Refresh RpAtomic local bounding sphere if dirty (verified at 0x00749342 -> 0x007491F0)
+        reinterpret_cast<void(__cdecl*)(void*)>(0x007491F0)(atomic);
+    }
+    const auto* sp = reinterpret_cast<const float*>(raw + 0x1C); // RwSphere: cx, cy, cz, radius
+    if (std::isfinite(sp[0]) && std::isfinite(sp[1]) && std::isfinite(sp[2]) &&
+        std::isfinite(sp[3]) && sp[3] > 0.02f && sp[3] < 4.0f)
+    {
+        auto* acc = reinterpret_cast<RwSphereAccum*>(data);
+        acc->sumCenter.x += sp[0];
+        acc->sumCenter.y += sp[1];
+        acc->sumCenter.z += sp[2];
+        acc->maxRadius    = std::max(acc->maxRadius, sp[3]);
+        ++acc->count;
+    }
+    return atomic;
+}
+
+void RefineShowcaseCenterFromRwObject(sa::CEntity* obj) {
+    if (!obj) return;
+    void* rwObj = *reinterpret_cast<void* const*>(reinterpret_cast<const uint8_t*>(obj) + 0x18);
+    if (!rwObj) return;
+
+    RwSphereAccum acc{};
+    const uint8_t rwType = *reinterpret_cast<const uint8_t*>(rwObj);
+    if (rwType == 1) { // rpATOMIC
+        CollectAtomicLocalSphereCb(rwObj, &acc);
+    } else if (rwType == 2) { // rpCLUMP
+        using FnForAll = void*(__cdecl*)(void*, void*(__cdecl*)(void*, void*), void*);
+        reinterpret_cast<FnForAll>(0x00749B70)(rwObj, &CollectAtomicLocalSphereCb, &acc);
+    }
+
+    if (acc.count > 0 && acc.maxRadius > 0.04f) {
+        g_localCenter = {
+            acc.sumCenter.x / static_cast<float>(acc.count),
+            acc.sumCenter.y / static_cast<float>(acc.count),
+            acc.sumCenter.z / static_cast<float>(acc.count)
+        };
+        g_inspectDefaultDist = std::clamp(acc.maxRadius * 2.15f, 0.42f, 1.05f);
+        g_inspectMinDist     = std::clamp(g_inspectDefaultDist * 0.48f, 0.24f, 0.46f);
+        g_inspectMaxDist     = std::clamp(g_inspectDefaultDist * 1.65f, 0.78f, 1.38f);
+        g_inspectDist        = g_inspectDefaultDist;
+        g_targetDist         = g_inspectDefaultDist;
+    }
+}
+
+void EnsureInteriorExitsEnabled() {
+    if (sa::IsOnMission() || sa::IsCutsceneRunning()) return;
+    // Verified at 0x00440D5B in CEntryExitManager::Update: 0x0096A7C8 = CEntryExitManager::ms_bDisabled
+    auto* enexDisabled = reinterpret_cast<uint8_t*>(0x0096A7C8);
+    if (*enexDisabled != 0) {
+        *enexDisabled = 0;
+        modlog::Info("[Ammu] Cleared stuck CEntryExitManager::ms_bDisabled flag so Ammu-Nation exit marker stays visible.");
+    }
+    if (sa::GetActiveInterior() > 0) {
+        static constexpr const char* kAmmu[] = {"AMMUN1", "AMMUN2", "AMMUN3", "AMMUN4", "AMMUN5"};
+        for (const char* name : kAmmu) {
+            sa::ScriptCmd(0x07FB).Str8(name).Int(1).Run();
+        }
+    }
+}
+
 void DestroyPreviewWeaponObject() {
     if (g_previewObjHandle > 0) {
         sa::ScriptCmd(0x0108).Int(g_previewObjHandle).Run(); // DELETE_OBJECT
@@ -295,12 +405,22 @@ void EnsurePreviewWeaponObject(const sa::CPed* ped, uint32_t weaponId) {
     }
 
     DestroyPreviewWeaponObject();
+    ComputeWeaponShowcaseMetrics(def);
+    g_inspectDist       = g_inspectDefaultDist;
+    g_targetDist        = g_inspectDefaultDist;
+    g_objYawDeg         = g_baseYawDeg;
+    g_targetYawDeg      = g_baseYawDeg;
+    g_objPitchDeg       = 0.0f;
+    g_targetPitchDeg    = 0.0f;
+    g_userRotatedWeapon = false;
+
     sa::ScriptCmd(0x0247).Int(def->modelId).Run(); // REQUEST_MODEL
     sa::LoadAllRequestedModels(false);
 
     sa::CVector objPos = g_showcaseAnchor;
     int32_t handle = 0;
-    sa::ScriptCmd(0x09A2) // CREATE_OBJECT_NO_OFFSET
+    // Verified at 0x0047F51D in gta_sa.exe: 0x029B = CREATE_OBJECT_NO_OFFSET(model, x, y, z, outHandle)
+    sa::ScriptCmd(0x029B)
         .Int(def->modelId)
         .Float(objPos.x).Float(objPos.y).Float(objPos.z)
         .Out(handle).Run();
@@ -311,46 +431,79 @@ void EnsurePreviewWeaponObject(const sa::CPed* ped, uint32_t weaponId) {
         // CRITICAL: Match active interior area code so Ammu-Nation interiors never cull the 3D weapon model!
         if (auto* obj = sa::GetObjectFromHandle(handle)) {
             reinterpret_cast<uint8_t*>(obj)[0x2F] = static_cast<uint8_t>(sa::GetActiveInterior());
+            RefineShowcaseCenterFromRwObject(obj);
         }
         g_previewObjHandle   = handle;
         g_previewObjModelId  = def->modelId;
         g_previewObjWeaponId = weaponId;
+        modlog::Info("[Ammu] Spawned 3D preview weapon model=%d (wid=%u, handle=%d, dist=%.2f, center=(%.2f,%.2f,%.2f)).",
+                     def->modelId, weaponId, handle, g_inspectDist,
+                     g_localCenter.x, g_localCenter.y, g_localCenter.z);
+    } else {
+        modlog::Info("[Ammu] WARNING: Failed to spawn 3D preview weapon model=%d (wid=%u).",
+                     def->modelId, weaponId);
     }
 }
 
 void InitShowcaseAnchor(const sa::CPed* ped) {
-    // Anchor the floating 3D weapon in guaranteed unobstructed space right in front of the active Ammu-Nation camera!
-    const auto* camMat = *reinterpret_cast<const sa::CMatrix* const*>(0x00B6F03C);
-    const auto* liveMat = reinterpret_cast<const sa::CMatrix*>(0x00B6F99C); // TheCamera.m_mCameraMatrix
-    sa::CVector origin{};
-    sa::CVector fwd{0.0f, 1.0f, 0.0f};
-    if (camMat && (std::fabs(camMat->pos.x) > 0.01f || std::fabs(camMat->pos.y) > 0.01f)) {
-        origin = camMat->pos;
-        fwd    = camMat->up; // GTA SA CMatrix: up (+Y) is forward
-    } else if (liveMat && (std::fabs(liveMat->pos.x) > 0.01f || std::fabs(liveMat->pos.y) > 0.01f)) {
-        origin = liveMat->pos;
-        fwd    = liveMat->up;
-    } else if (sa::IsPedValid(ped)) {
-        origin = ped->GetPosition();
-        origin.z += 0.56f;
-        fwd    = ped->GetForward();
+    // Anchor the standalone floating 3D weapon AHEAD of CJ above the counter facing the Ammu-Nation gun wall,
+    // so CJ stays completely BEHIND the camera frustum at all zoom distances (Gunsmith-style inspection)!
+    sa::CVector pedPos{};
+    sa::CVector pedFwd{0.0f, 1.0f, 0.0f};
+    if (sa::IsPedValid(ped)) {
+        pedPos = ped->GetPosition();
+        pedFwd = ped->GetForward();
+    } else {
+        pedPos = sa::camera::GetPosition();
     }
-    float fl = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y);
-    if (fl < 0.01f) { fwd = {0.0f, 1.0f, 0.0f}; fl = 1.0f; }
-    g_showcaseFwd   = {fwd.x / fl, fwd.y / fl, 0.0f};
-    g_showcaseRight = {g_showcaseFwd.y, -g_showcaseFwd.x, 0.0f};
-    g_showcaseAnchor = {
-        origin.x + g_showcaseFwd.x * 0.92f + g_showcaseRight.x * 0.14f,
-        origin.y + g_showcaseFwd.y * 0.92f + g_showcaseRight.y * 0.14f,
-        origin.z - 0.04f
+    float fl = std::sqrt(pedFwd.x * pedFwd.x + pedFwd.y * pedFwd.y);
+    if (fl < 0.01f) { pedFwd = {0.0f, 1.0f, 0.0f}; fl = 1.0f; }
+    pedFwd = {pedFwd.x / fl, pedFwd.y / fl, 0.0f};
+    sa::CVector pedRight{pedFwd.y, -pedFwd.x, 0.0f};
+
+    // Angle +20 deg toward the iconic Ammu-Nation weapon pegboard wall behind the counter
+    constexpr float kCos20 = 0.93969262f;
+    constexpr float kSin20 = 0.34202014f;
+    g_showcaseFwd = {
+        pedFwd.x * kCos20 + pedRight.x * kSin20,
+        pedFwd.y * kCos20 + pedRight.y * kSin20,
+        0.0f
     };
-    g_baseYawDeg       = std::atan2(-g_showcaseFwd.x, g_showcaseFwd.y) * (180.0f / 3.14159265f) + 90.0f;
-    g_objYawDeg        = g_baseYawDeg;
-    g_objPitchDeg      = 0.0f;
-    g_camOrbitYaw      = 0.0f;
-    g_camOrbitPitch    = 0.0f;
-    g_inspectDist      = 0.62f;
-    g_inspectCamActive = true;
+    g_showcaseRight = {g_showcaseFwd.y, -g_showcaseFwd.x, 0.0f};
+
+    // Probe forward clearance so smaller Ammu-Nation branches never place the weapon inside a wall/counter
+    const sa::CVector probeStart{pedPos.x, pedPos.y, pedPos.z + 0.56f};
+    const sa::CVector probeEnd{
+        probeStart.x + g_showcaseFwd.x * 1.95f,
+        probeStart.y + g_showcaseFwd.y * 1.95f,
+        probeStart.z
+    };
+    float anchorDist = 1.48f;
+    sa::CColPoint cp{};
+    sa::CEntity* hitEnt = nullptr;
+    if (sa::ProcessLineOfSight(probeStart, probeEnd, cp, hitEnt, true, false, false, true, false, false, false, false)) {
+        float dx = cp.m_vecPoint.x - probeStart.x;
+        float dy = cp.m_vecPoint.y - probeStart.y;
+        float hitDist = std::sqrt(dx * dx + dy * dy);
+        anchorDist = std::clamp(hitDist - 0.36f, 0.96f, 1.48f);
+    }
+
+    g_showcaseAnchor = {
+        probeStart.x + g_showcaseFwd.x * anchorDist,
+        probeStart.y + g_showcaseFwd.y * anchorDist,
+        probeStart.z + 0.04f
+    };
+
+    // Weapon DFF local +X is barrel forward: align +X with g_showcaseRight (-14 deg hero 3/4 profile)
+    g_baseYawDeg        = std::atan2(g_showcaseRight.y, g_showcaseRight.x) * (180.0f / 3.14159265f) - 14.0f;
+    g_objYawDeg         = g_baseYawDeg;
+    g_targetYawDeg      = g_baseYawDeg;
+    g_objPitchDeg       = 0.0f;
+    g_targetPitchDeg    = 0.0f;
+    g_inspectDist       = g_inspectDefaultDist;
+    g_targetDist        = g_inspectDefaultDist;
+    g_userRotatedWeapon = false;
+    g_inspectCamActive  = true;
 }
 
 void UpdateVisualPreview() {
@@ -390,10 +543,9 @@ void EndInspectCam() {
     DestroyPreviewWeaponObject();
     g_shopOrbit.Reset();
     if (g_inspectCamActive) {
-        g_inspectCamActive = false;
-        g_inspectDist      = 0.78f;
-        g_camOrbitYaw      = 0.0f;
-        g_camOrbitPitch    = 0.0f;
+        g_inspectCamActive  = false;
+        g_userRotatedWeapon = false;
+        g_inspectDist       = 0.62f;
         sa::ScriptCmd(0x02EB).Run();
     }
 }
@@ -836,6 +988,8 @@ void PreScriptsTick() {
         if (!ammuPanel) {
             g_forwardExit         = false;
             g_exitCooldownUntilMs = sa::GetTimeMs() + 900;
+            g_restoreEnexUntilMs  = sa::GetTimeMs() + 1800;
+            EnsureInteriorExitsEnabled();
             return;
         }
         // Pulse clean rising-edge ButtonTriangle (NewState=255, OldState=0) while vanilla panel stays hidden!
@@ -884,6 +1038,13 @@ void PreScriptsTick() {
         sa::ClearPadMenuInputs();
     } else {
         ui::UpdatePostCloseShield();
+        if (g_restoreEnexUntilMs != 0) {
+            if (static_cast<int32_t>(sa::GetTimeMs() - g_restoreEnexUntilMs) < 0) {
+                EnsureInteriorExitsEnabled();
+            } else {
+                g_restoreEnexUntilMs = 0;
+            }
+        }
     }
 }
 
@@ -894,44 +1055,70 @@ void PostScriptsTick() {
 
     if (g_inspectCamActive) {
         g_shopOrbit.Reset();
-        auto cam = ui::ListInputController::PollCamera(dt, 1.75f, 0.95f);
+        auto cam = ui::ListInputController::PollCamera(dt, 1.75f, 0.85f);
 
-        // Rotate the 3D weapon model ITSELF when holding LMB and dragging outside the menu!
+        // Rotate the standalone 3D weapon model with silky GTA 5 inertia/damping!
+        if (cam.isDragging || cam.orbitDelta != 0.0f || cam.pitchDelta != 0.0f) {
+            g_userRotatedWeapon = true;
+        }
         if (cam.orbitDelta != 0.0f) {
-            g_objYawDeg -= cam.orbitDelta * (180.0f / 3.14159265f);
-        } else if (!cam.isDragging) {
-            // Subtle slow showcase spin when idle
-            g_objYawDeg += dt * 14.0f;
+            g_targetYawDeg -= cam.orbitDelta * (180.0f / 3.14159265f);
+        } else if (!g_userRotatedWeapon) {
+            // Gentle showcase drift only until the player manually grabs and rotates the weapon
+            g_targetYawDeg += dt * 10.0f;
         }
         if (cam.pitchDelta != 0.0f) {
-            g_objPitchDeg = std::clamp(g_objPitchDeg + cam.pitchDelta * (180.0f / 3.14159265f), -58.0f, 58.0f);
+            g_targetPitchDeg = std::clamp(g_targetPitchDeg + cam.pitchDelta * (180.0f / 3.14159265f), -68.0f, 68.0f);
         }
         if (cam.zoomDelta != 0.0f) {
-            g_inspectDist = std::clamp(g_inspectDist + cam.zoomDelta * 0.55f, 0.30f, 1.25f);
+            g_targetDist = std::clamp(g_targetDist + cam.zoomDelta * 0.45f, g_inspectMinDist, g_inspectMaxDist);
         }
         if (cam.resetCam) {
-            g_inspectDist = 0.62f;
-            g_objYawDeg   = g_baseYawDeg;
-            g_objPitchDeg = 0.0f;
+            g_targetDist        = g_inspectDefaultDist;
+            g_targetYawDeg      = g_baseYawDeg;
+            g_targetPitchDeg    = 0.0f;
+            g_userRotatedWeapon = false;
         }
 
+        const float kRot  = 1.0f - std::exp(-dt * 11.5f);
+        const float kZoom = 1.0f - std::exp(-dt * 9.5f);
+        g_objYawDeg   += (g_targetYawDeg   - g_objYawDeg)   * kRot;
+        g_objPitchDeg += (g_targetPitchDeg - g_objPitchDeg) * kRot;
+        g_inspectDist += (g_targetDist     - g_inspectDist) * kZoom;
+
+        // Keep weapon centered cleanly around its true RpAtomic 3D bounding sphere midpoint while rotating!
+        sa::CVector focusPos = g_showcaseAnchor;
         if (auto* obj = (g_previewObjHandle > 0) ? sa::GetObjectFromHandle(g_previewObjHandle) : nullptr) {
-            reinterpret_cast<uint8_t*>(obj)[0x2F] = static_cast<uint8_t>(sa::GetActiveInterior()); // Keep visible inside Ammu-Nation interior!
-            sa::ScriptCmd(0x01BC) // SET_OBJECT_COORDINATES
-                .Int(g_previewObjHandle)
-                .Float(g_showcaseAnchor.x).Float(g_showcaseAnchor.y).Float(g_showcaseAnchor.z).Run();
-            sa::ScriptCmd(0x0453) // SET_OBJECT_ROTATION (rotates weapon model directly!)
+            reinterpret_cast<uint8_t*>(obj)[0x2F] = static_cast<uint8_t>(sa::GetActiveInterior());
+            sa::ScriptCmd(0x0453) // SET_OBJECT_ROTATION first so objMat reflects latest rotation
                 .Int(g_previewObjHandle)
                 .Float(g_objPitchDeg).Float(0.0f).Float(g_objYawDeg).Run();
+
+            sa::CVector worldCenterOff{};
+            if (const sa::CMatrix* m = obj->GetMatrix()) {
+                worldCenterOff = m->TransformDir(g_localCenter);
+            }
+            sa::CVector placePos = g_showcaseAnchor - worldCenterOff;
+            sa::ScriptCmd(0x01BC) // SET_OBJECT_COORDINATES
+                .Int(g_previewObjHandle)
+                .Float(placePos.x).Float(placePos.y).Float(placePos.z).Run();
+            sa::ScriptCmd(0x0453) // Re-sync rotation & RW frame after coordinate move
+                .Int(g_previewObjHandle)
+                .Float(g_objPitchDeg).Float(0.0f).Float(g_objYawDeg).Run();
+
+            if (const sa::CMatrix* m = obj->GetMatrix()) {
+                focusPos = m->TransformPoint(g_localCenter);
+            }
         }
 
-        // Fixed immersive showcase camera looking at the floating weapon (shifted slightly left so weapon frames right of menu)
-        float camX = g_showcaseAnchor.x - g_showcaseFwd.x * g_inspectDist;
-        float camY = g_showcaseAnchor.y - g_showcaseFwd.y * g_inspectDist;
-        float camZ = g_showcaseAnchor.z + 0.03f;
-        float lookX = g_showcaseAnchor.x - g_showcaseRight.x * (g_inspectDist * 0.20f);
-        float lookY = g_showcaseAnchor.y - g_showcaseRight.y * (g_inspectDist * 0.20f);
-        float lookZ = g_showcaseAnchor.z;
+        // Dead-center Gunsmith-style showcase camera pointing straight at the floating 3D weapon
+        // (subtle 4% left look-offset centers weapon visually right in the open area beside the left menu)
+        float camX  = focusPos.x - g_showcaseFwd.x * g_inspectDist;
+        float camY  = focusPos.y - g_showcaseFwd.y * g_inspectDist;
+        float camZ  = focusPos.z + 0.01f;
+        float lookX = focusPos.x - g_showcaseRight.x * (g_inspectDist * 0.045f);
+        float lookY = focusPos.y - g_showcaseRight.y * (g_inspectDist * 0.045f);
+        float lookZ = focusPos.z;
 
         sa::ScriptCmd(0x015F).Float(camX).Float(camY).Float(camZ).Float(0.0f).Float(0.0f).Float(0.0f).Run();
         sa::ScriptCmd(0x0160).Float(lookX).Float(lookY).Float(lookZ).Int(2).Run();

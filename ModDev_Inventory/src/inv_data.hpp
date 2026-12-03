@@ -195,10 +195,12 @@ public:
 
     void SaveToSlot(int slot1to8) {
         if (slot1to8 >= 1 && slot1to8 <= 8) m_slot = slot1to8;
-        SaveNow();
+        SaveNow(true);
     }
 
-    void SaveNow() {
+    void SaveNow(bool explicitGameSave = false) {
+        // In Singleplayer & SA-COOP Host, keep pocket food/armor in RAM until explicit GenericSave.
+        if (!explicitGameSave && !integrations::sacoop::IsCoopClient()) return;
         std::string path = GetFilePath(m_slot);
         if (path.empty()) return; // Unsaved Singleplayer/Host New Game: keep in RAM until saved to slot 1..8
         FILE* f = std::fopen(path.c_str(), "w");

@@ -733,6 +733,8 @@ struct MenuRuntimeState {
     int      hoveredRow       = -1;
     int      hoveredRightRow  = -1;
     int      hoveredModalBtn  = -1;
+    float    prevMouseX       = -10000.0f;
+    float    prevMouseY       = -10000.0f;
     int      statsScroll      = 0;
     int      lastStatsCat     = -1;
     int      briefScroll      = 0;
@@ -2593,10 +2595,14 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     const auto m = ui::ComputeMenuShellMetrics(hasTabs, !crumb.empty());
     float mx = 0.0f, my = 0.0f;
     SyncCursorPosition(mm, m.sw, m.sh, mx, my);
+    const bool mouseMoved = (std::fabs(mx - g_st.prevMouseX) > 0.75f || std::fabs(my - g_st.prevMouseY) > 0.75f);
+    g_st.prevMouseX = mx;
+    g_st.prevMouseY = my;
 
     auto* ms = sa::GetNewMouseState();
     const bool wheelUp   = ms && (ms->wheelUp != 0);
     const bool wheelDown = ms && (ms->wheelDown != 0);
+    const bool allowHoverSelect = mouseMoved && !wheelUp && !wheelDown && !repUp && !repDown;
 
     // 1. TOP BAR TAB HOVER & CLICK + Q/E TAB SWITCHING
     ui::MenuTopBar topBar;
@@ -2635,7 +2641,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
 
         const int prevHover = g_st.hoveredRow;
         g_st.hoveredRow = leftList.HitTestRow(mx, my);
-        if (g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
+        if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
             if (g_st.hoveredRow != g_st.mpSelected) {
                 g_st.mpSelected = g_st.hoveredRow;
                 sa::PlayFrontendSound(sa::SFX_SCROLL);
@@ -2680,7 +2686,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
 
         const int prevHover = g_st.hoveredRow;
         g_st.hoveredRow = leftList.HitTestRow(mx, my);
-        if (g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
+        if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
             if (g_st.hoveredRow != g_st.modsSelected) {
                 g_st.modsSelected = g_st.hoveredRow;
                 sa::PlayFrontendSound(sa::SFX_SCROLL);
@@ -2754,7 +2760,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
 
         const int prevHover = g_st.hoveredRow;
         g_st.hoveredRow = leftList.HitTestRow(mx, my);
-        if (g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
+        if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
             if (g_st.hoveredRow != sel) {
                 sel = g_st.hoveredRow;
                 sdk::SelectedControlRow(mm) = sel;
@@ -2976,7 +2982,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
 
     const int prevHover = g_st.hoveredRow;
     g_st.hoveredRow = leftList.HitTestRow(mx, my);
-    if (g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < static_cast<int>(entries.size())) {
+    if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < static_cast<int>(entries.size())) {
         if (g_st.hoveredRow != selVisIdx && entries[g_st.hoveredRow].uiItem.enabled) {
             selVisIdx = g_st.hoveredRow;
             sdk::SelectedItem(mm) = entries[selVisIdx].rawIndex;

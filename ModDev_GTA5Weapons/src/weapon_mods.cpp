@@ -116,12 +116,13 @@ LoadoutMultipliers ComputeLoadoutMultipliers(const wdata::WeaponLoadout& L, floa
         m.acc *= 1.10f;
     }
 
-    // Modest continuous CJ weapon mastery layered cleanly over vanilla Poor->Gangster->Hitman tiers
+    // Continuous CJ weapon mastery (0..1000) meaningfully tightens real bullet spread (+50% max)
+    // layered cleanly over vanilla Poor->Gangster->Hitman tiers & dual-wield unlocks, and synced 1:1 with crosshair!
     if (skill01 > 0.001f) {
         const float sk = std::clamp(skill01, 0.0f, 1.0f);
-        m.acc *= (1.0f + 0.05f * sk);
-        m.rof *= (1.0f + 0.03f * sk);
-        m.rng *= (1.0f + 0.04f * sk);
+        m.acc *= (1.0f + 0.50f * sk);
+        m.rof *= (1.0f + 0.05f * sk);
+        m.rng *= (1.0f + 0.06f * sk);
     }
     return m;
 }
@@ -142,6 +143,43 @@ int InfoIndex(const sa::CWeaponInfo* ptr) {
     return static_cast<int>(idx);
 }
 
+// Applies visual "Hitman / Pro" weapon stance & strafe-shoot animations onto Poor(0) & Gangster(1) tiers
+// while keeping vanilla weapon skill progression, damage/clip tiers & Hitman dual-wield (WEAPON_FLAG_TWIN) 100% intact!
+void ApplyHitmanVisualStance(uint32_t weaponId, int8_t sk, sa::CWeaponInfo* wi) {
+    if (!wi || !g_stockCaptured || !WeaponHasSkillTiers(weaponId) || sk < 0 || sk >= 2) return;
+    const int hitIdx = InfoIndex(sa::GetWeaponInfo(weaponId, 2));
+    if (hitIdx < 0) return;
+    const sa::CWeaponInfo& hit = g_stockTable[hitIdx];
+
+    // Replace clumsy "*bad" poor animations (Deagle, Shotgun, MP5, AK47, M4) with clean Hitman pro anim group.
+    // Never copy dual-wield anim groups (colt45pro/sawnoffpro) onto Poor/Gangster where WEAPON_FLAG_TWIN is off!
+    const bool hitmanIsDual = (hit.m_nFlags & sa::WEAPON_FLAG_TWIN) != 0;
+    if (!hitmanIsDual) {
+        wi->m_nAnimGroup     = hit.m_nAnimGroup;
+        wi->m_fAnimLoopStart = hit.m_fAnimLoopStart;
+        wi->m_fAnimLoopEnd   = hit.m_fAnimLoopEnd;
+        wi->m_fAnimLoopFire  = hit.m_fAnimLoopFire;
+        wi->m_fAnim2LoopStart= hit.m_fAnim2LoopStart;
+        wi->m_fAnim2LoopEnd  = hit.m_fAnim2LoopEnd;
+        wi->m_fAnim2LoopFire = hit.m_fAnim2LoopFire;
+        wi->m_fAnimBreakoutTime = hit.m_fAnimBreakoutTime;
+    }
+    // Smooth Hitman move-while-aiming & move-while-firing mobility visually from skill 0
+    wi->m_nFlags |= (sa::WEAPON_FLAG_MOVEAIM | sa::WEAPON_FLAG_MOVEFIRE);
+    wi->m_fMoveSpeed = std::max(wi->m_fMoveSpeed, hit.m_fMoveSpeed);
+}
+
+void ApplyAllHitmanVisualStances() {
+    if (!g_stockCaptured) return;
+    for (uint32_t wid = 22; wid <= 32; ++wid) {
+        for (int8_t sk = 0; sk <= 1; ++sk) {
+            if (auto* wi = sa::GetWeaponInfo(wid, sk)) {
+                ApplyHitmanVisualStance(wid, sk, wi);
+            }
+        }
+    }
+}
+
 void RestoreWeaponStock(uint32_t weaponId) {
     if (!g_stockCaptured || weaponId == 0) return;
     const int8_t skMin = WeaponHasSkillTiers(weaponId) ? 0 : 1;
@@ -151,6 +189,7 @@ void RestoreWeaponStock(uint32_t weaponId) {
         int idx = InfoIndex(wi);
         if (idx >= 0) {
             *wi = g_stockTable[idx];
+            if (sk < 2) ApplyHitmanVisualStance(weaponId, sk, wi);
         }
     }
 }
@@ -169,9 +208,10 @@ void ApplyLoadoutToWeapon(uint32_t weaponId, const wdata::WeaponLoadout& rawL, f
         if (idx < 0) continue;
 
         // Start cleanly from stock tier (0=Poor, 1=Gangster, 2=Hitman for 22..32; ONLY 1=Std for others!)
-        // Preserves ALL vanilla skill jumps, WEAPON_FLAG_TWIN dual-wield, 2x clips & MOVEFIRE flags!
+        // Preserves ALL vanilla skill jumps, WEAPON_FLAG_TWIN dual-wield & 2x clips!
         const sa::CWeaponInfo& base = g_stockTable[idx];
         *wi = base;
+        if (sk < 2) ApplyHitmanVisualStance(weaponId, sk, wi);
 
         int newDmg = static_cast<int>(std::round(static_cast<float>(base.m_nDamage) * m.dmg));
         wi->m_nDamage      = static_cast<uint16_t>(std::clamp(newDmg, 1, 600));
@@ -180,15 +220,19 @@ void ApplyLoadoutToWeapon(uint32_t weaponId, const wdata::WeaponLoadout& rawL, f
         wi->m_fTargetRange = std::clamp(base.m_fTargetRange * m.rng, 5.0f, 120.0f);
         wi->m_nAmmoClip    = static_cast<uint16_t>(ComputeModifiedClip(static_cast<int>(base.m_nAmmoClip), L.mag, m.clip));
 
-        if (m.rof > 1.005f && base.m_fAnimLoopEnd > base.m_fAnimLoopStart + 0.05f) {
-            float dur = std::max((base.m_fAnimLoopEnd - base.m_fAnimLoopStart) / m.rof, 0.055f);
-            wi->m_fAnimLoopEnd = base.m_fAnimLoopStart + dur;
+        const float loopStart  = wi->m_fAnimLoopStart;
+        const float loopEnd    = wi->m_fAnimLoopEnd;
+        const float loop2Start = wi->m_fAnim2LoopStart;
+        const float loop2End   = wi->m_fAnim2LoopEnd;
+        if (m.rof > 1.005f && loopEnd > loopStart + 0.05f) {
+            float dur = std::max((loopEnd - loopStart) / m.rof, 0.055f);
+            wi->m_fAnimLoopEnd = loopStart + dur;
             if (wi->m_fAnimLoopFire > wi->m_fAnimLoopEnd - 0.01f) {
                 wi->m_fAnimLoopFire = wi->m_fAnimLoopEnd - 0.01f;
             }
-            if (base.m_fAnim2LoopEnd > base.m_fAnim2LoopStart + 0.05f) {
-                float dur2 = std::max((base.m_fAnim2LoopEnd - base.m_fAnim2LoopStart) / m.rof, 0.055f);
-                wi->m_fAnim2LoopEnd = base.m_fAnim2LoopStart + dur2;
+            if (loop2End > loop2Start + 0.05f) {
+                float dur2 = std::max((loop2End - loop2Start) / m.rof, 0.055f);
+                wi->m_fAnim2LoopEnd = loop2Start + dur2;
                 if (wi->m_fAnim2LoopFire > wi->m_fAnim2LoopEnd - 0.01f) {
                     wi->m_fAnim2LoopFire = wi->m_fAnim2LoopEnd - 0.01f;
                 }
@@ -197,7 +241,7 @@ void ApplyLoadoutToWeapon(uint32_t weaponId, const wdata::WeaponLoadout& rawL, f
 
         if (m.moveFire) {
             wi->m_nFlags |= (sa::WEAPON_FLAG_MOVEAIM | sa::WEAPON_FLAG_MOVEFIRE);
-            wi->m_fMoveSpeed = std::max(base.m_fMoveSpeed, 1.15f);
+            wi->m_fMoveSpeed = std::max(wi->m_fMoveSpeed, 1.15f);
         }
     }
 }
@@ -293,7 +337,8 @@ void EnsureStockCaptured() {
     const auto* tbl = sa::GetWeaponInfoTable();
     std::memcpy(g_stockTable, tbl, sizeof(g_stockTable));
     g_stockCaptured = true;
-    modlog::Info("[WMods] Captured stock CWeaponInfo table (%d entries).", sa::WEAPON_INFO_COUNT);
+    ApplyAllHitmanVisualStances();
+    modlog::Info("[WMods] Captured stock CWeaponInfo table (%d entries) + applied visual Hitman stances.", sa::WEAPON_INFO_COUNT);
 }
 
 wdata::WeaponStats ComputeStats(uint32_t weaponId, const wdata::WeaponLoadout& L) {
@@ -423,6 +468,7 @@ void RestoreAllStock() {
     if (g_stockCaptured) {
         auto* tbl = sa::GetWeaponInfoTable();
         std::memcpy(tbl, g_stockTable, sizeof(g_stockTable));
+        ApplyAllHitmanVisualStances();
     }
     g_hasAppliedMod    = false;
     g_appliedWeaponId  = 0;

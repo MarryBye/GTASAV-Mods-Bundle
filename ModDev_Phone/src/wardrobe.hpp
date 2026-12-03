@@ -92,7 +92,7 @@ void DeletePreset(int presetIdx);
 void OnGameSave(int slot1to8);
 void OnGameLoad(int slot1to8);
 void OnNewGame();
-void SaveNow();
+void SaveNow(bool explicitGameSave = false);
 void Tick();
 void Reset();
 

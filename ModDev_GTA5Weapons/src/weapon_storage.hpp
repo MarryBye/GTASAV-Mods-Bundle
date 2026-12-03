@@ -41,7 +41,7 @@ public:
 
     void SaveToSlot(int slot) {
         if (slot >= 0 && slot <= 8) m_slot = slot;
-        SaveToDisk();
+        SaveToDisk(true);
     }
 
     int GetSlot() const { return m_slot; }
@@ -66,7 +66,10 @@ public:
         if (idx >= 0 && idx < wdata::kWheelCategoryCount) m_preferredWeapon[idx] = weaponId;
     }
 
-    void SaveToDisk() const {
+    void SaveToDisk(bool explicitGameSave = false) const {
+        // In Singleplayer & SA-COOP Host, ONLY persist when the player explicitly saves the game (GenericSave).
+        // Mid-session auto-save is strictly for SA-COOP joining clients (who have no safehouse GenericSave).
+        if (!explicitGameSave && !integrations::sacoop::IsCoopClient()) return;
         std::string path = BuildFilePath(m_slot);
         if (path.empty()) return; // Unsaved Singleplayer/Host New Game: keep in RAM until saved to a slot
         FILE* f = std::fopen(path.c_str(), "w");

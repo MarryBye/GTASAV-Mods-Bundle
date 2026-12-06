@@ -221,11 +221,16 @@ void PreScriptsTick() {
     }
 
     const auto& k = ui::Keys();
+    auto* inApi = modbus::GetInput();
     auto* bus = modbus::GetBus();
     bool phoneInstalled = (bus && bus->phoneInstalled);
 
-    // Standalone F7 hotkey — suppressed when GTA5Phone, SA-COOP overlay, or Story Phone is active
-    if (!phoneInstalled && !storyPhoneActive && !integrations::sacoop::IsOverlayActive() && k.JustPressed(inv::Cfg().openKey)) {
+    const bool invPressed = (inApi && inApi->isReady)
+        ? inApi->isJustPressed(static_cast<uint16_t>(input::GameAction::Mod_Inventory))
+        : k.JustPressed(inv::Cfg().openKey);
+
+    // Standalone F7 / custom hotkey — suppressed when GTA5Phone, SA-COOP overlay, or Story Phone is active
+    if (!phoneInstalled && !storyPhoneActive && !integrations::sacoop::IsOverlayActive() && invPressed) {
         if (g_screen != Screen::Closed) {
             g_screen          = Screen::Closed;
             g_openedFromPhone = false;

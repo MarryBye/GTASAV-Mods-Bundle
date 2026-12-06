@@ -843,7 +843,8 @@ void ProcessMenuInput() {
     }
 
     if (curPtr && count > 0) {
-        if (ui::ListInput().ApplyToCursor(*curPtr, count, in)) {
+        const bool twoStep = (g_screen == Screen::WeaponList || g_screen == Screen::ModSlotOptions);
+        if (ui::ListInput().ApplyToCursor(*curPtr, count, in, twoStep)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
             if (g_screen == Screen::WeaponList || g_screen == Screen::ModSlotOptions) {
                 UpdateVisualPreview();

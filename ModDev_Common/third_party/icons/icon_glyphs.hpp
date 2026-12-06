@@ -1,0 +1,95 @@
+#pragma once
+#include <cstdint>
+
+// ============================================================================
+// Verified UTF-8 Glyph Constants for Lucide (ISC) & PromptFont (SIL OFL)
+// Loaded into GTA5UIKit's ImGui font atlas from icons/lucide.ttf & icons/promptfont.ttf
+// ============================================================================
+namespace icons {
+
+// --- Lucide UI Icons (lucide.ttf, PUA 0xE000..0xE6FF) ---
+namespace lucide {
+    constexpr const char* kHeart       = "\xEE\x83\xB2"; // U+E0F2 heart
+    constexpr const char* kShield      = "\xEE\x85\x98"; // U+E158 shield
+    constexpr const char* kWind        = "\xEE\x86\xB0"; // U+E1B0 wind (lungs/breath)
+    constexpr const char* kClock       = "\xEE\x82\x87"; // U+E087 clock
+    constexpr const char* kDollar      = "\xEE\x82\xB1"; // U+E0B1 dollar-sign
+    constexpr const char* kPhone       = "\xEE\x84\xB3"; // U+E133 phone
+    constexpr const char* kWrench      = "\xEE\x86\xB1"; // U+E1B1 wrench
+    constexpr const char* kCar         = "\xEE\x87\x95"; // U+E1D5 car
+    constexpr const char* kCrosshair   = "\xEE\x82\xAC"; // U+E0AC crosshair (weapon)
+    constexpr const char* kLock        = "\xEE\x84\x8B"; // U+E10B lock
+    constexpr const char* kCheck       = "\xEE\x81\xAC"; // U+E06C check
+    constexpr const char* kWarning     = "\xEE\x86\x93"; // U+E193 triangle-alert
+    constexpr const char* kCamera      = "\xEE\x81\xA4"; // U+E064 camera
+    constexpr const char* kReset       = "\xEE\x85\x88"; // U+E148 rotate-ccw
+    constexpr const char* kGlobe       = "\xEE\x83\xA8"; // U+E0E8 globe
+    constexpr const char* kFolder      = "\xEE\x83\x97"; // U+E0D7 folder
+    constexpr const char* kSliders     = "\xEE\x8A\x9A"; // U+E29A sliders-horizontal
+    constexpr const char* kPower       = "\xEE\x85\x80"; // U+E140 power
+    constexpr const char* kStar        = "\xEE\x85\xB6"; // U+E176 star
+    constexpr const char* kArrowUD     = "\xEE\x8D\xBD"; // U+E37D arrow-up-down
+    constexpr const char* kArrowLR     = "\xEE\x89\x8A"; // U+E24A arrow-left-right
+    constexpr const char* kGamepad     = "\xEE\x83\x9F"; // U+E0DF gamepad-2
+    constexpr const char* kKeyboard    = "\xEE\x8A\x84"; // U+E284 keyboard
+    constexpr const char* kMouse       = "\xEE\x8A\x8E"; // U+E28E mouse
+    constexpr const char* kPlus        = "\xEE\x84\xBD"; // U+E13D plus
+    constexpr const char* kTrash       = "\xEE\x86\x8E"; // U+E18E trash-2
+    constexpr const char* kCloseX      = "\xEE\x86\xB2"; // U+E1B2 x
+    constexpr const char* kPlane       = "\xEE\x87\x9E"; // U+E1DE plane
+    constexpr const char* kBike        = "\xEE\x87\x92"; // U+E1D2 bike
+    constexpr const char* kUser        = "\xEE\x86\x9F"; // U+E19F user
+    constexpr const char* kLayoutGrid  = "\xEE\x83\xBF"; // U+E0FF layout-grid
+    constexpr const char* kSettings    = "\xEE\x85\x94"; // U+E154 settings
+    constexpr const char* kCommand     = "\xEE\x82\x9A"; // U+E09A command
+} // namespace lucide
+
+// --- PromptFont Input Prompts (promptfont.ttf, by Shinmera) ---
+namespace prompt {
+    // PC Mouse & Keyboard
+    constexpr const char* kMouseLmb    = "\xE2\x9F\xB5"; // U+27F5 PF_MOUSE_LEFT
+    constexpr const char* kMouseRmb    = "\xE2\x9F\xB6"; // U+27F6 PF_MOUSE_RIGHT
+    constexpr const char* kMouseWheel  = "\xE2\x9F\xB2"; // U+27F2 PF_MOUSE_SCROLL_UP_DOWN
+    constexpr const char* kMouseDrag   = "\xE2\x9F\xBC"; // U+27FC PF_MOUSE_ANY
+    constexpr const char* kKeyEnter    = "\xE2\x90\xAE"; // U+242E PF_KEYBOARD_ENTER
+    constexpr const char* kKeyBack     = "\xE2\x90\xAD"; // U+242D PF_KEYBOARD_BACKSPACE
+    constexpr const char* kKeyTab      = "\xE2\x90\xAB"; // U+242B PF_KEYBOARD_TAB
+    constexpr const char* kKeyDel      = "\xE2\x90\xB7"; // U+2437 PF_KEYBOARD_DELETE
+
+    // Xbox Controller
+    constexpr const char* kXboxA       = "\xE2\x87\x93"; // U+21D3 PF_XBOX_A
+    constexpr const char* kXboxB       = "\xE2\x87\x92"; // U+21D2 PF_XBOX_B
+    constexpr const char* kXboxX       = "\xE2\x87\x90"; // U+21D0 PF_XBOX_X
+    constexpr const char* kXboxY       = "\xE2\x87\x91"; // U+21D1 PF_XBOX_Y
+    constexpr const char* kXboxLB      = "\xE2\x86\x98"; // U+2198 PF_XBOX_LEFT_SHOULDER
+    constexpr const char* kXboxRB      = "\xE2\x86\x99"; // U+2199 PF_XBOX_RIGHT_SHOULDER
+    constexpr const char* kXboxLT      = "\xE2\x86\x96"; // U+2196 PF_XBOX_LEFT_TRIGGER
+    constexpr const char* kXboxRT      = "\xE2\x86\x97"; // U+2197 PF_XBOX_RIGHT_TRIGGER
+    constexpr const char* kXboxView    = "\xE2\x87\xBA"; // U+21FA PF_XBOX_VIEW
+    constexpr const char* kXboxMenu    = "\xE2\x87\xBB"; // U+21FB PF_XBOX_MENU
+
+    // PlayStation 4 / 5 Controller
+    constexpr const char* kPsCross     = "\xE2\x87\xA3"; // U+21E3 PF_SONY_A (Cross)
+    constexpr const char* kPsCircle    = "\xE2\x87\xA2"; // U+21E2 PF_SONY_B (Circle)
+    constexpr const char* kPsSquare    = "\xE2\x87\xA0"; // U+21E0 PF_SONY_X (Square)
+    constexpr const char* kPsTriangle  = "\xE2\x87\xA1"; // U+21E1 PF_SONY_Y (Triangle)
+    constexpr const char* kPsL1        = "\xE2\x86\xB0"; // U+21B0 PF_SONY_LEFT_SHOULDER
+    constexpr const char* kPsR1        = "\xE2\x86\xB1"; // U+21B1 PF_SONY_RIGHT_SHOULDER
+    constexpr const char* kPsL2        = "\xE2\x86\xB2"; // U+21B2 PF_SONY_LEFT_TRIGGER
+    constexpr const char* kPsR2        = "\xE2\x86\xB3"; // U+21B3 PF_SONY_RIGHT_TRIGGER
+    constexpr const char* kPsShare     = "\xE2\x87\xA6"; // U+21E6 PF_SONY_SHARE
+    constexpr const char* kPsOptions   = "\xE2\x87\xA8"; // U+21E8 PF_SONY_OPTIONS
+
+    // Shared D-Pad & Analog Sticks
+    constexpr const char* kDPad        = "\xE2\x87\x8E"; // U+21CE PF_DPAD
+    constexpr const char* kDPadUD      = "\xE2\x86\xA3"; // U+21A3 PF_DPAD_UP_DOWN
+    constexpr const char* kDPadLR      = "\xE2\x86\xA2"; // U+21A2 PF_DPAD_LEFT_RIGHT
+    constexpr const char* kStickL      = "\xE2\x87\x8B"; // U+21CB PF_ANALOG_L
+    constexpr const char* kStickR      = "\xE2\x87\x8C"; // U+21CC PF_ANALOG_R
+    constexpr const char* kClickL3     = "\xE2\x86\xBA"; // U+21BA PF_ANALOG_L_CLICK
+    constexpr const char* kClickR3     = "\xE2\x86\xBB"; // U+21BB PF_ANALOG_R_CLICK
+    constexpr const char* kStarFilled  = "\xE2\x98\x85"; // U+2605 PF_ICON_STAR
+    constexpr const char* kStarEmpty   = "\xE2\x98\x86"; // U+2606 PF_ICON_EMPTY_STAR
+} // namespace prompt
+
+} // namespace icons

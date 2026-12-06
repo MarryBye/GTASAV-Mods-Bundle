@@ -5,6 +5,7 @@
 #include "common_utils.hpp"
 #include "hud_overhaul.hpp"
 #include "imgui_host.hpp"
+#include "input_system.hpp"
 #include "log.hpp"
 #include "mod_bus.hpp"
 #include "sa_sdk.hpp"
@@ -50,6 +51,15 @@ UiKitBootCfg LoadConfig(HMODULE hModule) {
     bool interceptText    = common::IniReadBool(p, "Features", "InterceptAllVanillaText", true);
     bool interceptRects   = common::IniReadBool(p, "Features", "InterceptVanillaRects",   true);
     bool enableLog        = common::IniReadBool(p, "General",  "EnableLog",            true);
+    std::string promptIcons = common::IniReadString(p, "Controls", "PromptIcons",      "auto");
+    uint8_t glyphOverride = static_cast<uint8_t>(modbus::GlyphOverrideMode::Auto);
+    if (_stricmp(promptIcons.c_str(), "kb") == 0 || _stricmp(promptIcons.c_str(), "pc") == 0) {
+        glyphOverride = static_cast<uint8_t>(modbus::GlyphOverrideMode::ForceKB);
+    } else if (_stricmp(promptIcons.c_str(), "xbox") == 0) {
+        glyphOverride = static_cast<uint8_t>(modbus::GlyphOverrideMode::ForceXbox);
+    } else if (_stricmp(promptIcons.c_str(), "ps") == 0 || _stricmp(promptIcons.c_str(), "playstation") == 0) {
+        glyphOverride = static_cast<uint8_t>(modbus::GlyphOverrideMode::ForcePlayStation);
+    }
     std::string coopProf = common::IniReadString(p, "Coop", "ProfileName", "");
 
     modlog::Enabled() = enableLog;
@@ -76,6 +86,7 @@ UiKitBootCfg LoadConfig(HMODULE hModule) {
         bus->radioWheelKey           = (radioWheelKey > 0 && radioWheelKey < 255) ? radioWheelKey : 'R';
         bus->interceptAllVanillaText = interceptText;
         bus->interceptVanillaRects   = interceptRects;
+        bus->glyphOverride           = glyphOverride;
         std::strncpy(bus->coopProfileName, coopProf.c_str(), sizeof(bus->coopProfileName) - 1);
         bus->coopProfileName[sizeof(bus->coopProfileName) - 1] = '\0';
     }
@@ -97,12 +108,14 @@ void Init(HMODULE hModule) {
         return;
     }
     uikit_imgui::Init(hModule, cfg.lang.c_str(), cfg.font.c_str(), cfg.gameGxt.c_str());
+    uikit_input::Init(hModule);
     uikit_hud::InstallHooks();
     uikit_restyle::InstallHooks();
 }
 
 void Shutdown() {
     uikit_hud::Shutdown();
+    uikit_input::Shutdown();
     uikit_imgui::Shutdown();
     if (auto* bus = modbus::GetBus()) {
         bus->vanillaMenuOpen    = false;

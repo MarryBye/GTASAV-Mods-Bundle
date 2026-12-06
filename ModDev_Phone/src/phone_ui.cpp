@@ -1026,8 +1026,12 @@ void PreScriptsTick() {
     }
 
     const auto& k = ui::Keys();
+    auto* inApi = modbus::GetInput();
+    const bool phonePressed = (inApi && inApi->isReady)
+        ? inApi->isJustPressed(static_cast<uint16_t>(input::GameAction::Mod_Phone))
+        : k.JustPressed(pcfg::Get().phoneKey);
 
-    if (!integrations::sacoop::IsOverlayActive() && k.JustPressed(pcfg::Get().phoneKey)) {
+    if (!integrations::sacoop::IsOverlayActive() && phonePressed) {
         if (g_screen != Screen::Closed) {
             PlayBackSound();
             ClosePhone(false);

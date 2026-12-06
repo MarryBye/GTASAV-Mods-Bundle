@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <windows.h>
+#include "input_actions.hpp"
 
 // ============================================================================
 // Cross-ASI Shared Service Bus, ImGui Host Bridge, Input Priority & Registry
@@ -11,9 +12,42 @@
 namespace modbus {
 
 constexpr uint32_t BUS_MAGIC        = 0x47544135u; // 'GTA5'
-constexpr uint32_t BUS_VERSION      = 12;
+constexpr uint32_t BUS_VERSION      = 14;
 constexpr int      MAX_PANEL_CLAIMS = 16;
 constexpr int      MAX_PHONE_ADDONS = 24;
+
+// Active input prompt device (auto-switches live on KB+M vs Gamepad input, respects Steam Big Picture)
+enum class InputDeviceMode : uint8_t {
+    KeyboardMouse = 0,
+    Xbox          = 1,
+    PlayStation   = 2
+};
+
+// User-configurable prompt icon override in Options -> Controls
+enum class GlyphOverrideMode : uint8_t {
+    Auto             = 0,
+    ForceKB          = 1,
+    ForceXbox        = 2,
+    ForcePlayStation = 3,
+    Count            = 4
+};
+
+// Pure C-ABI per-frame unified Gamepad state (polled once per frame by GTA5UIKit.asi)
+struct GamepadBusState {
+    bool     connected;
+    bool     isPlayStation;
+    bool     isBigPicture;
+    uint8_t  _pad0;
+    uint32_t buttonsDown;
+    uint32_t buttonsJustPressed;
+    uint32_t buttonsRepeated;
+    float    leftX;
+    float    leftY;
+    float    rightX;
+    float    rightY;
+    float    leftTrigger;
+    float    rightTrigger;
+};
 
 // Built-in UI Theme Presets (live-switchable in Options -> Theme & UI)
 enum class ThemePreset : uint8_t {
@@ -143,9 +177,10 @@ enum class FontRole : uint8_t {
     Mono     = 4
 };
 
-// Crisp vector icons drawn natively via ImDrawList (DPI-independent, zero external icon fonts!)
+// Vector icons rendered from Lucide TTF (UI icons) and PromptFont TTF (PC / Xbox / PS4-5 prompts)
 enum class VectorIcon : uint8_t {
     None = 0,
+    // PC Mouse & Keyboard (PromptFont)
     MouseLmb,
     MouseRmb,
     MouseWheel,
@@ -156,6 +191,7 @@ enum class VectorIcon : uint8_t {
     KeyBack,
     KeyTab,
     KeyPill,       // Generic rounded keycap around keyTextUtf8
+    // UI Icons (Lucide)
     StarFilled,
     StarOutline,
     Heart,
@@ -175,7 +211,48 @@ enum class VectorIcon : uint8_t {
     Globe,
     Folder,
     Sliders,
-    Power
+    Power,
+    Gamepad,
+    Keyboard,
+    Plus,
+    Trash,
+    CloseX,
+    Plane,
+    Bike,
+    User,
+    LayoutGrid,
+    Settings,
+    Command,
+    // Xbox Controller Prompts (PromptFont)
+    XboxA,
+    XboxB,
+    XboxX,
+    XboxY,
+    XboxLB,
+    XboxRB,
+    XboxLT,
+    XboxRT,
+    XboxView,
+    XboxMenu,
+    // PlayStation 4/5 Controller Prompts (PromptFont)
+    PsCross,
+    PsCircle,
+    PsSquare,
+    PsTriangle,
+    PsL1,
+    PsR1,
+    PsL2,
+    PsR2,
+    PsShare,
+    PsOptions,
+    // Shared Controller Sticks & D-Pad (PromptFont)
+    PadDPad,
+    PadDPadUD,
+    PadDPadLR,
+    PadLS,
+    PadRS,
+    PadL3,
+    PadR3
 };
 
 // Standard clickable HintBar action IDs (GTA V-style bottom interactive pills!)
@@ -273,6 +350,9 @@ struct ImGuiApi {
     const char* (__cdecl* getThemePresetName)(uint8_t presetId);
     const char* (__cdecl* getThemeSwatchName)(uint8_t fieldId, int32_t idx);
     int   (__cdecl* getThemeSwatchCount)(uint8_t fieldId);
+
+    // Unified Input Device & Controller Glyph Mode API (v13)
+    void  (__cdecl* setGlyphOverride)(uint8_t overrideMode, bool persistIni);
 };
 
 using FnBoolNoArgs  = bool(__cdecl*)();
@@ -305,8 +385,9 @@ struct SharedBus {
     uint32_t magic;
     uint32_t version;
 
-    // --- 0. Unified Dear ImGui Host Bridge (owned by GTA5UIKit.asi) ---
-    ImGuiApi* imguiApi;
+    // --- 0. Unified Dear ImGui Host Bridge & Input Engine (owned by GTA5UIKit.asi) ---
+    ImGuiApi*        imguiApi;
+    input::InputApi* inputApi;
 
     // --- 1. Global UI Kit Theme, Config & Input Priority ---
     bool     uiKitInstalled;
@@ -333,6 +414,12 @@ struct SharedBus {
     uint32_t postCloseShieldMs;
     bool     storyPhonePriority;
     bool     vanillaMenuOpen;
+
+    // --- 1b. Unified Input Device Mode & Gamepad State (v13) ---
+    uint8_t         activeInputDevice; // InputDeviceMode (0=KB+M, 1=Xbox, 2=PlayStation)
+    uint8_t         glyphOverride;     // GlyphOverrideMode (0=Auto, 1=KB, 2=Xbox, 3=PS)
+    uint8_t         _padInput[2];
+    GamepadBusState gamepad;
 
     // --- 2. Panel Claim Table ---
     int        panelClaimCount;
@@ -487,6 +574,13 @@ inline ImGuiApi* GetImGui() {
     return nullptr;
 }
 
+inline input::InputApi* GetInput() {
+    if (SharedBus* b = GetBus(); b && b->inputApi && b->inputApi->isReady) {
+        return b->inputApi;
+    }
+    return nullptr;
+}
+
 inline void RegisterPanelClaim(const char* titlePrefix, FnBoolNoArgs isActiveFn = nullptr) {
     SharedBus* b = GetBus();
     if (!b || !titlePrefix || !titlePrefix[0]) return;
@@ -585,6 +679,27 @@ inline void PulseProgressionHud() {
     if (SharedBus* b = GetBus(); b && b->progressionInstalled && b->progressionPulseHud) {
         b->progressionPulseHud();
     }
+}
+
+inline InputDeviceMode GetActiveInputDevice() {
+    SharedBus* b = GetBus();
+    if (!b) return InputDeviceMode::KeyboardMouse;
+    switch (static_cast<GlyphOverrideMode>(b->glyphOverride)) {
+        case GlyphOverrideMode::ForceKB:          return InputDeviceMode::KeyboardMouse;
+        case GlyphOverrideMode::ForceXbox:        return InputDeviceMode::Xbox;
+        case GlyphOverrideMode::ForcePlayStation: return InputDeviceMode::PlayStation;
+        default:
+            return static_cast<InputDeviceMode>(b->activeInputDevice);
+    }
+}
+
+inline bool IsGamepadPromptMode() {
+    return GetActiveInputDevice() != InputDeviceMode::KeyboardMouse;
+}
+
+inline const GamepadBusState* GetGamepad() {
+    SharedBus* b = GetBus();
+    return b ? &b->gamepad : nullptr;
 }
 
 } // namespace modbus

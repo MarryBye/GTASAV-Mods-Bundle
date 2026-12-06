@@ -319,11 +319,9 @@ int      g_colorIdx        = 0;
 int      g_confirmCursor   = 0;
 uint32_t g_reenterBlockMs  = 0;
 
-int32_t  g_previewVehHandle     = -1;
-int32_t  g_previewModelId       = 0;
-float    g_camAngle             = 0.75f;
-float    g_camDist              = 5.8f;
-float    g_camHeightOff         = 1.45f;
+int32_t            g_previewVehHandle = -1;
+int32_t            g_previewModelId   = 0;
+ui::OrbitCameraRig g_camRig{};
 
 bool     g_blipsPlaced          = false;
 int32_t  g_siteBlips[3]         = {0, 0, 0};
@@ -423,6 +421,7 @@ void CloseDealership(bool returnToPhone) {
     int  prevSite    = g_siteIdx;
 
     DestroyPreviewVehicle();
+    g_camRig.Reset();
     g_screen          = Screen::Closed;
     g_remoteMode      = false;
     g_openedFromPhone = false;
@@ -460,8 +459,10 @@ void OpenShowroomAt(int siteIdx) {
     g_catCursor       = 0;
     g_vehCursor       = 0;
     g_colorIdx        = 0;
-    g_camAngle        = 0.75f;
-    g_camDist         = 5.8f;
+    g_camRig.Begin(0.75f, 5.8f, 1.45f, 3.2f, 9.5f, 0.0f, false);
+    g_camRig.autoOrbitSpeed = 0.22f;
+    g_camRig.minPitch       = -0.22f;
+    g_camRig.maxPitch       =  0.48f;
 
     ui::LockMenuInputBriefly(200);
     sa::ScriptCmd(0x01B4).Int(0).Int(0).Run(); // Freeze player during showroom browse
@@ -594,15 +595,11 @@ void UpdateShowroomCamera() {
 
     float dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
     auto cam = ui::ListInputController::PollCamera(dt, 1.45f, 2.6f);
-    if (cam.orbitDelta != 0.0f) g_camAngle += cam.orbitDelta;
-    else if (!cam.isDragging)   g_camAngle += dt * 0.22f; // gentle showroom turntable rotation
-    if (cam.pitchDelta != 0.0f) g_camHeightOff = std::clamp(g_camHeightOff + cam.pitchDelta * 2.5f, 0.55f, 3.30f);
-    if (cam.zoomDelta != 0.0f)  g_camDist = std::clamp(g_camDist + cam.zoomDelta, 3.2f, 9.5f);
-    if (cam.resetCam) {
-        g_camDist      = 5.8f;
-        g_camAngle     = 0.75f;
-        g_camHeightOff = 1.45f;
+    if (!g_camRig.active) {
+        g_camRig.Begin(0.75f, 5.8f, 1.45f, 3.2f, 9.5f, 0.0f, false);
+        g_camRig.autoOrbitSpeed = 0.22f;
     }
+    g_camRig.Update(cam, dt);
 
     sa::CVector focus{site.px, site.py, site.pz + 0.45f};
     if (sa::CVehicle* pv = sa::GetVehicleFromHandle(g_previewVehHandle)) {
@@ -610,28 +607,20 @@ void UpdateShowroomCamera() {
         focus.z += 0.35f;
     }
 
-    float camX = focus.x + std::cos(g_camAngle) * g_camDist;
-    float camY = focus.y + std::sin(g_camAngle) * g_camDist;
-    float camZ = focus.z + g_camHeightOff;
-
-    sa::ScriptCmd(0x015F).Float(camX).Float(camY).Float(camZ).Float(0.0f).Float(0.0f).Float(0.0f).Run();
-    sa::ScriptCmd(0x0160).Float(focus.x).Float(focus.y).Float(focus.z).Int(2).Run();
+    g_camRig.ApplyWithForward(focus, {0.0f, 0.0f, 0.0f}, 0.0f, false);
 }
 
 void HandleMenuInput() {
     auto in = ui::ListInput().Poll(true, true, !g_remoteMode);
-    const bool up     = in.up;
-    const bool down   = in.down;
     const bool left   = in.left;
     const bool right  = in.right;
-    const bool accept = in.accept;
     const bool back   = in.back;
 
     if (g_screen == Screen::Categories) {
         const int n = static_cast<int>(VehClass::Count);
         if (ui::ListInput().ApplyToCursor(g_catCursor, n, in)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
-        } else if (accept) {
+        } else if (in.accept) {
             g_vehCursor = 0;
             RebuildClassList();
             g_screen = Screen::VehicleList;
@@ -649,14 +638,14 @@ void HandleMenuInput() {
     if (g_screen == Screen::VehicleList) {
         const int n = static_cast<int>(g_catList.size());
         if (n > 0) {
-            if (ui::ListInput().ApplyToCursor(g_vehCursor, n, in)) {
+            if (ui::ListInput().ApplyToCursor(g_vehCursor, n, in, true)) {
                 SpawnShowroomPreview(g_catList[g_vehCursor]->modelId);
                 sa::PlayFrontendSound(sa::SFX_SCROLL);
             } else if (left || right) {
                 g_colorIdx = (g_colorIdx + (right ? 1 : -1) + kShowroomColorCount) % kShowroomColorCount;
                 SpawnShowroomPreview(g_catList[g_vehCursor]->modelId);
                 sa::PlayFrontendSound(sa::SFX_SCROLL);
-            } else if (accept) {
+            } else if (in.accept) {
                 int reqRank = VehicleReqRank(g_catList[g_vehCursor]);
                 if (!modbus::IsRankUnlocked(reqRank)) {
                     sa::PlayFrontendSound(sa::SFX_ERROR);
@@ -677,13 +666,12 @@ void HandleMenuInput() {
     }
 
     if (g_screen == Screen::ConfirmBuy) {
-        if (up || down) {
-            g_confirmCursor = 1 - g_confirmCursor;
+        if (ui::ListInput().ApplyToCursor(g_confirmCursor, 2, in)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
         } else if (back) {
             g_screen = Screen::VehicleList;
             sa::PlayFrontendSound(sa::SFX_BACK);
-        } else if (accept) {
+        } else if (in.accept) {
             if (g_confirmCursor == 0 && g_vehCursor >= 0 && g_vehCursor < static_cast<int>(g_catList.size())) {
                 CompletePurchase(g_catList[g_vehCursor]);
             } else {

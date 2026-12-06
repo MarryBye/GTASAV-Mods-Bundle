@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "imgui_host.hpp"
+#include "input_system.hpp"
 #include "log.hpp"
 #include "memory.hpp"
 #include "mod_bus.hpp"
@@ -270,6 +271,7 @@ void __cdecl HookedInsertHelpKeys(char* rawHelpText) {
 // press->release->GET_MENU_ITEM_ACCEPTED scripts (barber.scm, tattoo.scm) always read the chosen row!
 void __cdecl HookedScriptsProcess() {
     uikit_imgui::BeginInputTick();
+    uikit_input::OnGameFrame();
     const bool inWorld = (sa::GetGameState() == 9);
     const bool livePlay = inWorld && !sa::IsPauseMenuActive() && !sa::IsCutsceneRunning();
 
@@ -345,15 +347,17 @@ void __cdecl HookedScriptsProcess() {
                                 p->m_nAcceptedRow = static_cast<int8_t>(-99);
                                 sa::PlayFrontendSound(sa::SFX_SCROLL);
                             }
-                        } else if (auto* api = modbus::GetImGui()) {
-                            int32_t hovRow = -1;
-                            bool    moved  = false;
-                            if (api->getHoveredRow && api->getHoveredRow(&hovRow, &moved) && moved &&
-                                hovRow != cur && IsPanelRowSelectable(p, hovRow))
-                            {
-                                p->m_nSelectedRow = static_cast<int8_t>(hovRow);
-                                p->m_nAcceptedRow = static_cast<int8_t>(-99);
-                                sa::PlayFrontendSound(sa::SFX_SCROLL);
+                        } else if (in.accept && in.acceptFromMouse && !modbus::IsGamepadPromptMode()) {
+                            // GTA V selection law: mouse hover NEVER mutates m_nSelectedRow;
+                            // clicking LMB on a selectable hovered row selects & activates that exact row!
+                            if (auto* api = modbus::GetImGui(); api && api->getHoveredRow) {
+                                int32_t hovRow = -1;
+                                if (api->getHoveredRow(&hovRow, nullptr) && IsPanelRowSelectable(p, hovRow)) {
+                                    p->m_nSelectedRow = static_cast<int8_t>(hovRow);
+                                } else {
+                                    // Clicked empty header/border/padding -> never accidentally accept!
+                                    in.accept = false;
+                                }
                             }
                         }
                     } else if (p->m_nType == 1) {
@@ -376,6 +380,7 @@ void __cdecl HookedScriptsProcess() {
 
                 uint8_t* pad = sa::GetPad0();
                 if (in.accept) {
+                    ui::MarkUiCommitFlash();
                     // Feed BOTH CMenuSystem m_nAcceptedRow (0x08D8) AND ButtonCross rising-edge (0x00E1(0,16) for Gym/Barber/Tattoo!)
                     if (p->m_bInteractive && (p->m_nType == 1 || IsPanelRowSelectable(p, p->m_nSelectedRow))) {
                         p->m_nAcceptedRow = p->m_nSelectedRow;
@@ -539,10 +544,13 @@ void RenderStandardPanelWithUIKit(uint8_t panelId, uint8_t isActive) {
 
     if (p->m_bInteractive) {
         menu.SetFooter(isActive ? ui::StandardFooter("Выбрать", "Select", "Выход", "Exit", camRus, camEng) : "");
+        menu.SetFocused(isActive != 0);
         if (!isActive) menu.SetAccent(ui::Theme().selectMuted);
     } else if (confirmOnly) {
         menu.SetFooter(ui::StandardFooter("Купить", "Buy", "Назад", "Back", camRus, camEng));
+        menu.SetFocused(true);
     } else {
+        menu.SetFocused(false);
         menu.SetAccent({0, 0, 0, 0});
     }
 

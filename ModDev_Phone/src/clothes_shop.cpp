@@ -329,7 +329,7 @@ void ProcessInput() {
         ? static_cast<int>(g_availSlots.size())
         : static_cast<int>(g_slotItems.size());
 
-    if (cnt > 0 && ui::ListInput().ApplyToCursor(*cur, cnt, in)) {
+    if (cnt > 0 && ui::ListInput().ApplyToCursor(*cur, cnt, in, g_screen == Screen::Items)) {
         sa::PlayFrontendSound(sa::SFX_SCROLL);
         if (g_screen == Screen::Items) PreviewHighlightedItem();
     }
@@ -458,10 +458,9 @@ void PostScriptsTick() {
         }
     }
 
-    g_camRig.Update(cam);
-    g_camRig.dist         = std::clamp(slotBaseDist + g_camRig.zoomOffset, g_camRig.minDist, g_camRig.maxDist);
-    g_camRig.heightOffset = camHeightOff;
-    g_camRig.Apply(p, lookZOff, lookZOff + 0.15f);
+    g_camRig.SetTargetFraming(slotBaseDist, camHeightOff, lookZOff, 0.0f);
+    g_camRig.Update(cam, dt);
+    g_camRig.Apply(p, 0.0f, lookZOff + 0.15f);
 }
 
 void Render2D() {

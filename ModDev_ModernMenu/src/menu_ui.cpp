@@ -1,4 +1,5 @@
 #include "menu_ui.hpp"
+#include "controls_studio.hpp"
 #include "menu_config.hpp"
 #include "menu_sdk.hpp"
 #include "ui_kit.hpp"
@@ -488,6 +489,18 @@ std::string GetEntryDescription(uint8_t actionType, const std::string& gxtKey, i
     if (gxtKey == "MOD_THEME") {
         return ui::Loc("Выбор готовой темы оформления или настройка цветов окон, шапок, рамок, градиентов, стекла и цветного текста для всей игры.",
                        "Pick a ready-made UI theme or customize window colors, headers, borders, gradients, glass style, and colored text game-wide.");
+    }
+    if (gxtKey == "MOD_PROMPTS") {
+        const auto* gp = modbus::GetGamepad();
+        if (gp && gp->connected) {
+            return gp->isPlayStation
+                ? ui::Loc("Стиль иконок подсказок. Обнаружен геймпад PlayStation.",
+                          "Button prompt icon style. PlayStation controller detected.")
+                : ui::Loc("Стиль иконок подсказок. Обнаружен геймпад Xbox.",
+                          "Button prompt icon style. Xbox controller detected.");
+        }
+        return ui::Loc("Стиль иконок подсказок. Автоматически переключается между ПК и геймпадом.",
+                       "Button prompt icon style. Switches dynamically between PC and controller.");
     }
     if (actionType == 252) {
         return ui::Loc("Переключить язык игры (.gxt) и синхронизировать перевод интерфейса.",
@@ -1127,6 +1140,7 @@ std::vector<ui::MenuOptionItem> BuildThemeItems() {
         it.valueGame  = val;
         it.valueColor = col;
         it.enabled    = true;
+        it.isCyclable = !val.empty();
         out.push_back(std::move(it));
     };
 
@@ -1364,6 +1378,7 @@ void BuildPageEntries(uint8_t* mm, int8_t page, std::vector<ResolvedEntry>& outE
                 e.uiItem.sliderFrac01 = ReadSliderFrac01(mm, raw.actionType);
             } else {
                 ReadOptionValueDisplay(mm, raw.actionType, e.uiItem.valueGame, e.uiItem.valueColor);
+                e.uiItem.isCyclable = (raw.entryType == 12 && !e.uiItem.valueGame.empty());
                 if (inCoop && page == 1 && !e.uiItem.enabled) {
                     e.uiItem.valueGame  = ui::Loc("SA-COOP", "SA-COOP");
                     e.uiItem.valueColor = th.textDisabled;
@@ -1397,6 +1412,30 @@ void BuildPageEntries(uint8_t* mm, int8_t page, std::vector<ResolvedEntry>& outE
         }
     }
 
+    // On Options -> Controls (page == 36), inject Button Prompts selector (Auto / PC / Xbox / PlayStation)!
+    if (page == 36) {
+        if (auto* bus = modbus::GetBus()) {
+            static const char* kPromptRus[] = {"Авто", "ПК", "Xbox", "PlayStation"};
+            static const char* kPromptEng[] = {"Auto", "PC", "Xbox", "PlayStation"};
+            uint8_t curMode = bus->glyphOverride < 4u ? bus->glyphOverride : 0u;
+            ResolvedEntry promptRow{};
+            promptRow.rawIndex          = -204;
+            promptRow.actionType        = 254;
+            promptRow.entryType         = 12;
+            promptRow.gxtKey            = "MOD_PROMPTS";
+            promptRow.uiItem.labelGame  = ui::Loc("Иконки кнопок", "Button Prompts");
+            promptRow.uiItem.valueGame  = ui::Loc(kPromptRus[curMode], kPromptEng[curMode]);
+            promptRow.uiItem.valueColor = th.textSelected;
+            promptRow.uiItem.enabled    = true;
+            promptRow.uiItem.isCyclable = true;
+            if (!outEntries.empty() && outEntries.back().uiItem.isBack) {
+                outEntries.insert(outEntries.end() - 1, std::move(promptRow));
+            } else {
+                outEntries.push_back(std::move(promptRow));
+            }
+        }
+    }
+
     // On Options -> Display (page == 4), inject live UI Font selector (presets + fonts/*.ttf/*.otf!)
     if (page == 4) {
         if (auto* api = modbus::GetImGui(); api && api->getFontCount && api->getFontInfo && api->getActiveFontId) {
@@ -1422,6 +1461,7 @@ void BuildPageEntries(uint8_t* mm, int8_t page, std::vector<ResolvedEntry>& outE
             fontRow.uiItem.valueGame  = curName;
             fontRow.uiItem.valueColor = th.textSelected;
             fontRow.uiItem.enabled    = true;
+            fontRow.uiItem.isCyclable = true;
             if (!outEntries.empty() && outEntries.back().uiItem.isBack) {
                 outEntries.insert(outEntries.end() - 1, std::move(fontRow));
             } else {
@@ -2576,6 +2616,13 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
         return;
     }
 
+    // 4B. UNIFIED GTA V + ETS 2 CONTROLS STUDIO (Options -> Controls, page == 36)
+    if (page == 36 && modbus::GetInput()) {
+        controls_studio::Render(mm, m);
+        if (!coopOverlay) ui::RenderMenuCursor(mx, my);
+        return;
+    }
+
     // 5. MODERNIZED REDEFINE CONTROLS (page == 38)
     if (page == 38) {
         const bool isVeh     = (sdk::ControlSubMode(mm) != 0);
@@ -2784,25 +2831,34 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     const bool hintNextTab = imApi && imApi->consumeHintClick(modbus::HINT_NEXT_TAB);
     const bool hintDel     = imApi && imApi->consumeHintClick(modbus::HINT_DELETE);
 
+    // Unified Xbox / PlayStation 4-5 Gamepad input from GTA5UIKit's shared bus
+    const auto* gp = modbus::GetGamepad();
+    const uint32_t gpJust = (gp && gp->connected) ? gp->buttonsJustPressed : 0u;
+    const uint32_t gpRep  = (gp && gp->connected) ? gp->buttonsRepeated    : 0u;
+    using namespace integrations::gamepad;
+
     const bool justLmb   = lmb   && !g_st.prevLmb;
     const bool justRmb   = rmb   && !g_st.prevRmb;
-    const bool justEnter = (enter && !g_st.prevEnter) || hintAccept;
+    const bool justEnter = (enter && !g_st.prevEnter) || hintAccept || ((gpJust & BTN_A) != 0u);
     const bool justF     = keyF  && !g_st.prevF;
     const bool justSpace = space && !g_st.prevSpace;
-    const bool justDel   = (del   && !g_st.prevDel) || hintDel;
-    const bool justBack  = (back  && !g_st.prevBack) || hintBack;
+    const bool justDel   = (del   && !g_st.prevDel)   || hintDel    || ((gpJust & BTN_X) != 0u);
+    const bool justBack  = (back  && !g_st.prevBack)  || hintBack   || ((gpJust & BTN_B) != 0u);
     const bool justEsc   = esc   && !g_st.prevEsc;
-    const bool justTab   = tab   && !g_st.prevTab;
+    const bool justTab   = (tab   && !g_st.prevTab)   || ((gpJust & BTN_Y) != 0u);
     const bool justUp    = up    && !g_st.prevUp;
     const bool justDown  = down  && !g_st.prevDown;
     const bool justLeft  = left  && !g_st.prevLeft;
     const bool justRight = right && !g_st.prevRight;
-    const bool justQ     = (keyQ  && !g_st.prevQ) || hintPrevTab;
-    const bool justE     = (keyE  && !g_st.prevE) || hintNextTab;
+    const bool justQ     = (keyQ  && !g_st.prevQ)     || hintPrevTab || ((gpJust & BTN_LB) != 0u);
+    const bool justE     = (keyE  && !g_st.prevE)     || hintNextTab || ((gpJust & BTN_RB) != 0u);
     const bool justPgUp  = pgUp  && !g_st.prevPgUp;
     const bool justPgDn  = pgDn  && !g_st.prevPgDn;
 
-    bool repUp = justUp, repDown = justDown, repLeft = justLeft, repRight = justRight;
+    bool repUp    = justUp    || ((gpRep & BTN_UP)    != 0u);
+    bool repDown  = justDown  || ((gpRep & BTN_DOWN)  != 0u);
+    bool repLeft  = justLeft  || ((gpRep & BTN_LEFT)  != 0u);
+    bool repRight = justRight || ((gpRep & BTN_RIGHT) != 0u);
     if (up || down || left || right) {
         if (justUp || justDown || justLeft || justRight) {
             g_st.holdDirStartMs = now;
@@ -2886,6 +2942,11 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         return;
     }
 
+    // Ensure Controls Studio live capture cleans up if user left page 36
+    if (page != 36 && controls_studio::State().capturing) {
+        controls_studio::ResetOnExit();
+    }
+
     const std::string crumb = GetPageBreadcrumb(inGame, page, mm);
     const auto m = ui::ComputeMenuShellMetrics(hasTabs, !crumb.empty());
     float mx = 0.0f, my = 0.0f;
@@ -2894,10 +2955,20 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     g_st.prevMouseX = mx;
     g_st.prevMouseY = my;
 
+    // While Controls Studio is capturing a key / mouse / gamepad button, own ALL inputs exclusively (Q/E/LB/RB/LMB/Esc)!
+    if (page == 36 && controls_studio::State().capturing && modbus::GetInput()) {
+        if (justEsc) ConsumeNativeEscKey();
+        controls_studio::HandleInput(mm, m, mx, my, false, false, false,
+                                     justLmb, justRmb, repUp, repDown, repLeft, repRight,
+                                     justEnter || justF, justBack, justEsc, justDel);
+        commitPrevKeys();
+        return;
+    }
+
     auto* ms = sa::GetNewMouseState();
     const bool wheelUp   = ms && (ms->wheelUp != 0);
     const bool wheelDown = ms && (ms->wheelDown != 0);
-    const bool allowHoverSelect = mouseMoved && !wheelUp && !wheelDown && !repUp && !repDown;
+    const bool allowHoverSelect = !modbus::IsGamepadPromptMode() && mouseMoved && !wheelUp && !wheelDown && !repUp && !repDown;
 
     // 1. TOP BAR TAB HOVER & CLICK + Q/E TAB SWITCHING
     ui::MenuTopBar topBar;
@@ -2934,14 +3005,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 .ClearItems();
         for (const auto& it : mpItems) leftList.AddItem(it);
 
-        const int prevHover = g_st.hoveredRow;
-        g_st.hoveredRow = leftList.HitTestRow(mx, my);
-        if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
-            if (g_st.hoveredRow != g_st.mpSelected) {
-                g_st.mpSelected = g_st.hoveredRow;
-                sa::PlayFrontendSound(sa::SFX_SCROLL);
-            }
-        }
+        // GTA V selection law: mouse hover ONLY shows weak darker pre-highlight, NEVER mutates selection!
+        g_st.hoveredRow = modbus::IsGamepadPromptMode() ? -1 : leftList.HitTestRow(mx, my);
 
         if (repUp || wheelUp) {
             g_st.mpSelected = (g_st.mpSelected - 1 + count) % count;
@@ -2952,10 +3017,12 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         }
 
         if (repLeft || repRight) {
+            ui::MarkUiCommitFlash();
             AdjustMultiplayerRow(mm, g_st.mpSelected, repRight ? 1 : -1, false);
         } else if (justEnter || justF || (justLmb && g_st.hoveredRow >= 0)) {
             int tgt = (justLmb && g_st.hoveredRow >= 0) ? g_st.hoveredRow : g_st.mpSelected;
             g_st.mpSelected = tgt;
+            ui::MarkUiCommitFlash();
             AdjustMultiplayerRow(mm, tgt, 1, true);
         } else if (justBack || justRmb || justEsc) {
             if (justEsc) ConsumeNativeEscKey();
@@ -2979,14 +3046,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 .ClearItems();
         for (const auto& it : modItems) leftList.AddItem(it);
 
-        const int prevHover = g_st.hoveredRow;
-        g_st.hoveredRow = leftList.HitTestRow(mx, my);
-        if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
-            if (g_st.hoveredRow != g_st.modsSelected) {
-                g_st.modsSelected = g_st.hoveredRow;
-                sa::PlayFrontendSound(sa::SFX_SCROLL);
-            }
-        }
+        g_st.hoveredRow = modbus::IsGamepadPromptMode() ? -1 : leftList.HitTestRow(mx, my);
 
         if (count > 0) {
             if (repUp || wheelUp) {
@@ -3004,10 +3064,12 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             }
 
             if (repLeft || repRight) {
+                ui::MarkUiCommitFlash();
                 AdjustModsRow(g_st.modsSelected, repRight ? 1 : -1, false);
             } else if (justEnter || justF || (justLmb && g_st.hoveredRow >= 0)) {
                 int tgt = (justLmb && g_st.hoveredRow >= 0) ? g_st.hoveredRow : g_st.modsSelected;
                 g_st.modsSelected = tgt;
+                ui::MarkUiCommitFlash();
                 AdjustModsRow(tgt, 0, true);
             }
         }
@@ -3034,14 +3096,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 .ClearItems();
         for (const auto& it : themeItems) leftList.AddItem(it);
 
-        const int prevHover = g_st.hoveredRow;
-        g_st.hoveredRow = leftList.HitTestRow(mx, my);
-        if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
-            if (g_st.hoveredRow != g_st.themeSelected) {
-                g_st.themeSelected = g_st.hoveredRow;
-                sa::PlayFrontendSound(sa::SFX_SCROLL);
-            }
-        }
+        g_st.hoveredRow = modbus::IsGamepadPromptMode() ? -1 : leftList.HitTestRow(mx, my);
 
         if (count > 0) {
             if (repUp || wheelUp) {
@@ -3053,10 +3108,12 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             }
 
             if (repLeft || repRight) {
+                ui::MarkUiCommitFlash();
                 AdjustThemeRow(g_st.themeSelected, repRight ? 1 : -1, false);
             } else if (justEnter || justF || (justLmb && g_st.hoveredRow >= 0)) {
                 int tgt = (justLmb && g_st.hoveredRow >= 0) ? g_st.hoveredRow : g_st.themeSelected;
                 g_st.themeSelected = tgt;
+                ui::MarkUiCommitFlash();
                 AdjustThemeRow(tgt, 1, true);
             }
         }
@@ -3067,6 +3124,16 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::NavigateToPage(mm, 33);
         }
+        commitPrevKeys();
+        return;
+    }
+
+    // 2D. UNIFIED GTA V + ETS 2 CONTROLS STUDIO INPUT (Options -> Controls, page == 36)
+    if (page == 36 && modbus::GetInput()) {
+        if (justEsc) ConsumeNativeEscKey();
+        controls_studio::HandleInput(mm, m, mx, my, allowHoverSelect, wheelUp, wheelDown,
+                                     justLmb, justRmb, repUp, repDown, repLeft, repRight,
+                                     justEnter || justF, justBack, justEsc, justDel);
         commitPrevKeys();
         return;
     }
@@ -3102,25 +3169,13 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             leftList.AddItem(it);
         }
 
-        const int prevHover = g_st.hoveredRow;
-        g_st.hoveredRow = leftList.HitTestRow(mx, my);
-        if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < count) {
-            if (g_st.hoveredRow != sel) {
-                sel = g_st.hoveredRow;
-                sdk::SelectedControlRow(mm) = sel;
-                sa::PlayFrontendSound(sa::SFX_SCROLL);
-            }
-        }
+        g_st.hoveredRow = modbus::IsGamepadPromptMode() ? -1 : leftList.HitTestRow(mx, my);
 
-        // Hit-test clickable binding slots on the right info card!
+        // Hit-test clickable binding slots on the right info card (hover only highlights weakly, never steals selection!)
         ui::MenuInfoCard rightCard;
         rightCard.SetBounds(m.rightColX, m.contentY, m.rightColW, m.contentH);
         PopulateControlsRightCard(mm, rows, sel, rightCard);
-        const int prevRightHover = g_st.hoveredRightRow;
-        g_st.hoveredRightRow = rightCard.HitTestRow(mx, my);
-        if (g_st.hoveredRightRow >= 0 && g_st.hoveredRightRow != prevRightHover) {
-            sa::PlayFrontendSound(sa::SFX_SCROLL);
-        }
+        g_st.hoveredRightRow = modbus::IsGamepadPromptMode() ? -1 : rightCard.HitTestRow(mx, my);
 
         if (repUp || wheelUp) {
             sel = (sel - 1 + count) % count;
@@ -3255,15 +3310,10 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     if (IsModalPage(page)) {
         ui::MenuConfirmModal modal;
         BuildModalDialog(page, entries, staticPrompt, selVisIdx, modal);
-        g_st.hoveredModalBtn = modal.HitTestButton(mx, my);
+        g_st.hoveredModalBtn = modbus::IsGamepadPromptMode() ? -1 : modal.HitTestButton(mx, my);
 
         const int btnCount = static_cast<int>(entries.size());
         if (btnCount > 0) {
-            if (g_st.hoveredModalBtn >= 0 && g_st.hoveredModalBtn < btnCount && g_st.hoveredModalBtn != selVisIdx) {
-                selVisIdx = g_st.hoveredModalBtn;
-                sdk::SelectedItem(mm) = entries[selVisIdx].rawIndex;
-                sa::PlayFrontendSound(sa::SFX_SCROLL);
-            }
             if (repLeft || repUp) {
                 selVisIdx = (selVisIdx - 1 + btnCount) % btnCount;
                 sdk::SelectedItem(mm) = entries[selVisIdx].rawIndex;
@@ -3275,6 +3325,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             }
 
             if (justEnter || justF || (justLmb && g_st.hoveredModalBtn >= 0)) {
+                ui::MarkUiCommitFlash();
                 int confirmedVis = (justLmb && g_st.hoveredModalBtn >= 0) ? g_st.hoveredModalBtn : selVisIdx;
                 if (confirmedVis >= 0 && confirmedVis < btnCount) {
                     sdk::SelectedItem(mm) = entries[confirmedVis].rawIndex;
@@ -3324,15 +3375,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         return;
     }
 
-    const int prevHover = g_st.hoveredRow;
-    g_st.hoveredRow = leftList.HitTestRow(mx, my);
-    if (allowHoverSelect && g_st.hoveredRow >= 0 && g_st.hoveredRow != prevHover && g_st.hoveredRow < static_cast<int>(entries.size())) {
-        if (g_st.hoveredRow != selVisIdx && entries[g_st.hoveredRow].uiItem.enabled) {
-            selVisIdx = g_st.hoveredRow;
-            sdk::SelectedItem(mm) = entries[selVisIdx].rawIndex;
-            sa::PlayFrontendSound(sa::SFX_SCROLL);
-        }
-    }
+    // GTA V selection law: mouse hover ONLY renders subtle dark pre-highlight, NEVER mutates selection!
+    g_st.hoveredRow = modbus::IsGamepadPromptMode() ? -1 : leftList.HitTestRow(mx, my);
 
     auto stepSelection = [&](int dir) {
         const int n = static_cast<int>(entries.size());
@@ -3385,6 +3429,12 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             CycleModLocalization(repRight ? 1 : -1);
         } else if (cur.actionType == 251 && (repLeft || repRight)) {
             CycleUiFont(repRight ? 1 : -1);
+        } else if (cur.actionType == 254 && (repLeft || repRight)) {
+            if (auto* bus = modbus::GetBus(); bus && imApi && imApi->setGlyphOverride) {
+                int next = (static_cast<int>(bus->glyphOverride) + (repRight ? 1 : 3)) % 4;
+                imApi->setGlyphOverride(static_cast<uint8_t>(next), true);
+                sa::PlayFrontendSound(sa::SFX_SCROLL);
+            }
         } else if (cur.entryType == 12 && cur.uiItem.enabled && (repLeft || repRight)) {
             const int8_t dir = repRight ? 1 : -1;
             sdk::SelectedItem(mm) = cur.rawIndex;
@@ -3408,6 +3458,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     if (justLmb && g_st.hoveredRow >= 0 && g_st.hoveredRow < static_cast<int>(entries.size())) {
         const auto& clicked = entries[g_st.hoveredRow];
         if (clicked.uiItem.enabled) {
+            ui::MarkUiCommitFlash();
             if (clicked.actionType == 250) {
                 sdk::SelectedItem(mm) = clicked.rawIndex;
                 CycleModLocalization(1);
@@ -3417,6 +3468,16 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             if (clicked.actionType == 251) {
                 sdk::SelectedItem(mm) = clicked.rawIndex;
                 CycleUiFont(1);
+                commitPrevKeys();
+                return;
+            }
+            if (clicked.actionType == 254) {
+                sdk::SelectedItem(mm) = clicked.rawIndex;
+                if (auto* bus = modbus::GetBus(); bus && imApi && imApi->setGlyphOverride) {
+                    int next = (static_cast<int>(bus->glyphOverride) + 1) % 4;
+                    imApi->setGlyphOverride(static_cast<uint8_t>(next), true);
+                    sa::PlayFrontendSound(sa::SFX_SELECT);
+                }
                 commitPrevKeys();
                 return;
             }
@@ -3477,6 +3538,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     if ((justEnter || justF) && selVisIdx >= 0 && selVisIdx < static_cast<int>(entries.size())) {
         const auto& cur = entries[selVisIdx];
         if (cur.uiItem.enabled) {
+            ui::MarkUiCommitFlash();
             if (cur.actionType == 250) {
                 CycleModLocalization(1);
                 commitPrevKeys();
@@ -3484,6 +3546,15 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             }
             if (cur.actionType == 251) {
                 CycleUiFont(1);
+                commitPrevKeys();
+                return;
+            }
+            if (cur.actionType == 254) {
+                if (auto* bus = modbus::GetBus(); bus && imApi && imApi->setGlyphOverride) {
+                    int next = (static_cast<int>(bus->glyphOverride) + 1) % 4;
+                    imApi->setGlyphOverride(static_cast<uint8_t>(next), true);
+                    sa::PlayFrontendSound(sa::SFX_SELECT);
+                }
                 commitPrevKeys();
                 return;
             }

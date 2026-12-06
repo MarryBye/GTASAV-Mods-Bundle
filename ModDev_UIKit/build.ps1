@@ -138,5 +138,16 @@ if (-not $NoDist) {
             }
         }
     }
+    $IconsSrcDir = Join-Path $WorkspaceDir "ModDev_Common\third_party\icons"
+    if (Test-Path $IconsSrcDir) {
+        $IconsDstDir = Join-Path $DistDir "icons"
+        New-Item -ItemType Directory -Force -Path $IconsDstDir | Out-Null
+        foreach ($tf in @("lucide.ttf", "promptfont.ttf")) {
+            $srcTtf = Join-Path $IconsSrcDir $tf
+            if (Test-Path $srcTtf) {
+                Copy-Item -Force $srcTtf (Join-Path $IconsDstDir $tf)
+            }
+        }
+    }
     Write-Host "[DIST] Copied to $DistDir\$ModName.asi" -ForegroundColor Green
 }

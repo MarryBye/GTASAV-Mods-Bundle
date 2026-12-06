@@ -363,9 +363,12 @@ void PreScriptsTick() {
     }
 
     auto* ms = sa::GetNewMouseState();
+    auto* inApi = modbus::GetInput();
     const bool wheelUp   = ms && (ms->wheelUp != 0);
     const bool wheelDown = ms && (ms->wheelDown != 0);
-    const bool tabHeld   = ui::Keys().IsDown(wcfg::Get().wheelKey);
+    const bool tabHeld   = (inApi && inApi->isReady)
+        ? inApi->isDown(static_cast<uint16_t>(input::GameAction::Mod_WeaponWheel))
+        : ui::Keys().IsDown(wcfg::Get().wheelKey);
     const uint32_t now   = sa::GetTimeMs();
 
     // 1. Hold TAB (>= 140ms) -> Detailed radial wheel + bottom-left CJ StatsCard + bottom-right Weapon StatsCard!
@@ -390,7 +393,12 @@ void PreScriptsTick() {
 
         float dx = ms ? ms->X : 0.0f;
         float dy = ms ? -ms->Y : 0.0f;
-        if (std::fabs(dx) > 0.25f || std::fabs(dy) > 0.25f) {
+        if (const auto* gp = modbus::GetGamepad(); gp && gp->connected &&
+            (std::fabs(gp->rightX) > 0.25f || std::fabs(gp->rightY) > 0.25f))
+        {
+            g_cursorVecX = gp->rightX * 48.0f;
+            g_cursorVecY = -gp->rightY * 48.0f;
+        } else if (std::fabs(dx) > 0.25f || std::fabs(dy) > 0.25f) {
             g_cursorVecX += dx * 1.35f;
             g_cursorVecY += dy * 1.35f;
             float len = std::sqrt(g_cursorVecX * g_cursorVecX + g_cursorVecY * g_cursorVecY);

@@ -1,4 +1,5 @@
 #include "imgui_host.hpp"
+#include "input_system.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -17,6 +18,7 @@
 #include "imgui_impl_win32.h"
 
 #include "common_utils.hpp"
+#include "integrations/gamepad.hpp"
 #include "integrations/mskl_rus.hpp"
 #include "integrations/sacoop.hpp"
 #include "integrations/widescreen_fix.hpp"
@@ -24,6 +26,7 @@
 #include "memory.hpp"
 #include "mod_bus.hpp"
 #include "sa_sdk.hpp"
+#include "third_party/icons/icon_glyphs.hpp"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -50,6 +53,14 @@ ImFont* g_fontBold     = nullptr;
 ImFont* g_fontTitle    = nullptr;
 ImFont* g_fontSubtitle = nullptr;
 ImFont* g_fontMono     = nullptr;
+ImFont* g_fontLucide   = nullptr;
+ImFont* g_fontPrompts  = nullptr;
+
+// Centralized per-frame Gamepad tracker & dynamic input-device switch state
+integrations::gamepad::Tracker g_padTracker;
+bool  g_inputModeInitialized = false;
+bool  g_kbActivityFrame      = false;
+float g_mouseActivityAccum   = 0.0f;
 
 // ============================================================================
 // Pluggable Localization (Auto .gxt Detection + Dynamic lang\*.ini Packs)
@@ -576,7 +587,8 @@ std::vector<RowRectF>     g_prevRowRects;
 std::vector<HintPillItem> g_curHints;
 std::vector<int32_t>      g_clickedHints;
 CustomToast               g_customToast{};
-bool                      g_cursorRequested = false;
+bool                      g_cursorRequested  = false;
+bool                      g_prevCursorActive = false;
 bool                      g_mouseMovedFrame = false;
 int32_t                   g_hoveredRowFrame = -1;
 
@@ -632,6 +644,28 @@ void ResolveInlineKeyToken(std::string_view token, std::string& outLabel, uint8_
     if (token == "WHEEL")          { outIcon = static_cast<uint8_t>(modbus::VectorIcon::MouseWheel);     return; }
     if (token == "ENTER")          { outIcon = static_cast<uint8_t>(modbus::VectorIcon::KeyEnter);       return; }
     if (token == "BKSP")           { outIcon = static_cast<uint8_t>(modbus::VectorIcon::KeyBack);        return; }
+    if (token == "GP_A")           { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxA);          return; }
+    if (token == "GP_B")           { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxB);          return; }
+    if (token == "GP_X")           { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxX);          return; }
+    if (token == "GP_Y")           { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxY);          return; }
+    if (token == "GP_LB" || token == "LB") { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxLB); return; }
+    if (token == "GP_RB" || token == "RB") { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxRB); return; }
+    if (token == "GP_LT" || token == "LT") { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxLT); return; }
+    if (token == "GP_RT" || token == "RT") { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxRT); return; }
+    if (token == "Cross")          { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsCross);        return; }
+    if (token == "Circle")         { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsCircle);       return; }
+    if (token == "Square")         { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsSquare);       return; }
+    if (token == "Triangle")       { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsTriangle);     return; }
+    if (token == "L1")             { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsL1);           return; }
+    if (token == "R1")             { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsR1);           return; }
+    if (token == "L2")             { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsL2);           return; }
+    if (token == "R2")             { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsR2);           return; }
+    if (token == "L3")             { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PadL3);          return; }
+    if (token == "R3")             { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PadR3);          return; }
+    if (token == "Options")        { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsOptions);      return; }
+    if (token == "Share")          { outIcon = static_cast<uint8_t>(modbus::VectorIcon::PsShare);        return; }
+    if (token == "Menu")           { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxMenu);       return; }
+    if (token == "View")           { outIcon = static_cast<uint8_t>(modbus::VectorIcon::XboxView);       return; }
     if (token == "UPDOWN")         { outIcon = static_cast<uint8_t>(modbus::VectorIcon::ArrowUpDown);    return; }
     if (token == "LEFTRIGHT")      { outIcon = static_cast<uint8_t>(modbus::VectorIcon::ArrowLeftRight); return; }
     outLabel.assign(token.data(), token.size());
@@ -796,6 +830,13 @@ float MeasureRichWidth(ImFont* font, float fontPx, std::string_view richText) {
     return w;
 }
 
+bool IsColorLightRgba(uint32_t rgba) {
+    const float r = static_cast<float>((rgba >> 24) & 0xFFu);
+    const float g = static_cast<float>((rgba >> 16) & 0xFFu);
+    const float b = static_cast<float>((rgba >> 8)  & 0xFFu);
+    return (0.299f * r + 0.587f * g + 0.114f * b) > 145.0f;
+}
+
 void DrawRichSingleLine(ImDrawList* dl, ImFont* font, float fontPx, float x, float y,
                         float maxW, const std::string& utf8, uint8_t align, ImU32 baseCol, bool shadow)
 {
@@ -838,9 +879,13 @@ void DrawRichSingleLine(ImDrawList* dl, ImFont* font, float fontPx, float x, flo
             const float capH = usePx * 1.12f;
             const float capW = MeasureKeyCapWidth(sp.text.c_str(), sp.keyIcon, capH);
             const float capY = curY + (usePx - capH) * 0.5f;
-            const ImU32 kBg  = IM_COL32(236, 238, 244, static_cast<uint8_t>(std::min<int>(255, static_cast<int>(a) * 94 / 100)));
-            const ImU32 kBdr = IM_COL32(255, 255, 255, a);
-            const ImU32 kTxt = IM_COL32(16,  18,  24,  a);
+            const auto* bus  = modbus::GetBus();
+            const bool  lightBg = (bus && bus->theme.bgBody != 0u && IsColorLightRgba(bus->theme.bgBody));
+            const ImU32 kBg  = lightBg
+                ? IM_COL32(28, 30, 38, static_cast<uint8_t>(std::min<int>(255, static_cast<int>(a) * 94 / 100)))
+                : IM_COL32(236, 238, 244, static_cast<uint8_t>(std::min<int>(255, static_cast<int>(a) * 94 / 100)));
+            const ImU32 kBdr = lightBg ? IM_COL32(48, 52, 64, a) : IM_COL32(255, 255, 255, a);
+            const ImU32 kTxt = lightBg ? IM_COL32(246, 246, 250, a) : IM_COL32(16, 18, 24, a);
             DrawKeyCapImpl(dl, sp.text.c_str(), sp.keyIcon, curX + 2.0f, capY, capH, kBg, kBdr, kTxt);
             curX += capW + 4.0f;
             continue;
@@ -936,172 +981,184 @@ void WrapRichLines(ImFont* font, float fontPx, float maxW, const std::string& ut
 }
 
 // ============================================================================
-// Crisp DPI-Independent Vector Icon Renderer (Zero External Icon Fonts!)
+// Vector Icon Renderer — Lucide TTF (UI Icons) & PromptFont TTF (PC/Xbox/PS)
 // ============================================================================
+struct ResolvedIconGlyph {
+    ImFont*     font  = nullptr;
+    const char* glyph = nullptr;
+    float       scale = 1.0f;
+    bool        isPromptBadge = false; // PromptFont button icons already carry their own badge shape
+};
+
+ResolvedIconGlyph ResolveIconGlyph(uint8_t iconId) {
+    using V = modbus::VectorIcon;
+    switch (static_cast<V>(iconId)) {
+        // PC Mouse & Keyboard (PromptFont)
+        case V::MouseLmb:       return {g_fontPrompts, icons::prompt::kMouseLmb,    1.22f, true};
+        case V::MouseRmb:       return {g_fontPrompts, icons::prompt::kMouseRmb,    1.22f, true};
+        case V::MouseWheel:     return {g_fontPrompts, icons::prompt::kMouseWheel,  1.22f, true};
+        case V::MouseDrag:      return {g_fontPrompts, icons::prompt::kMouseDrag,   1.22f, true};
+        case V::KeyEnter:       return {g_fontPrompts, icons::prompt::kKeyEnter,    1.15f, false};
+        case V::KeyBack:        return {g_fontPrompts, icons::prompt::kKeyBack,     1.15f, false};
+        case V::KeyTab:         return {g_fontPrompts, icons::prompt::kKeyTab,      1.15f, false};
+
+        // Xbox Prompts (PromptFont)
+        case V::XboxA:          return {g_fontPrompts, icons::prompt::kXboxA,       1.28f, true};
+        case V::XboxB:          return {g_fontPrompts, icons::prompt::kXboxB,       1.28f, true};
+        case V::XboxX:          return {g_fontPrompts, icons::prompt::kXboxX,       1.28f, true};
+        case V::XboxY:          return {g_fontPrompts, icons::prompt::kXboxY,       1.28f, true};
+        case V::XboxLB:         return {g_fontPrompts, icons::prompt::kXboxLB,      1.28f, true};
+        case V::XboxRB:         return {g_fontPrompts, icons::prompt::kXboxRB,      1.28f, true};
+        case V::XboxLT:         return {g_fontPrompts, icons::prompt::kXboxLT,      1.28f, true};
+        case V::XboxRT:         return {g_fontPrompts, icons::prompt::kXboxRT,      1.28f, true};
+        case V::XboxView:       return {g_fontPrompts, icons::prompt::kXboxView,    1.24f, true};
+        case V::XboxMenu:       return {g_fontPrompts, icons::prompt::kXboxMenu,    1.24f, true};
+
+        // PlayStation 4/5 Prompts (PromptFont)
+        case V::PsCross:        return {g_fontPrompts, icons::prompt::kPsCross,     1.28f, true};
+        case V::PsCircle:       return {g_fontPrompts, icons::prompt::kPsCircle,    1.28f, true};
+        case V::PsSquare:       return {g_fontPrompts, icons::prompt::kPsSquare,    1.28f, true};
+        case V::PsTriangle:     return {g_fontPrompts, icons::prompt::kPsTriangle,  1.28f, true};
+        case V::PsL1:           return {g_fontPrompts, icons::prompt::kPsL1,        1.28f, true};
+        case V::PsR1:           return {g_fontPrompts, icons::prompt::kPsR1,        1.28f, true};
+        case V::PsL2:           return {g_fontPrompts, icons::prompt::kPsL2,        1.28f, true};
+        case V::PsR2:           return {g_fontPrompts, icons::prompt::kPsR2,        1.28f, true};
+        case V::PsShare:        return {g_fontPrompts, icons::prompt::kPsShare,     1.24f, true};
+        case V::PsOptions:      return {g_fontPrompts, icons::prompt::kPsOptions,   1.24f, true};
+
+        // Shared Sticks & D-Pad (PromptFont)
+        case V::PadDPad:        return {g_fontPrompts, icons::prompt::kDPad,        1.26f, true};
+        case V::PadDPadUD:      return {g_fontPrompts, icons::prompt::kDPadUD,      1.26f, true};
+        case V::PadDPadLR:      return {g_fontPrompts, icons::prompt::kDPadLR,      1.26f, true};
+        case V::PadLS:          return {g_fontPrompts, icons::prompt::kStickL,      1.26f, true};
+        case V::PadRS:          return {g_fontPrompts, icons::prompt::kStickR,      1.26f, true};
+        case V::PadL3:          return {g_fontPrompts, icons::prompt::kClickL3,     1.26f, true};
+        case V::PadR3:          return {g_fontPrompts, icons::prompt::kClickR3,     1.26f, true};
+
+        // UI Icons (Lucide)
+        case V::ArrowUpDown:    return {g_fontLucide,  icons::lucide::kArrowUD,     1.05f, false};
+        case V::ArrowLeftRight: return {g_fontLucide,  icons::lucide::kArrowLR,     1.05f, false};
+        case V::StarFilled:     return {g_fontPrompts, icons::prompt::kStarFilled,  1.15f, false};
+        case V::StarOutline:    return {g_fontPrompts, icons::prompt::kStarEmpty,   1.15f, false};
+        case V::Heart:          return {g_fontLucide,  icons::lucide::kHeart,       1.04f, false};
+        case V::Shield:         return {g_fontLucide,  icons::lucide::kShield,      1.04f, false};
+        case V::Lungs:          return {g_fontLucide,  icons::lucide::kWind,        1.04f, false};
+        case V::Clock:          return {g_fontLucide,  icons::lucide::kClock,       1.04f, false};
+        case V::Dollar:         return {g_fontLucide,  icons::lucide::kDollar,      1.04f, false};
+        case V::Phone:          return {g_fontLucide,  icons::lucide::kPhone,       1.04f, false};
+        case V::Wrench:         return {g_fontLucide,  icons::lucide::kWrench,      1.04f, false};
+        case V::Car:            return {g_fontLucide,  icons::lucide::kCar,         1.04f, false};
+        case V::Weapon:         return {g_fontLucide,  icons::lucide::kCrosshair,   1.04f, false};
+        case V::Lock:           return {g_fontLucide,  icons::lucide::kLock,        1.04f, false};
+        case V::Check:          return {g_fontLucide,  icons::lucide::kCheck,       1.08f, false};
+        case V::Warning:        return {g_fontLucide,  icons::lucide::kWarning,     1.04f, false};
+        case V::Camera:         return {g_fontLucide,  icons::lucide::kCamera,      1.04f, false};
+        case V::Reset:          return {g_fontLucide,  icons::lucide::kReset,       1.04f, false};
+        case V::Globe:          return {g_fontLucide,  icons::lucide::kGlobe,       1.04f, false};
+        case V::Folder:         return {g_fontLucide,  icons::lucide::kFolder,      1.04f, false};
+        case V::Sliders:        return {g_fontLucide,  icons::lucide::kSliders,     1.04f, false};
+        case V::Power:          return {g_fontLucide,  icons::lucide::kPower,       1.04f, false};
+        case V::Gamepad:        return {g_fontLucide,  icons::lucide::kGamepad,     1.08f, false};
+        case V::Keyboard:       return {g_fontLucide,  icons::lucide::kKeyboard,    1.08f, false};
+        case V::Plus:           return {g_fontLucide,  icons::lucide::kPlus,        1.06f, false};
+        case V::Trash:          return {g_fontLucide,  icons::lucide::kTrash,       1.04f, false};
+        case V::CloseX:         return {g_fontLucide,  icons::lucide::kCloseX,      1.06f, false};
+        case V::Plane:          return {g_fontLucide,  icons::lucide::kPlane,       1.04f, false};
+        case V::Bike:           return {g_fontLucide,  icons::lucide::kBike,        1.06f, false};
+        case V::User:           return {g_fontLucide,  icons::lucide::kUser,        1.04f, false};
+        case V::LayoutGrid:     return {g_fontLucide,  icons::lucide::kLayoutGrid,  1.04f, false};
+        case V::Settings:       return {g_fontLucide,  icons::lucide::kSettings,    1.04f, false};
+        case V::Command:        return {g_fontLucide,  icons::lucide::kCommand,     1.04f, false};
+        default:                return {};
+    }
+}
+
 void DrawVectorIconImpl(ImDrawList* dl, uint8_t iconId, float cx, float cy, float sz, ImU32 col) {
     if (!dl || sz <= 1.0f || (col >> 24) == 0) return;
-    const float r = sz * 0.5f;
-    const float th = std::max(1.2f, sz * 0.11f);
-    const uint8_t a = static_cast<uint8_t>((col >> 24) & 0xFFu);
-    const ImU32 dimCol = IM_COL32(180, 180, 188, static_cast<uint8_t>(a * 55 / 100));
+    ResolvedIconGlyph g = ResolveIconGlyph(iconId);
+    if (!g.font || !g.glyph || !g.glyph[0]) return;
+    const float px  = std::max(8.0f, sz * g.scale);
+    ImVec2      tsz = g.font->CalcTextSizeA(px, FLT_MAX, 0.0f, g.glyph);
+    dl->AddText(g.font, px, ImVec2(cx - tsz.x * 0.5f, cy - tsz.y * 0.5f), col, g.glyph);
+}
 
-    switch (static_cast<modbus::VectorIcon>(iconId)) {
-        case modbus::VectorIcon::MouseLmb:
-        case modbus::VectorIcon::MouseRmb:
-        case modbus::VectorIcon::MouseWheel:
-        case modbus::VectorIcon::MouseDrag: {
-            float mw = sz * 0.68f;
-            float mh = sz * 0.96f;
-            ImVec2 p0(cx - mw * 0.5f, cy - mh * 0.5f);
-            ImVec2 p1(cx + mw * 0.5f, cy + mh * 0.5f);
-            float rnd = mw * 0.48f;
-            dl->AddRect(p0, p1, col, rnd, 0, th);
-            float midY = p0.y + mh * 0.42f;
-            dl->AddLine(ImVec2(p0.x + 1.0f, midY), ImVec2(p1.x - 1.0f, midY), dimCol, th * 0.85f);
-            dl->AddLine(ImVec2(cx, p0.y + 1.0f), ImVec2(cx, midY), dimCol, th * 0.85f);
-            if (iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseLmb) ||
-                iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseDrag)) {
-                dl->AddRectFilled(ImVec2(p0.x + th * 0.6f, p0.y + th * 0.6f),
-                                  ImVec2(cx - th * 0.3f, midY - th * 0.3f), col, rnd * 0.65f, ImDrawFlags_RoundCornersTopLeft);
-            } else if (iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseRmb)) {
-                dl->AddRectFilled(ImVec2(cx + th * 0.3f, p0.y + th * 0.6f),
-                                  ImVec2(p1.x - th * 0.6f, midY - th * 0.3f), col, rnd * 0.65f, ImDrawFlags_RoundCornersTopRight);
-            } else if (iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseWheel)) {
-                dl->AddRectFilled(ImVec2(cx - mw * 0.14f, p0.y + mh * 0.14f),
-                                  ImVec2(cx + mw * 0.14f, p0.y + mh * 0.38f), col, mw * 0.12f);
-            }
-            if (iconId == static_cast<uint8_t>(modbus::VectorIcon::MouseDrag)) {
-                // Small horizontal orbit arrows on left/right of mouse
-                float ax = mw * 0.72f;
-                dl->AddTriangleFilled(ImVec2(cx - ax - sz * 0.16f, cy), ImVec2(cx - ax, cy - sz * 0.12f), ImVec2(cx - ax, cy + sz * 0.12f), col);
-                dl->AddTriangleFilled(ImVec2(cx + ax + sz * 0.16f, cy), ImVec2(cx + ax, cy - sz * 0.12f), ImVec2(cx + ax, cy + sz * 0.12f), col);
-            }
+// Translates a HintBar pill's icon & key label dynamically to match active input device (KB+M / Xbox / PS4-5)
+void ResolveDynamicHintDisplay(int32_t actionId, uint8_t inIcon, const std::string& inKeyText,
+                               uint8_t& outIcon, std::string& outKeyText)
+{
+    outIcon    = inIcon;
+    outKeyText = inKeyText;
+    const auto dev = modbus::GetActiveInputDevice();
+    if (dev == modbus::InputDeviceMode::KeyboardMouse) return;
+
+    const bool isPs = (dev == modbus::InputDeviceMode::PlayStation);
+    using V = modbus::VectorIcon;
+
+    switch (actionId) {
+        case modbus::HINT_ACCEPT:
+            outIcon    = static_cast<uint8_t>(isPs ? V::PsCross : V::XboxA);
+            outKeyText.clear();
+            return;
+        case modbus::HINT_BACK:
+            outIcon    = static_cast<uint8_t>(isPs ? V::PsCircle : V::XboxB);
+            outKeyText.clear();
+            return;
+        case modbus::HINT_PREV_TAB:
+            outIcon    = static_cast<uint8_t>(isPs ? V::PsL1 : V::XboxLB);
+            outKeyText.clear();
+            return;
+        case modbus::HINT_NEXT_TAB:
+            outIcon    = static_cast<uint8_t>(isPs ? V::PsR1 : V::XboxRB);
+            outKeyText.clear();
+            return;
+        case modbus::HINT_LEFT:
+        case modbus::HINT_RIGHT:
+            outIcon    = static_cast<uint8_t>(V::PadDPadLR);
+            outKeyText.clear();
+            return;
+        case modbus::HINT_UP:
+        case modbus::HINT_DOWN:
+            outIcon    = static_cast<uint8_t>(V::PadDPadUD);
+            outKeyText.clear();
+            return;
+        case modbus::HINT_DELETE:
+            outIcon    = static_cast<uint8_t>(isPs ? V::PsSquare : V::XboxX);
+            outKeyText.clear();
+            return;
+        case modbus::HINT_RESET_CAM:
+            outIcon    = static_cast<uint8_t>(V::PadR3);
+            outKeyText.clear();
+            return;
+        case modbus::HINT_ZOOM_IN:
+            outIcon    = static_cast<uint8_t>(isPs ? V::PsR2 : V::XboxRT);
+            outKeyText.clear();
+            return;
+        case modbus::HINT_ZOOM_OUT:
+            outIcon    = static_cast<uint8_t>(isPs ? V::PsL2 : V::XboxLT);
+            outKeyText.clear();
+            return;
+        default:
             break;
-        }
-        case modbus::VectorIcon::ArrowUpDown: {
-            float w = r * 0.62f;
-            dl->AddTriangleFilled(ImVec2(cx, cy - r * 0.85f), ImVec2(cx - w, cy - r * 0.15f), ImVec2(cx + w, cy - r * 0.15f), col);
-            dl->AddTriangleFilled(ImVec2(cx, cy + r * 0.85f), ImVec2(cx - w, cy + r * 0.15f), ImVec2(cx + w, cy + r * 0.15f), col);
+    }
+
+    // Fallback icon-based mapping for HINT_NONE pills (camera drag/zoom, up/down, left/right)
+    switch (static_cast<V>(inIcon)) {
+        case V::MouseDrag:
+            outIcon    = static_cast<uint8_t>(V::PadRS);
+            outKeyText.clear();
             break;
-        }
-        case modbus::VectorIcon::ArrowLeftRight: {
-            float h = r * 0.62f;
-            dl->AddTriangleFilled(ImVec2(cx - r * 0.85f, cy), ImVec2(cx - r * 0.15f, cy - h), ImVec2(cx - r * 0.15f, cy + h), col);
-            dl->AddTriangleFilled(ImVec2(cx + r * 0.85f, cy), ImVec2(cx + r * 0.15f, cy - h), ImVec2(cx + r * 0.15f, cy + h), col);
+        case V::MouseWheel:
+            outIcon    = static_cast<uint8_t>(isPs ? V::PsL2 : V::XboxLT);
+            outKeyText = isPs ? "L2/R2" : "LT/RT";
             break;
-        }
-        case modbus::VectorIcon::KeyEnter: {
-            // ↵ bent return arrow
-            ImVec2 pts[3] = {
-                ImVec2(cx + r * 0.65f, cy - r * 0.45f),
-                ImVec2(cx + r * 0.65f, cy + r * 0.25f),
-                ImVec2(cx - r * 0.45f, cy + r * 0.25f)
-            };
-            dl->AddPolyline(pts, 3, col, 0, th * 1.15f);
-            dl->AddTriangleFilled(ImVec2(cx - r * 0.78f, cy + r * 0.25f),
-                                  ImVec2(cx - r * 0.25f, cy - r * 0.15f),
-                                  ImVec2(cx - r * 0.25f, cy + r * 0.65f), col);
+        case V::ArrowLeftRight:
+            outIcon    = static_cast<uint8_t>(V::PadDPadLR);
+            outKeyText.clear();
             break;
-        }
-        case modbus::VectorIcon::KeyBack: {
-            // Left back arrow
-            dl->AddLine(ImVec2(cx + r * 0.65f, cy), ImVec2(cx - r * 0.35f, cy), col, th * 1.2f);
-            dl->AddTriangleFilled(ImVec2(cx - r * 0.78f, cy),
-                                  ImVec2(cx - r * 0.18f, cy - r * 0.48f),
-                                  ImVec2(cx - r * 0.18f, cy + r * 0.48f), col);
+        case V::ArrowUpDown:
+            outIcon    = static_cast<uint8_t>(V::PadDPadUD);
+            outKeyText.clear();
             break;
-        }
-        case modbus::VectorIcon::StarFilled:
-        case modbus::VectorIcon::StarOutline: {
-            ImVec2 pts[10];
-            constexpr float kPi = 3.14159265f;
-            const float rIn = r * 0.42f;
-            for (int i = 0; i < 10; ++i) {
-                float ang = -kPi * 0.5f + static_cast<float>(i) * (kPi / 5.0f);
-                float rad = (i & 1) ? rIn : r * 0.95f;
-                pts[i] = ImVec2(cx + std::cos(ang) * rad, cy + std::sin(ang) * rad);
-            }
-            if (iconId == static_cast<uint8_t>(modbus::VectorIcon::StarFilled)) {
-                // Concave star: render 5 triangles from center to outer/inner vertices
-                ImVec2 c(cx, cy);
-                for (int i = 0; i < 10; ++i) {
-                    dl->AddTriangleFilled(c, pts[i], pts[(i + 1) % 10], col);
-                }
-            } else {
-                dl->AddPolyline(pts, 10, col, ImDrawFlags_Closed, th);
-            }
-            break;
-        }
-        case modbus::VectorIcon::Heart: {
-            float hr = r * 0.42f;
-            dl->AddCircleFilled(ImVec2(cx - hr * 0.78f, cy - hr * 0.32f), hr, col, 14);
-            dl->AddCircleFilled(ImVec2(cx + hr * 0.78f, cy - hr * 0.32f), hr, col, 14);
-            dl->AddTriangleFilled(ImVec2(cx - hr * 1.68f, cy - hr * 0.05f),
-                                  ImVec2(cx + hr * 1.68f, cy - hr * 0.05f),
-                                  ImVec2(cx, cy + r * 0.92f), col);
-            break;
-        }
-        case modbus::VectorIcon::Shield: {
-            ImVec2 pts[5] = {
-                ImVec2(cx, cy - r * 0.92f),
-                ImVec2(cx + r * 0.76f, cy - r * 0.55f),
-                ImVec2(cx + r * 0.62f, cy + r * 0.25f),
-                ImVec2(cx, cy + r * 0.92f),
-                ImVec2(cx - r * 0.62f, cy + r * 0.25f)
-            };
-            dl->AddConvexPolyFilled(pts, 5, col);
-            break;
-        }
-        case modbus::VectorIcon::Lungs: {
-            dl->AddCircleFilled(ImVec2(cx - r * 0.38f, cy + r * 0.12f), r * 0.38f, col, 14);
-            dl->AddCircleFilled(ImVec2(cx + r * 0.38f, cy + r * 0.12f), r * 0.38f, col, 14);
-            dl->AddLine(ImVec2(cx, cy - r * 0.78f), ImVec2(cx, cy + r * 0.05f), col, th * 1.2f);
-            break;
-        }
-        case modbus::VectorIcon::Clock: {
-            dl->AddCircle(ImVec2(cx, cy), r * 0.84f, col, 20, th);
-            dl->AddLine(ImVec2(cx, cy), ImVec2(cx, cy - r * 0.48f), col, th);
-            dl->AddLine(ImVec2(cx, cy), ImVec2(cx + r * 0.38f, cy + r * 0.12f), col, th);
-            break;
-        }
-        case modbus::VectorIcon::Check: {
-            ImVec2 pts[3] = {
-                ImVec2(cx - r * 0.65f, cy + r * 0.02f),
-                ImVec2(cx - r * 0.12f, cy + r * 0.55f),
-                ImVec2(cx + r * 0.72f, cy - r * 0.48f)
-            };
-            dl->AddPolyline(pts, 3, col, 0, th * 1.4f);
-            break;
-        }
-        case modbus::VectorIcon::Lock: {
-            dl->AddRectFilled(ImVec2(cx - r * 0.56f, cy - r * 0.08f),
-                              ImVec2(cx + r * 0.56f, cy + r * 0.78f), col, 2.0f);
-            dl->PathArcTo(ImVec2(cx, cy - r * 0.15f), r * 0.36f, 3.14159f, 6.28318f, 12);
-            dl->PathStroke(col, 0, th * 1.15f);
-            break;
-        }
-        case modbus::VectorIcon::Warning: {
-            dl->AddTriangle(ImVec2(cx, cy - r * 0.82f),
-                            ImVec2(cx - r * 0.82f, cy + r * 0.70f),
-                            ImVec2(cx + r * 0.82f, cy + r * 0.70f), col, th);
-            dl->AddLine(ImVec2(cx, cy - r * 0.30f), ImVec2(cx, cy + r * 0.24f), col, th * 1.1f);
-            dl->AddCircleFilled(ImVec2(cx, cy + r * 0.46f), th * 0.65f, col, 8);
-            break;
-        }
-        case modbus::VectorIcon::Camera: {
-            dl->AddRect(ImVec2(cx - r * 0.76f, cy - r * 0.46f),
-                        ImVec2(cx + r * 0.76f, cy + r * 0.58f), col, 2.5f, 0, th);
-            dl->AddCircle(ImVec2(cx, cy + r * 0.06f), r * 0.30f, col, 16, th);
-            break;
-        }
-        case modbus::VectorIcon::Reset: {
-            dl->PathArcTo(ImVec2(cx, cy), r * 0.66f, 0.4f, 5.4f, 18);
-            dl->PathStroke(col, 0, th * 1.1f);
-            dl->AddTriangleFilled(ImVec2(cx + r * 0.78f, cy - r * 0.45f),
-                                  ImVec2(cx + r * 0.24f, cy - r * 0.68f),
-                                  ImVec2(cx + r * 0.36f, cy - r * 0.12f), col);
-            break;
-        }
         default:
             break;
     }
@@ -1113,6 +1170,9 @@ float MeasureKeyCapWidth(const char* keyLabelUtf8, uint8_t iconId, float hPx) {
     const bool hasIcon = (iconId != static_cast<uint8_t>(modbus::VectorIcon::None) &&
                           iconId != static_cast<uint8_t>(modbus::VectorIcon::KeyPill));
     const bool hasText = (keyLabelUtf8 && keyLabelUtf8[0] != '\0');
+    if (hasIcon && !hasText && ResolveIconGlyph(iconId).isPromptBadge) {
+        return std::max(hPx * 1.05f, hPx * 1.12f);
+    }
     float padX = std::max(5.0f, hPx * 0.30f);
     float w = padX * 2.0f;
     if (hasIcon) w += hPx * 0.76f;
@@ -1131,6 +1191,24 @@ void DrawKeyCapImpl(ImDrawList* dl, const char* keyLabelUtf8, uint8_t iconId,
                           iconId != static_cast<uint8_t>(modbus::VectorIcon::KeyPill));
     const bool hasText = (keyLabelUtf8 && keyLabelUtf8[0] != '\0');
     const float totalW = MeasureKeyCapWidth(keyLabelUtf8, iconId, hPx);
+
+    // PromptFont controller/mouse icons already carry their own silhouette -> render cleanly with theme-adaptive contrast!
+    if (hasIcon && !hasText && ResolveIconGlyph(iconId).isPromptBadge) {
+        const uint8_t a = static_cast<uint8_t>((txtCol >> IM_COL32_A_SHIFT) & 0xFFu);
+        ImU32 iconCol = txtCol;
+        if (const auto* bus = modbus::GetBus(); bus && bus->theme.bgBody != 0u) {
+            if (IsColorLightRgba(bus->theme.bgBody)) {
+                iconCol = IM_COL32(20, 22, 28, a);
+            } else {
+                iconCol = PackImColWithAlpha(bus->theme.textSelected != 0u ? bus->theme.textSelected : 0xF5F5FAFFu, a);
+            }
+        } else {
+            iconCol = IM_COL32(246, 246, 252, a);
+        }
+        DrawVectorIconImpl(dl, iconId, x + totalW * 0.5f, y + hPx * 0.5f, hPx * 0.98f, iconCol);
+        return;
+    }
+
     const float rnd    = std::min(5.0f, hPx * 0.26f);
 
     dl->AddRectFilled(ImVec2(x, y), ImVec2(x + totalW, y + hPx), bgCol, rnd);
@@ -1189,10 +1267,13 @@ void RenderHintBarAndCaptureClicks(ImDrawList* dl, float sw, float sh) {
 
     float totalW = 0.0f;
     for (const auto& h : g_curHints) {
-        float kw = MeasureKeyCapWidth(h.keyText.c_str(), h.iconId, keyH);
+        uint8_t     effIcon = h.iconId;
+        std::string effKey  = h.keyText;
+        ResolveDynamicHintDisplay(h.actionId, h.iconId, h.keyText, effIcon, effKey);
+        float kw = MeasureKeyCapWidth(effKey.c_str(), effIcon, keyH);
         float lw = h.label.empty() ? 0.0f : MeasurePlainWidth(font, fontPx, h.label);
         float pw = padX + kw + (lw > 0.0f ? (6.5f + lw) : 0.0f) + padX;
-        pills.push_back({h.actionId, h.iconId, h.keyText, h.label, pw, kw});
+        pills.push_back({h.actionId, effIcon, std::move(effKey), h.label, pw, kw});
         totalW += pw;
     }
     if (!pills.empty()) totalW += gapPill * static_cast<float>(pills.size() - 1);
@@ -1259,6 +1340,44 @@ void RenderHintBarAndCaptureClicks(ImDrawList* dl, float sw, float sh) {
             g_clickedHints.push_back(p.actionId);
         }
         curX += p.w + gapPill;
+    }
+}
+
+// Draws a smoothly rounded rectangle with bilinear 4-corner gradient (zero sharp corner bleed!)
+void AddRoundedGradientRect(ImDrawList* dl, float x, float y, float w, float h,
+                            ImU32 colTL, ImU32 colTR, ImU32 colBR, ImU32 colBL,
+                            float rounding, ImDrawFlags flags = 0)
+{
+    if (!dl || w <= 0.0f || h <= 0.0f) return;
+    if (rounding <= 0.25f) {
+        dl->AddRectFilledMultiColor(ImVec2(x, y), ImVec2(x + w, y + h), colTL, colTR, colBR, colBL);
+        return;
+    }
+    const int vtxStart = dl->VtxBuffer.Size;
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32_WHITE, rounding, flags);
+    const int vtxEnd = dl->VtxBuffer.Size;
+    auto unpack = [](ImU32 c, float out[4]) {
+        out[0] = static_cast<float>((c >> IM_COL32_R_SHIFT) & 0xFFu);
+        out[1] = static_cast<float>((c >> IM_COL32_G_SHIFT) & 0xFFu);
+        out[2] = static_cast<float>((c >> IM_COL32_B_SHIFT) & 0xFFu);
+        out[3] = static_cast<float>((c >> IM_COL32_A_SHIFT) & 0xFFu);
+    };
+    float cTL[4], cTR[4], cBR[4], cBL[4];
+    unpack(colTL, cTL); unpack(colTR, cTR); unpack(colBR, cBR); unpack(colBL, cBL);
+    const float invW = 1.0f / std::max(1.0f, w);
+    const float invH = 1.0f / std::max(1.0f, h);
+    for (int i = vtxStart; i < vtxEnd; ++i) {
+        ImDrawVert& v = dl->VtxBuffer[i];
+        float u = std::clamp((v.pos.x - x) * invW, 0.0f, 1.0f);
+        float t = std::clamp((v.pos.y - y) * invH, 0.0f, 1.0f);
+        float ch[4];
+        for (int k = 0; k < 4; ++k) {
+            float top = cTL[k] + (cTR[k] - cTL[k]) * u;
+            float bot = cBL[k] + (cBR[k] - cBL[k]) * u;
+            ch[k] = std::clamp(top + (bot - top) * t, 0.0f, 255.0f);
+        }
+        v.col = IM_COL32(static_cast<int>(ch[0]), static_cast<int>(ch[1]),
+                         static_cast<int>(ch[2]), static_cast<int>(ch[3]));
     }
 }
 
@@ -1338,18 +1457,13 @@ void RenderCustomHelpToast(ImDrawList* dl, float sw, float sh) {
                                      : IM_COL32(246, 246, 250, scaleA(255));
 
     if (hasTheme && bt.glassStyle >= 1) {
-        if (rnd > 0.5f) {
-            dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + boxH), bgTop, rnd);
-            dl->AddRectFilledMultiColor(ImVec2(px + 1.0f, py + 1.0f), ImVec2(px + pw - 1.0f, py + boxH - 1.0f),
-                                        bgTop, bgTop, bgBot, bgBot);
-        } else {
-            dl->AddRectFilledMultiColor(ImVec2(px, py), ImVec2(px + pw, py + boxH), bgTop, bgTop, bgBot, bgBot);
-        }
+        AddRoundedGradientRect(dl, px, py, pw, boxH, bgTop, bgTop, bgBot, bgBot, rnd);
         if (bt.glassStyle >= 2) {
             const float sheenH = std::min(boxH * 0.42f, 52.0f);
-            dl->AddRectFilledMultiColor(ImVec2(px + 1.0f, py + 1.0f), ImVec2(px + pw - 1.0f, py + sheenH),
-                                        IM_COL32(255, 255, 255, scaleA(24)), IM_COL32(255, 255, 255, scaleA(20)),
-                                        IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 0));
+            AddRoundedGradientRect(dl, px, py, pw, sheenH,
+                                   IM_COL32(255, 255, 255, scaleA(24)), IM_COL32(255, 255, 255, scaleA(20)),
+                                   IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 0),
+                                   rnd, ImDrawFlags_RoundCornersTop);
         }
     } else {
         dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + boxH), bgTop, rnd);
@@ -1357,12 +1471,12 @@ void RenderCustomHelpToast(ImDrawList* dl, float sw, float sh) {
 
     if (hdrH > 0.0f) {
         if (hasTheme && bt.headerGradient >= 1) {
-            dl->AddRectFilledMultiColor(ImVec2(px + accentW, py), ImVec2(px + pw, py + hdrH),
-                                        hdrL, hdrR, hdrR, hdrL);
+            AddRoundedGradientRect(dl, px + accentW, py, pw - accentW, hdrH,
+                                   hdrL, hdrR, hdrR, hdrL, rnd, ImDrawFlags_RoundCornersTopRight);
         } else {
             dl->AddRectFilled(ImVec2(px + accentW, py), ImVec2(px + pw, py + hdrH), hdrL, rnd, ImDrawFlags_RoundCornersTopRight);
         }
-        dl->AddLine(ImVec2(px + accentW, py + hdrH), ImVec2(px + pw, py + hdrH), divCol, 1.0f);
+        dl->AddLine(ImVec2(px + accentW, py + hdrH), ImVec2(px + pw - 1.0f, py + hdrH), divCol, 1.0f);
         DrawRichSingleLine(dl, fTitle ? fTitle : fBody, titlePx,
                            px + accentW + padX, py + (hdrH - titlePx) * 0.48f,
                            textW, g_customToast.title, 1, accentCol, true);
@@ -2393,6 +2507,17 @@ const char* __cdecl ApiGetThemeSwatchName(uint8_t fieldId, int32_t idx) {
     }
 }
 
+void __cdecl ApiSetGlyphOverride(uint8_t overrideMode, bool persistIni) {
+    uint8_t clamped = (overrideMode < static_cast<uint8_t>(modbus::GlyphOverrideMode::Count)) ? overrideMode : 0u;
+    if (auto* bus = modbus::GetBus()) {
+        bus->glyphOverride = clamped;
+    }
+    if (persistIni && !g_iniPath.empty()) {
+        static constexpr const char* kNames[] = {"auto", "kb", "xbox", "ps"};
+        WritePrivateProfileStringA("Controls", "PromptIcons", kNames[clamped], g_iniPath.c_str());
+    }
+}
+
 modbus::ImGuiApi g_api = {
     false, {0, 0, 0},
     &ApiSetLayer,
@@ -2443,7 +2568,8 @@ modbus::ImGuiApi g_api = {
     &ApiResetThemeDefaults,
     &ApiGetThemePresetName,
     &ApiGetThemeSwatchName,
-    &ApiGetThemeSwatchCount
+    &ApiGetThemeSwatchCount,
+    &ApiSetGlyphOverride
 };
 
 // ============================================================================
@@ -2465,10 +2591,18 @@ void FlushDrawCommands(ImDrawList* dl) {
                                   PackImCol(c.c0), c.rounding);
                 break;
 
-            case CmdKind::RectGrad:
-                dl->AddRectFilledMultiColor(ImVec2(c.x, c.y), ImVec2(c.x + c.w, c.y + c.h),
-                                            PackImCol(c.c0), PackImCol(c.c1), PackImCol(c.c2), PackImCol(c.c3));
+            case CmdKind::RectGrad: {
+                const auto* b = modbus::GetBus();
+                const float r = (b && b->theme.roundingPx > 0.25f) ? std::min(b->theme.roundingPx, std::min(c.w, c.h) * 0.45f) : 0.0f;
+                // Horizontal gradient (colTL == colBL && colTR == colBR && colTL != colTR) -> Header bar (round top corners)
+                // Vertical gradient (colTL == colTR && colBL == colBR) -> Full panel body (round ALL 4 corners!)
+                const bool isHorizHeader = (c.c0 == c.c3 && c.c1 == c.c2 && c.c0 != c.c1);
+                const ImDrawFlags cornerFlags = isHorizHeader ? ImDrawFlags_RoundCornersTop : ImDrawFlags_RoundCornersAll;
+                AddRoundedGradientRect(dl, c.x, c.y, c.w, c.h,
+                                       PackImCol(c.c0), PackImCol(c.c1), PackImCol(c.c2), PackImCol(c.c3),
+                                       r, cornerFlags);
                 break;
+            }
 
             case CmdKind::Border:
                 dl->AddRect(ImVec2(c.x, c.y), ImVec2(c.x + c.w, c.y + c.h),
@@ -2580,14 +2714,15 @@ LRESULT CALLBACK HookedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
         ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
         switch (msg) {
             case WM_MOUSEMOVE: {
-                float nx = static_cast<float>(GET_X_LPARAM(lParam));
-                float ny = static_cast<float>(GET_Y_LPARAM(lParam));
-                if (g_draggingWorld) {
-                    g_dragAccumDx += (nx - g_mouseX);
-                    g_dragAccumDy += (ny - g_mouseY);
+                // During live 3D gameplay (shops/barber/gym/phone), GTA SA calls SetCursorPos(center) every frame,
+                // so NEVER let WM_MOUSEMOVE teleport g_mouseX/g_mouseY back to center (DirectInput handles 3D cursor!)
+                const bool inLive3D = (sa::GetGameState() == 9) && !sa::IsPauseMenuActive();
+                if (!inLive3D) {
+                    float nx = static_cast<float>(GET_X_LPARAM(lParam));
+                    float ny = static_cast<float>(GET_Y_LPARAM(lParam));
+                    g_mouseX = nx;
+                    g_mouseY = ny;
                 }
-                g_mouseX = nx;
-                g_mouseY = ny;
                 break;
             }
             case WM_MOUSEWHEEL: {
@@ -2595,7 +2730,13 @@ LRESULT CALLBACK HookedWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
                 g_wheelAccum += delta;
                 break;
             }
+            case WM_KEYDOWN:
+            case WM_SYSKEYDOWN: {
+                g_kbActivityFrame = true;
+                break;
+            }
             case WM_CHAR: {
+                g_kbActivityFrame = true;
                 uint32_t cp = static_cast<uint32_t>(wParam);
                 if (cp >= 0x20u && g_typedChars.size() < 32) {
                     g_typedChars.push_back(cp);
@@ -2717,6 +2858,69 @@ void LoadUnicodeFonts() {
     g_fontSubtitle = loadRole(true,  28.0f, 0.03f);
     g_fontMono     = loadMono(22.0f);
 
+    // Load vector icon fonts: Lucide (UI icons) & PromptFont (PC / Xbox / PS4-5 button prompts)
+    g_fontLucide  = nullptr;
+    g_fontPrompts = nullptr;
+    if (!g_moduleDir.empty()) {
+        const std::string lucidePath = g_moduleDir + "\\icons\\lucide.ttf";
+        if (GetFileAttributesA(lucidePath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            static ImVector<ImWchar> s_lucideRanges;
+            s_lucideRanges.clear();
+            ImFontGlyphRangesBuilder b;
+            static constexpr const char* kLucideList[] = {
+                icons::lucide::kHeart, icons::lucide::kShield, icons::lucide::kWind, icons::lucide::kClock,
+                icons::lucide::kDollar, icons::lucide::kPhone, icons::lucide::kWrench, icons::lucide::kCar,
+                icons::lucide::kCrosshair, icons::lucide::kLock, icons::lucide::kCheck, icons::lucide::kWarning,
+                icons::lucide::kCamera, icons::lucide::kReset, icons::lucide::kGlobe, icons::lucide::kFolder,
+                icons::lucide::kSliders, icons::lucide::kPower, icons::lucide::kStar, icons::lucide::kArrowUD,
+                icons::lucide::kArrowLR, icons::lucide::kGamepad, icons::lucide::kKeyboard, icons::lucide::kMouse,
+                icons::lucide::kPlus, icons::lucide::kTrash, icons::lucide::kCloseX, icons::lucide::kPlane,
+                icons::lucide::kBike, icons::lucide::kUser, icons::lucide::kLayoutGrid, icons::lucide::kSettings,
+                icons::lucide::kCommand
+            };
+            for (const char* g : kLucideList) b.AddText(g);
+            b.BuildRanges(&s_lucideRanges);
+
+            ImFontConfig icfg{};
+            icfg.OversampleH        = 2;
+            icfg.OversampleV        = 2;
+            icfg.PixelSnapH         = true;
+            icfg.RasterizerMultiply = 1.15f;
+            g_fontLucide = io.Fonts->AddFontFromFileTTF(lucidePath.c_str(), 28.0f, &icfg, s_lucideRanges.Data);
+        }
+
+        const std::string promptPath = g_moduleDir + "\\icons\\promptfont.ttf";
+        if (GetFileAttributesA(promptPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            static ImVector<ImWchar> s_promptRanges;
+            s_promptRanges.clear();
+            ImFontGlyphRangesBuilder b;
+            static constexpr const char* kPromptList[] = {
+                icons::prompt::kMouseLmb, icons::prompt::kMouseRmb, icons::prompt::kMouseWheel, icons::prompt::kMouseDrag,
+                icons::prompt::kKeyEnter, icons::prompt::kKeyBack, icons::prompt::kKeyTab, icons::prompt::kKeyDel,
+                icons::prompt::kXboxA, icons::prompt::kXboxB, icons::prompt::kXboxX, icons::prompt::kXboxY,
+                icons::prompt::kXboxLB, icons::prompt::kXboxRB, icons::prompt::kXboxLT, icons::prompt::kXboxRT,
+                icons::prompt::kXboxView, icons::prompt::kXboxMenu,
+                icons::prompt::kPsCross, icons::prompt::kPsCircle, icons::prompt::kPsSquare, icons::prompt::kPsTriangle,
+                icons::prompt::kPsL1, icons::prompt::kPsR1, icons::prompt::kPsL2, icons::prompt::kPsR2,
+                icons::prompt::kPsShare, icons::prompt::kPsOptions,
+                icons::prompt::kDPad, icons::prompt::kDPadUD, icons::prompt::kDPadLR,
+                icons::prompt::kStickL, icons::prompt::kStickR, icons::prompt::kClickL3, icons::prompt::kClickR3,
+                icons::prompt::kStarFilled, icons::prompt::kStarEmpty
+            };
+            for (const char* g : kPromptList) b.AddText(g);
+            b.BuildRanges(&s_promptRanges);
+
+            ImFontConfig pcfg{};
+            pcfg.OversampleH        = 2;
+            pcfg.OversampleV        = 2;
+            pcfg.PixelSnapH         = true;
+            pcfg.RasterizerMultiply = 1.12f;
+            g_fontPrompts = io.Fonts->AddFontFromFileTTF(promptPath.c_str(), 28.0f, &pcfg, s_promptRanges.Data);
+        }
+        modlog::Info("[ImGuiHost] Vector icon fonts loaded: Lucide=%s, PromptFont=%s",
+                     g_fontLucide ? "OK" : "MISSING", g_fontPrompts ? "OK" : "MISSING");
+    }
+
     if (!g_fontRegular) {
         g_fontRegular = io.Fonts->AddFontDefault();
     }
@@ -2785,16 +2989,33 @@ void UpdateMouseSnapshot(float sw, float sh) {
     if (focused) {
         auto* dms = sa::GetNewMouseState();
         if (inLive3D) {
-            // In live 3D gameplay (shops/phone/workshops), GTA SA recenters the Win32 cursor every frame via RsMouseSetPos,
-            // so integrate DirectInput mouse deltas cleanly for butter-smooth ImGui cursor + 3D world drag!
-            float dx = dms ? (dms->X * 1.45f) : 0.0f;
-            float dy = dms ? (-dms->Y * 1.45f) : 0.0f; // GTA SA DirectInput Y is positive UP
-            if (std::fabs(dx) > 0.001f || std::fabs(dy) > 0.001f) {
-                g_mouseX = std::clamp(g_mouseX + dx, 0.0f, sw);
-                g_mouseY = std::clamp(g_mouseY + dy, 0.0f, sh);
-                if (g_draggingWorld) {
-                    g_dragAccumDx += dx;
-                    g_dragAccumDy += dy;
+            if (!g_prevCursorActive && !g_cursorRequested) {
+                // No 3D cursor menu open -> keep cursor parked cleanly at center (never drifts into corners or triggers mouse-mode!)
+                g_mouseX = sw * 0.5f;
+                g_mouseY = sh * 0.5f;
+            } else {
+                // In live 3D menus (shops/barber/gym/phone/workshops), integrate DirectInput deltas cleanly
+                // matched to Windows OS pointer speed & resolution with spike clamping (zero WM_MOUSEMOVE recenter jitter!)
+                static float    s_osSpeedMult = -1.0f;
+                static uint32_t s_osSpeedMs   = 0u;
+                const uint32_t  nowMs         = GetTickCount();
+                if (s_osSpeedMult < 0.0f || (nowMs - s_osSpeedMs) > 4000u) {
+                    int winSpeed = 10;
+                    SystemParametersInfoA(SPI_GETMOUSESPEED, 0, &winSpeed, 0);
+                    winSpeed      = std::clamp(winSpeed, 1, 20);
+                    s_osSpeedMult = 0.25f + static_cast<float>(winSpeed - 1) * (1.50f / 19.0f);
+                    s_osSpeedMs   = nowMs;
+                }
+                const float sens = std::clamp(sh / 1080.0f, 0.72f, 1.30f) * 0.62f * s_osSpeedMult;
+                float dx = dms ? std::clamp(dms->X * sens, -70.0f, 70.0f) : 0.0f;
+                float dy = dms ? std::clamp(-dms->Y * sens, -70.0f, 70.0f) : 0.0f; // GTA SA DirectInput Y is positive UP
+                if (std::fabs(dx) > 0.001f || std::fabs(dy) > 0.001f) {
+                    g_mouseX = std::clamp(g_mouseX + dx, 0.0f, sw);
+                    g_mouseY = std::clamp(g_mouseY + dy, 0.0f, sh);
+                    if (g_draggingWorld) {
+                        g_dragAccumDx += dx;
+                        g_dragAccumDy += dy;
+                    }
                 }
             }
         } else if (g_hwnd) {
@@ -2857,6 +3078,52 @@ void UpdateMouseSnapshot(float sw, float sh) {
     g_wheelAccum = 0.0f;
     g_prevMouseX = g_mouseX;
     g_prevMouseY = g_mouseY;
+
+    // Centralized per-frame Gamepad polling & dynamic KB+M <-> Xbox / PS4-5 prompt switching
+    if (auto* bus = modbus::GetBus()) {
+        const auto pad = g_padTracker.Update();
+        const bool isBigPic = integrations::gamepad::IsSteamBigPicture();
+
+        bus->gamepad.connected          = pad.connected;
+        bus->gamepad.isPlayStation      = pad.isPlayStation;
+        bus->gamepad.isBigPicture       = isBigPic;
+        bus->gamepad.buttonsDown        = pad.down;
+        bus->gamepad.buttonsJustPressed = pad.justPressed;
+        bus->gamepad.buttonsRepeated    = pad.repeated;
+        bus->gamepad.leftX              = pad.leftX;
+        bus->gamepad.leftY              = pad.leftY;
+        bus->gamepad.rightX             = pad.rightX;
+        bus->gamepad.rightY             = pad.rightY;
+        bus->gamepad.leftTrigger        = pad.leftTrigger;
+        bus->gamepad.rightTrigger       = pad.rightTrigger;
+
+        const uint8_t padMode = static_cast<uint8_t>(
+            pad.isPlayStation ? modbus::InputDeviceMode::PlayStation
+                              : modbus::InputDeviceMode::Xbox);
+
+        if (!g_inputModeInitialized) {
+            g_inputModeInitialized = true;
+            bus->activeInputDevice = (isBigPic && pad.connected)
+                ? padMode
+                : static_cast<uint8_t>(modbus::InputDeviceMode::KeyboardMouse);
+        } else if (focused) {
+            if (pad.anyActivity) {
+                bus->activeInputDevice = padMode;
+                g_mouseActivityAccum   = 0.0f;
+            } else {
+                const float moveDist = std::fabs(g_mouseX - prevX) + std::fabs(g_mouseY - prevY);
+                if (moveDist > 0.35f) g_mouseActivityAccum += moveDist;
+                const bool mouseAction = g_lmbJustPressed || g_rmbJustPressed ||
+                                         (std::fabs(g_wheelFrame) > 0.05f) ||
+                                         (g_mouseActivityAccum > 8.0f);
+                if (g_kbActivityFrame || mouseAction) {
+                    bus->activeInputDevice = static_cast<uint8_t>(modbus::InputDeviceMode::KeyboardMouse);
+                    g_mouseActivityAccum   = 0.0f;
+                }
+            }
+        }
+        g_kbActivityFrame = false;
+    }
 }
 
 HRESULT STDMETHODCALLTYPE HookedReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
@@ -2901,6 +3168,7 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* dev, const RECT* src, 
             if (g_lastInputTickFrame != frame) {
                 g_lastInputTickFrame = frame;
                 UpdateMouseSnapshot(sw, sh);
+                uikit_input::TickFromPresent();
             }
 
             const bool hasContent = !g_cmds.empty() || !g_curHints.empty() || !g_customToast.body.empty() || g_cursorRequested;
@@ -2915,7 +3183,7 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* dev, const RECT* src, 
                 FlushDrawCommands(dl);
                 RenderCustomHelpToast(dl, sw, sh);
                 RenderHintBarAndCaptureClicks(dl, sw, sh);
-                if (g_cursorRequested && !integrations::sacoop::IsAnyCoopMenuVisible()) {
+                if (g_cursorRequested && !integrations::sacoop::IsAnyCoopMenuVisible() && !modbus::IsGamepadPromptMode()) {
                     RenderVectorCursor(dl, g_mouseX, g_mouseY);
                 }
 
@@ -2941,9 +3209,10 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDirect3DDevice9* dev, const RECT* src, 
             g_curRowRects.clear();
             g_cmds.clear();
             g_curHints.clear();
-            g_curSeq          = 0;
-            g_curLayer        = static_cast<int32_t>(modbus::UiLayer::CustomMenu);
-            g_cursorRequested = false;
+            g_curSeq           = 0;
+            g_curLayer         = static_cast<int32_t>(modbus::UiLayer::CustomMenu);
+            g_prevCursorActive = g_cursorRequested;
+            g_cursorRequested  = false;
         }
     }
     return g_origPresent ? g_origPresent(dev, src, dst, hDestWnd, dirty) : D3D_OK;

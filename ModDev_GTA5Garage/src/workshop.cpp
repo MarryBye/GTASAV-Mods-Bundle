@@ -139,18 +139,8 @@ uint32_t      g_standaloneCooldownUntilMs = 0;
 bool          g_waitLeaveBox      = false;
 int           g_doorBlockedShopIdx = -1;
 
-// Smart Camera Orbit + Zoom + Part Auto-Focus
-float         g_camOrbitAngle     = 2.46f;
-float         g_camDist           = 3.80f;
-float         g_camHeight         = 1.20f;
-float         g_camLookZ          = 0.28f;
-float         g_camLookFwd        = 0.0f;
-float         g_camTargetAngle    = 2.46f;
-float         g_camTargetDist     = 3.80f;
-float         g_camTargetHeight   = 1.20f;
-float         g_camTargetLookZ    = 0.28f;
-float         g_camTargetLookFwd  = 0.0f;
-bool          g_camAutoLerp       = false;
+// Unified Smooth 3D Orbit Camera Rig (shared across all shops via ui::OrbitCameraRig!)
+ui::OrbitCameraRig g_camRig{};
 
 // Menu navigation state
 bool          g_inSubmenu         = false;
@@ -854,22 +844,12 @@ void FocusCameraForCategory(CategoryId cat, sa::CVehicle* veh, bool snapImmediat
             break;
     }
 
-    g_camTargetAngle   = fwdAng + relAng;
-    g_camTargetDist    = dist;
-    g_camTargetHeight  = height;
-    g_camTargetLookZ   = lookZ;
-    g_camTargetLookFwd = lookFwd;
-
-    if (snapImmediate) {
-        g_camOrbitAngle = g_camTargetAngle;
-        g_camDist       = g_camTargetDist;
-        g_camHeight     = g_camTargetHeight;
-        g_camLookZ      = g_camTargetLookZ;
-        g_camLookFwd    = g_camTargetLookFwd;
-        g_camAutoLerp   = false;
-    } else {
-        g_camAutoLerp   = true;
+    if (!g_camRig.active || snapImmediate) {
+        g_camRig.Begin(fwdAng + relAng, dist, height, 2.05f, 5.45f, 0.0f, false);
+        g_camRig.minPitch = -0.25f;
+        g_camRig.maxPitch =  0.48f;
     }
+    g_camRig.SetTargetPose(fwdAng + relAng, dist, height, lookZ, lookFwd, snapImmediate);
 }
 
 void EnterSubmenu(CategoryId cat, sa::CVehicle* veh) {
@@ -1355,7 +1335,7 @@ void ProcessMenuInput(sa::tMenuPanel* vanillaPanel, sa::CVehicle* veh) {
     if (g_inSubmenu) {
         int n = static_cast<int>(g_subOptions.size());
         if (n > 0) {
-            if (ui::ListInput().ApplyToCursor(g_subCursor, n, in)) {
+            if (ui::ListInput().ApplyToCursor(g_subCursor, n, in, true)) {
                 sa::PlayFrontendSound(sa::SFX_SCROLL);
                 ApplySubPreview(veh);
             } else if (in.accept) {
@@ -1594,55 +1574,19 @@ void PostScriptsTick() {
         }
 
         float dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
+        ui::CameraInput cam{};
         if (!g_typingPlate) {
-            auto cam = ui::ListInputController::PollCamera(dt, 1.75f, 2.2f);
-            if (cam.orbitDelta != 0.0f) {
-                g_camOrbitAngle += cam.orbitDelta;
-                g_camTargetAngle = g_camOrbitAngle;
-                g_camAutoLerp    = false;
-            }
-            if (cam.pitchDelta != 0.0f) {
-                g_camHeight       = std::clamp(g_camHeight + cam.pitchDelta * 2.1f, 0.38f, 2.45f);
-                g_camTargetHeight = g_camHeight;
-                g_camAutoLerp     = false;
-            }
-            if (cam.zoomDelta != 0.0f) {
-                g_camTargetDist = std::clamp(g_camTargetDist + cam.zoomDelta, 2.05f, 5.45f);
-                g_camDist       = g_camTargetDist;
-            }
+            cam = ui::ListInputController::PollCamera(dt, 1.75f, 2.2f);
             if (cam.resetCam) {
                 FocusCameraForCategory(g_inSubmenu ? g_activeSubCat : CategoryId::VanillaItem, g_workshopVeh, false);
+                cam.resetCam = false;
             }
         }
-
-        // Smooth shortest-arc lerp when auto-focusing a tuning category
-        if (g_camAutoLerp) {
-            constexpr float kPi  = 3.14159265f;
-            constexpr float kPi2 = 6.28318530f;
-            float diff = std::fmod(g_camTargetAngle - g_camOrbitAngle + kPi, kPi2);
-            if (diff < 0.0f) diff += kPi2;
-            diff -= kPi;
-
-            float alpha = std::min(1.0f, dt * 6.5f);
-            g_camOrbitAngle += diff * alpha;
-            g_camDist       += (g_camTargetDist    - g_camDist)    * alpha;
-            g_camHeight     += (g_camTargetHeight  - g_camHeight)  * alpha;
-            g_camLookZ      += (g_camTargetLookZ   - g_camLookZ)   * alpha;
-            g_camLookFwd    += (g_camTargetLookFwd - g_camLookFwd) * alpha;
+        if (!g_camRig.active) {
+            FocusCameraForCategory(g_inSubmenu ? g_activeSubCat : CategoryId::VanillaItem, g_workshopVeh, true);
         }
-
-        sa::CVector pos = g_workshopVeh->GetPosition();
-        sa::CVector fwd = g_workshopVeh->GetForward();
-        float lookX = pos.x + fwd.x * g_camLookFwd;
-        float lookY = pos.y + fwd.y * g_camLookFwd;
-        float lookZ = pos.z + g_camLookZ;
-
-        float camX = lookX + std::cos(g_camOrbitAngle) * g_camDist;
-        float camY = lookY + std::sin(g_camOrbitAngle) * g_camDist;
-        float camZ = pos.z + g_camHeight;
-
-        sa::ScriptCmd(0x015F).Float(camX).Float(camY).Float(camZ).Float(0.0f).Float(0.0f).Float(0.0f).Run();
-        sa::ScriptCmd(0x0160).Float(lookX).Float(lookY).Float(lookZ).Int(2).Run();
+        g_camRig.Update(cam, dt);
+        g_camRig.ApplyWithForward(g_workshopVeh->GetPosition(), g_workshopVeh->GetForward(), 0.0f, false);
         return;
     }
 

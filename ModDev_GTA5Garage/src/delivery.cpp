@@ -471,11 +471,8 @@ void HandleMenuInput() {
 
     // Unified ListInputController + full player movement/attack/camera/Esc lock
     auto in = ui::ListInput().Poll(true);
-    const bool up      = in.up;
-    const bool down    = in.down;
     const bool prevTab = in.prevTab;
     const bool nextTab = in.nextTab;
-    const bool accept  = in.accept;
     const bool back    = in.back || (phoneOwnsF6 && k.JustPressed(modbus::GetPhoneKey()));
     const bool delKey  = in.del;
 
@@ -498,7 +495,7 @@ void HandleMenuInput() {
         g_insCursor = std::clamp(g_insCursor, 0, static_cast<int>(wreckedSlots.size()) - 1);
         if (ui::ListInput().ApplyToCursor(g_insCursor, static_cast<int>(wreckedSlots.size()), in)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
-        } else if (accept) {
+        } else if (in.accept) {
             g_pendingSlot       = wreckedSlots[g_insCursor];
             g_confirmCursor     = 0;
             g_restoreReturnMode = MenuMode::InsuranceList;
@@ -525,7 +522,7 @@ void HandleMenuInput() {
                 g_menuMode      = MenuMode::ConfirmDelete;
                 sa::PlayFrontendSound(sa::SFX_SELECT);
             }
-        } else if (accept) {
+        } else if (in.accept) {
             int slotIdx = g_page * mod::VEHICLES_PER_PAGE + g_rowInPage;
             if (slotIdx >= maxVeh || !garage::Slots()[slotIdx].occupied) {
                 sa::PlayFrontendSound(sa::SFX_ERROR);
@@ -562,13 +559,12 @@ void HandleMenuInput() {
             ? g_restoreReturnMode
             : MenuMode::VehicleList;
 
-        if (up || down) {
-            g_confirmCursor = 1 - g_confirmCursor;
+        if (ui::ListInput().ApplyToCursor(g_confirmCursor, 2, in)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
         } else if (back) {
             g_menuMode = returnScreen;
             sa::PlayFrontendSound(sa::SFX_BACK);
-        } else if (accept) {
+        } else if (in.accept) {
             if (g_confirmCursor == 1) {
                 g_menuMode = returnScreen;
                 sa::PlayFrontendSound(sa::SFX_BACK);

@@ -703,6 +703,15 @@ void __cdecl HookedPrintRadioName(float x, float y, const char* text) {
     if (g_origPrintRadioName) g_origPrintRadioName(x, y, text);
 }
 
+bool VehicleHasRadio(sa::CPed* ped) {
+    if (!sa::IsPedValid(ped) || !ped->IsInVehicle()) return false;
+    auto* veh = reinterpret_cast<sa::CVehicle*>(ped->GetVehiclePtr());
+    if (!veh) return false;
+    // Bicycles (BMX, Mountain Bike, Bike) have NO car radio!
+    if (veh->GetSubClass() == sa::VEHICLE_BMX) return false;
+    return true;
+}
+
 // Pre-Scripts input tick (0x0053BFC7): runs BEFORE GTA SA's vehicle radio & camera consume Mouse Wheel / R / F5!
 void TickRadioWheelInput() {
     auto* bus = modbus::GetBus();
@@ -714,7 +723,7 @@ void TickRadioWheelInput() {
     }
 
     sa::CPed* ped = sa::FindPlayerPed(0);
-    const bool canUse = sa::IsPedValid(ped) && ped->IsInVehicle() &&
+    const bool canUse = VehicleHasRadio(ped) &&
                         !sa::IsPauseMenuActive() && !sa::IsCutsceneRunning() &&
                         !modbus::IsAnyModalMenuOpen() &&
                         integrations::sacoop::IsGameWindowFocused() &&
@@ -727,11 +736,16 @@ void TickRadioWheelInput() {
     }
 
     const uint32_t nowMs = GetTickCount();
+    auto* inApi = modbus::GetInput();
     const int vk = (bus->radioWheelKey > 0 && bus->radioWheelKey < 255) ? bus->radioWheelKey : 'R';
-    const bool keyDown  = (GetAsyncKeyState(vk) & 0x8000) != 0;
+    const bool keyDown  = (inApi && inApi->isReady)
+        ? inApi->isDown(static_cast<uint16_t>(input::GameAction::Veh_RadioWheel))
+        : ((GetAsyncKeyState(vk) & 0x8000) != 0);
     const bool keyJust  = keyDown && !g_radioKeyWasDown;
     const bool keyRel   = !keyDown && g_radioKeyWasDown;
-    const bool f5Down   = (GetAsyncKeyState(VK_F5) & 0x8000) != 0;
+    const bool f5Down   = (inApi && inApi->isReady)
+        ? inApi->isDown(static_cast<uint16_t>(input::GameAction::Veh_UserTrackSkip))
+        : ((GetAsyncKeyState(VK_F5) & 0x8000) != 0);
     const bool f5Just   = f5Down && !g_radioF5WasDown;
     g_radioKeyWasDown   = keyDown;
     g_radioF5WasDown    = f5Down;
@@ -873,7 +887,7 @@ void RenderRadioWheelHud(sa::CPed* ped, float sw, float sh, float xScale, float 
     if (!api) return;
     const uint32_t nowMs = GetTickCount();
 
-    if (g_radioMode != RadioWheelMode::Closed && sa::IsPedValid(ped) && ped->IsInVehicle()) {
+    if (g_radioMode != RadioWheelMode::Closed && VehicleHasRadio(ped)) {
         EnsureRadioIconsLoaded();
         const int8_t activeId = GetCurrentRadioStationId();
         ui::RadialWheel rw;
@@ -1008,6 +1022,8 @@ void __cdecl HookedDrawRadarMask() {
 
 void RenderRadarFramePreBlips() {
     if (!ShouldUseImGuiHud()) return;
+    // When Dear ImGui host is ready, RadarOverlayImGui renders crisp anti-aliased radar frame & detached vitals!
+    if (modbus::GetImGui() != nullptr) return;
     if (!sa::hud_raw::IsHudVisible() || sa::hud_raw::IsRadarDisabled() ||
         sa::IsPauseMenuActive() || sa::IsCutsceneRunning() ||
         sa::camera::GetFadeAlpha() >= 140.0f)
@@ -1085,24 +1101,134 @@ void __fastcall HookedRadarDisc2(void* s, void*, const sa::CRect& r, const sa::C
 void __fastcall HookedRadarDisc3(void* s, void*, const sa::CRect& r, const sa::CRGBA& c) { HandleRadarDiscSprite(g_origRadarDisc3, s, r, c, false); }
 void __fastcall HookedRadarDisc4(void* s, void*, const sa::CRect& r, const sa::CRGBA& c) { HandleRadarDiscSprite(g_origRadarDisc4, s, r, c, true); }
 
-// Clamps distant minimap blips to the 4 rectangular borders of our modern radar container instead of a circle!
+// Clamps distant minimap blips strictly INSIDE our modern radar container (0.84x margin -> zero border/HP overlap!)
 float __cdecl HookedLimitRadarPoint(float* pt) {
     if (!pt) return 0.0f;
     const bool isFullMap = (*reinterpret_cast<const uint8_t*>(0x00BA67A1) != 0);
     const auto* bus = modbus::GetBus();
     const bool isCircle = (bus && bus->theme.radarShape != 0);
-    if (!isFullMap && ShouldUseImGuiHud() && !isCircle) {
+    if (!isFullMap && ShouldUseImGuiHud()) {
         float x = pt[0];
         float y = pt[1];
         float dist = std::sqrt(x * x + y * y);
-        float m = std::max(std::fabs(x), std::fabs(y));
-        if (m > 1.0f) {
-            pt[0] = x / m;
-            pt[1] = y / m;
+        if (!isCircle) {
+            constexpr float kSquareLimit = 0.84f;
+            float m = std::max(std::fabs(x), std::fabs(y));
+            if (m > kSquareLimit) {
+                pt[0] = (x / m) * kSquareLimit;
+                pt[1] = (y / m) * kSquareLimit;
+            }
+            return dist;
+        } else {
+            constexpr float kCircleLimit = 0.88f;
+            if (dist > kCircleLimit) {
+                pt[0] = (x / dist) * kCircleLimit;
+                pt[1] = (y / dist) * kCircleLimit;
+            }
+            return dist;
         }
-        return dist;
     }
     return g_origLimitRadarPoint ? g_origLimitRadarPoint(pt) : 0.0f;
+}
+
+struct ActiveStatToast {
+    uint16_t    statId     = 0;
+    std::string labelUtf8;
+    bool        isIncrease = true;
+    float       alpha      = 1.0f;
+    uint32_t    lastSeenMs = 0;
+};
+ActiveStatToast g_statToast{};
+
+inline bool IsVanillaStatBoxActive() {
+    const uint16_t statId = *reinterpret_cast<const uint16_t*>(0x00BAA470); // CHud::m_nHelpMessageStatId
+    const int32_t  state  = *reinterpret_cast<const int32_t*>(0x00BAA474);  // CHud::m_nHelpMessageState
+    return (statId != 0u && state != 0);
+}
+
+void RenderStatUpdateToast(float sw, float sh, float xScale, float sy) {
+    if (!IsVanillaStatBoxActive()) return;
+    const uint32_t nowMs = GetTickCount();
+    if (g_statToast.labelUtf8.empty() || (nowMs - g_statToast.lastSeenMs) > 300u) return;
+
+    auto* api = modbus::GetImGui();
+    if (!api) return;
+
+    const auto& th = ui::Theme();
+    const float a  = std::clamp(g_statToast.alpha, 0.05f, 1.0f);
+
+    const uint16_t rawMax = *reinterpret_cast<const uint16_t*>(0x00BAA46C); // CHud::m_nHelpMessageMaxStatValue
+    const float    maxVal = (rawMax >= 10u) ? static_cast<float>(rawMax) : 1000.0f;
+    const float    delta  = std::fabs(*reinterpret_cast<const float*>(0x00BAA468)); // CHud::m_fHelpMessageStatUpdateValue
+    using FnGetStatValue  = float(__cdecl*)(uint16_t);
+    const float    curVal = reinterpret_cast<FnGetStatValue>(0x00558E40)(g_statToast.statId);
+
+    const float curFrac  = std::clamp(curVal / maxVal, 0.0f, 1.0f);
+    const float prevVal  = g_statToast.isIncrease ? (curVal - delta) : (curVal + delta);
+    const float prevFrac = std::clamp(prevVal / maxVal, 0.0f, 1.0f);
+
+    const sa::CRGBA accent = g_statToast.isIncrease ? th.textSuccess : th.textDanger;
+    const float px      = std::floor(18.0f * xScale);
+    const float py      = std::floor(16.0f * sy);
+    const float pw      = std::ceil(std::clamp(182.0f * xScale, 220.0f, 320.0f));
+    const float accentW = std::max(3.0f, 2.2f * xScale);
+    const float padX    = 10.0f;
+    const float hdrH    = std::ceil(std::clamp(14.5f * sy, 22.0f, 32.0f));
+    const float fontPx  = std::clamp(14.0f * sy * 0.56f, 13.0f, 18.0f);
+    const float barH    = std::ceil(std::clamp(6.0f * sy * 0.55f, 5.0f, 8.0f));
+    const float bodyH   = fontPx + barH + 22.0f;
+    const float boxH    = hdrH + bodyH;
+
+    ui::prim::SetLayer(modbus::UiLayer::HelpToast);
+
+    // 1. Unified FramedPanel (draws body now, strokes single crisp rounded border LAST!)
+    ui::prim::FramedPanel card(px, py, pw, boxH,
+                               ui::WithAlpha(th.bgBody, a),
+                               ui::WithAlpha(th.borderSubtle, a),
+                               th.borderThickness * xScale, th.borderThickness * sy);
+
+    // 2. Clean Header ("ХАРАКТЕРИСТИКА" / "STAT UPDATED" + green '+' or red '-' badge)
+    const std::string hdrTitle  = ui::Loc("ХАРАКТЕРИСТИКА", "STAT UPDATED");
+    const std::string signBadge = g_statToast.isIncrease ? "+" : "-";
+    ui::widget::Header(px + accentW, py, pw - accentW, hdrH, padX,
+                       hdrTitle, signBadge,
+                       th.fontSubX * 1.02f * xScale, th.fontSubY * 1.02f * sy,
+                       th.fontSubX * 1.10f * xScale, th.fontSubY * 1.10f * sy,
+                       xScale, sy,
+                       ui::WithAlpha(th.bgHeader, a),
+                       ui::WithAlpha(th.divider, a),
+                       ui::WithAlpha(accent, a),
+                       ui::WithAlpha(accent, a),
+                       true, 0.16f);
+
+    // 3. Semantic left accent bar
+    ui::prim::AccentStrip(px + 1.0f, py + 1.0f, accentW, std::max(1.0f, boxH - 2.0f), ui::WithAlpha(accent, a));
+
+    // 4. Stat Name + Percentage + Sleek Animated ProgressBar with gain/loss highlight
+    const float innerX = px + accentW + padX;
+    const float innerW = std::max(40.0f, pw - accentW - padX * 2.0f);
+    const float rowY   = py + hdrH + 7.0f;
+
+    char pctBuf[16];
+    std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", static_cast<int>(std::round(curFrac * 100.0f)));
+
+    api->drawText(innerX, rowY, innerW * 0.74f, g_statToast.labelUtf8.c_str(),
+                  static_cast<uint8_t>(modbus::FontRole::Bold), fontPx, 1,
+                  ui::prim::PackRgba(ui::WithAlpha(th.textSelected, a)), true);
+    api->drawText(innerX + innerW, rowY, innerW * 0.24f, pctBuf,
+                  static_cast<uint8_t>(modbus::FontRole::Mono), fontPx * 0.96f, 2,
+                  ui::prim::PackRgba(ui::WithAlpha(accent, a)), true);
+
+    const float barY = rowY + fontPx + 7.0f;
+    ui::widget::ProgressBarProps bp{};
+    bp.curFrac  = curFrac;
+    bp.prevFrac = prevFrac;
+    bp.trackCol = ui::WithAlpha(th.barTrack, a);
+    bp.fillCol  = ui::WithAlpha(th.barFill, a);
+    bp.gainCol  = ui::WithAlpha(th.barGain, a);
+    bp.lossCol  = ui::WithAlpha(th.barLoss, a);
+    bp.bonusCol = ui::WithAlpha(th.barBonus, a);
+    ui::widget::ProgressBar(innerX, barY, innerW, barH, bp);
 }
 
 // ============================================================================
@@ -1141,6 +1267,21 @@ void RenderModernPlayerHud() {
     const bool  showBreath = inWtr || (brF < 0.98f);
     const bool  lowHp = (hpF < 0.25f);
     const uint8_t pulse = lowHp ? static_cast<uint8_t>(185 + 65 * std::sin(static_cast<float>(GetTickCount()) * 0.014f)) : 255;
+
+    // 0. Dear ImGui Radar Frame, Distinct Theme Decorations & Detached Vitals Strip
+    if (!sa::hud_raw::IsRadarDisabled()) {
+        float rl = 0, rt = 0, rr = 0, rb = 0;
+        GetRadarScreenRect(rl, rt, rr, rb);
+        const float rw = rr - rl;
+        const float rh = rb - rt;
+        if (rw >= 32.0f && rh >= 32.0f) {
+            const bool isCircle        = (th.radarShape != 0);
+            const bool hideRadarVitals = vitalsTop || isClassic;
+            ui::widget::RadarOverlayImGui(rl, rt, rw, rh, isCircle,
+                                          hpF, armF, brF, showBreath,
+                                          !hideRadarVitals, lowHp, pulse, sy);
+        }
+    }
 
     // --- Top-Right Status Cluster (100% Dear ImGui, Frameless Minimalist GTA V/VI OR Classic GTA SA Layout) ---
     const float marginX = std::floor(20.0f * xScale);
@@ -1408,6 +1549,8 @@ void RenderModernPlayerHud() {
 
     // GTA 5 Radio Wheel (Hold/Tap R, F5, or Mouse Wheel in vehicle) + Modern Radio Quick-Switch Pill
     RenderRadioWheelHud(ped, sw, sh, xScale, sy);
+    // Unified top-left Stat Update notification card (Fat / Muscle / Stamina / Respect / Skills)
+    RenderStatUpdateToast(sw, sh, xScale, sy);
 }
 
 void __cdecl HookedDrawPlayerInfo() {
@@ -1457,38 +1600,60 @@ void __cdecl HookedDrawMissionTimers() {
 
     api->setLayer(static_cast<int32_t>(modbus::UiLayer::HudBase));
 
-    const float cardW   = std::ceil(std::clamp(138.0f * xScale * 0.78f, 165.0f, 255.0f));
-    const float marginX = std::floor(20.0f * xScale);
-    const float x0      = std::floor(sw - marginX - cardW);
-    const bool  hasStars = (sa::wanted::GetLevel(0) > 0);
-    float       y0      = (th.hudStyle != 0)
-        ? ((hasStars ? 168.0f : 140.0f) * sy)
-        : (((th.vitalsLayout != 0 ? 156.0f : 110.0f) + (hasStars ? 26.0f : 0.0f)) * sy);
-    const float padX    = 10.0f;
-    const float fontPx  = std::clamp(14.0f * sy * 0.56f, 13.0f, 19.0f);
+    // Capitalize first letter (ASCII + UTF-8 Cyrillic а..я / ё) so gym/mission labels look crisp
+    auto capitalizeFirst = [](std::string s) -> std::string {
+        if (s.empty()) return s;
+        unsigned char c0 = static_cast<unsigned char>(s[0]);
+        if (c0 >= 'a' && c0 <= 'z') {
+            s[0] = static_cast<char>(c0 - 'a' + 'A');
+        } else if (s.size() >= 2) {
+            unsigned char c1 = static_cast<unsigned char>(s[1]);
+            if (c0 == 0xD0u && c1 >= 0xB0u && c1 <= 0xBFu) {
+                s[1] = static_cast<char>(c1 - 0x20u); // а..п -> А..П
+            } else if (c0 == 0xD1u && c1 >= 0x80u && c1 <= 0x8Fu) {
+                s[0] = static_cast<char>(0xD0u);
+                s[1] = static_cast<char>(c1 + 0x20u); // р..я -> Р..Я
+            } else if (c0 == 0xD1u && c1 == 0x91u) {
+                s[0] = static_cast<char>(0xD0u);
+                s[1] = static_cast<char>(0x81u);      // ё -> Ё
+            }
+        }
+        return s;
+    };
 
-    // 1. Main Countdown Clock
+    // Frameless Modern HUD Layout (matches top-right $Cash / Clock aesthetic — crisp typography + icons, zero heavy boxes!)
+    const float colW     = std::ceil(std::clamp(136.0f * xScale * 0.78f, 160.0f, 240.0f));
+    const float marginX  = std::floor(20.0f * xScale);
+    const float rx       = std::floor(sw - marginX);
+    const float x0       = rx - colW;
+    const bool  hasStars = (sa::wanted::GetLevel(0) > 0);
+    float       y0       = (th.hudStyle != 0)
+        ? ((hasStars ? 168.0f : 140.0f) * sy)
+        : (((th.vitalsLayout != 0 ? 156.0f : 112.0f) + (hasStars ? 28.0f : 0.0f)) * sy);
+    const float fontPx   = std::clamp(15.0f * sy * 0.56f, 14.0f, 20.0f);
+
+    // 1. Main Countdown Clock (frameless icon + label + bold mono timer)
     if (ot->m_Clock.m_bEnabled) {
         std::string label;
         if (ot->m_Clock.m_szDescriptionTextKey[0]) {
             char k[12] = {};
             std::memcpy(k, ot->m_Clock.m_szDescriptionTextKey, 10);
-            label = DecodeGxt(sa::TextGet(k));
+            label = capitalizeFirst(DecodeGxt(sa::TextGet(k)));
         }
-        if (label.empty()) label = LocUtf8("ВРЕМЯ", "TIME");
+        if (label.empty()) label = LocUtf8("Время", "Time");
         std::string val = DecodeGxt(ot->m_Clock.m_szDisplayedText);
 
-        const float rowH = fontPx + 14.0f;
-        ui::widget::HudSurface(x0, y0, cardW, rowH, 1.0f, true);
-        api->drawRect(x0, y0, 3.0f, rowH, ui::prim::PackRgba(th.textWarning), 2.0f);
-        api->drawText(x0 + padX + 2.0f, y0 + (rowH - fontPx) * 0.48f, cardW * 0.55f, label.c_str(),
-                      static_cast<uint8_t>(modbus::FontRole::Bold), fontPx * 0.92f, 1, ui::prim::PackRgba(th.textNormal), true);
-        api->drawText(x0 + cardW - padX, y0 + (rowH - fontPx) * 0.45f, cardW * 0.42f, val.c_str(),
-                      static_cast<uint8_t>(modbus::FontRole::Mono), fontPx * 1.06f, 2, ui::prim::PackRgba(th.textSelected), true);
-        y0 += rowH + 6.0f;
+        const float iconSz = fontPx * 0.92f;
+        api->drawVectorIcon(static_cast<uint8_t>(modbus::VectorIcon::Clock),
+                            x0 + iconSz * 0.5f, y0 + fontPx * 0.52f, iconSz, ui::prim::PackRgba(th.textWarning));
+        api->drawText(x0 + iconSz + 6.0f, y0 + 1.0f, colW * 0.52f, label.c_str(),
+                      static_cast<uint8_t>(modbus::FontRole::Bold), fontPx * 0.92f, 1, ui::prim::PackRgba(th.textCol), true);
+        api->drawText(rx, y0, colW * 0.44f, val.c_str(),
+                      static_cast<uint8_t>(modbus::FontRole::Mono), fontPx * 1.08f, 2, ui::prim::PackRgba(th.textWarning), true);
+        y0 += fontPx + 16.0f;
     }
 
-    // 2. Up to 4 Mission Counters / Progress Bars
+    // 2. Up to 4 Mission / Gym Counters & Progress Bars (frameless text + sleek floating bar, airy vertical rhythm!)
     for (int i = 0; i < 4; ++i) {
         const auto& c = ot->m_aCounters[i];
         if (!c.m_bEnabled) continue;
@@ -1497,47 +1662,40 @@ void __cdecl HookedDrawMissionTimers() {
         if (c.m_szDescriptionTextKey[0]) {
             char k[12] = {};
             std::memcpy(k, c.m_szDescriptionTextKey, 10);
-            label = DecodeGxt(sa::TextGet(k));
+            label = capitalizeFirst(DecodeGxt(sa::TextGet(k)));
         }
 
         if (c.m_nType == 1) {
-            // Progress Bar counter (e.g. Damage / Health / Progress 0..100)
             int32_t rawVal = 0;
             if (c.m_nVarId < 0x30D40u) {
                 rawVal = *reinterpret_cast<const int32_t*>(0x00A49960 + c.m_nVarId);
             }
             float frac = std::clamp(static_cast<float>(rawVal) / 100.0f, 0.0f, 1.0f);
-            const float rowH = fontPx + 22.0f;
-            ui::widget::HudSurface(x0, y0, cardW, rowH, 1.0f, true);
 
             char pctBuf[16];
             std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", static_cast<int>(std::round(frac * 100.0f)));
-            api->drawText(x0 + padX, y0 + 5.0f, cardW * 0.68f, label.c_str(),
-                          static_cast<uint8_t>(modbus::FontRole::Bold), fontPx * 0.90f, 1, ui::prim::PackRgba(th.textNormal), true);
-            api->drawText(x0 + cardW - padX, y0 + 5.0f, cardW * 0.28f, pctBuf,
-                          static_cast<uint8_t>(modbus::FontRole::Mono), fontPx * 0.90f, 2, ui::prim::PackRgba(th.textSelected), true);
+            api->drawText(x0, y0, colW * 0.70f, label.c_str(),
+                          static_cast<uint8_t>(modbus::FontRole::Bold), fontPx * 0.92f, 1, ui::prim::PackRgba(th.textCol), true);
+            api->drawText(rx, y0, colW * 0.28f, pctBuf,
+                          static_cast<uint8_t>(modbus::FontRole::Mono), fontPx * 0.96f, 2, ui::prim::PackRgba(th.textSelected), true);
 
-            const float bx = x0 + padX;
-            const float bw = cardW - padX * 2.0f;
-            const float by = y0 + rowH - 10.0f;
-            api->drawRect(bx, by, bw, 5.5f, ui::prim::PackRgba(th.barTrack), 2.0f);
+            const float barH = 5.0f;
+            const float by   = y0 + fontPx + 7.0f;
+            api->drawRect(x0, by, colW, barH, 0x06070B96u, 2.5f);
             uint32_t barCol = (c.m_nColourId == 1) ? ui::prim::PackRgba(th.textDanger)
                             : (c.m_nColourId == 0) ? ui::prim::PackRgba(th.textSuccess)
-                                                   : ui::prim::PackRgba(th.textInfo);
+                                                   : ui::prim::PackRgba(th.accentStrip);
             if (frac > 0.005f) {
-                api->drawRect(bx, by, bw * frac, 5.5f, barCol, 2.0f);
+                api->drawRect(x0, by, colW * frac, barH, barCol, 2.5f);
             }
-            y0 += rowH + 6.0f;
+            y0 += fontPx + barH + 22.0f;
         } else {
-            // Numeric Counter (Type 0 or Type 2 "X / Y")
             std::string val = DecodeGxt(c.m_szDisplayedText);
-            const float rowH = fontPx + 14.0f;
-            ui::widget::HudSurface(x0, y0, cardW, rowH, 1.0f, true);
-            api->drawText(x0 + padX, y0 + (rowH - fontPx) * 0.48f, cardW * 0.58f, label.c_str(),
-                          static_cast<uint8_t>(modbus::FontRole::Bold), fontPx * 0.92f, 1, ui::prim::PackRgba(th.textNormal), true);
-            api->drawText(x0 + cardW - padX, y0 + (rowH - fontPx) * 0.45f, cardW * 0.38f, val.c_str(),
-                          static_cast<uint8_t>(modbus::FontRole::Mono), fontPx * 1.02f, 2, ui::prim::PackRgba(th.textSelected), true);
-            y0 += rowH + 6.0f;
+            api->drawText(x0, y0 + 1.0f, colW * 0.62f, label.c_str(),
+                          static_cast<uint8_t>(modbus::FontRole::Bold), fontPx * 0.92f, 1, ui::prim::PackRgba(th.textCol), true);
+            api->drawText(rx, y0, colW * 0.36f, val.c_str(),
+                          static_cast<uint8_t>(modbus::FontRole::Mono), fontPx * 1.04f, 2, ui::prim::PackRgba(th.textSelected), true);
+            y0 += fontPx + 15.0f;
         }
     }
 }
@@ -1925,6 +2083,21 @@ void __cdecl HookedGlobalPrintString(float x, float y, const char* text) {
     std::string utf8 = ui::DecodeText(text);
     if (utf8.empty()) return;
 
+    // Intercept vanilla GTA SA top-left Stat Change box ("Fat", "+", "-") -> rendered as ONE unified UI Kit Toast Card!
+    if (IsVanillaStatBoxActive() && x < sw * 0.48f && y < sh * 0.25f) {
+        g_statToast.statId     = *reinterpret_cast<const uint16_t*>(0x00BAA470);
+        g_statToast.lastSeenMs = GetTickCount();
+        g_statToast.alpha      = std::clamp(static_cast<float>(rawCol.a) / 200.0f, 0.05f, 1.0f);
+        if (utf8 == "+") {
+            g_statToast.isIncrease = true;
+        } else if (utf8 == "-") {
+            g_statToast.isIncrease = false;
+        } else {
+            g_statToast.labelUtf8 = utf8;
+        }
+        return;
+    }
+
     const uint8_t align = bCentre ? 0 : (bRight ? 2 : 1);
     const float fontPx  = std::clamp(scaleY * 14.2f, 11.5f, 42.0f);
     const uint8_t role  = (style == 0 || style == 3)
@@ -1956,14 +2129,20 @@ void __cdecl HookedGlobalPrintString(float x, float y, const char* text) {
 
     api->setLayer(static_cast<int32_t>(modbus::UiLayer::Subtitles));
 
-    // If caller enabled CFont background box, upgrade it automatically into a sleek themed UI Kit Panel!
-    if (bBg && rawBg.a > 0 && api->measureWrappedBounds) {
+    // If caller enabled CFont background box, upgrade it cleanly (skip bloated boxes on stat-bar '+' / '-' tokens!)
+    const bool isStatSign = (utf8 == "+" || utf8 == "-");
+    if (isStatSign) {
+        drawCol = (utf8 == "+")
+            ? sa::CRGBA{th.textSuccess.r, th.textSuccess.g, th.textSuccess.b, rawCol.a}
+            : sa::CRGBA{th.textDanger.r,  th.textDanger.g,  th.textDanger.b,  rawCol.a};
+    } else if (bBg && rawBg.a > 0 && api->measureWrappedBounds) {
         float measW = 0.0f, measH = 0.0f;
         api->measureWrappedBounds(maxW, utf8.c_str(), role, fontPx, 0.0f, &measW, &measH);
-        const float padX = 10.0f;
-        const float padY = 7.0f;
-        const float cardW = std::min(maxW, std::max(44.0f, measW)) + padX * 2.0f;
-        const float cardH = std::max(fontPx + 4.0f, measH) + padY * 2.0f;
+        const bool isCompactLabel = (utf8.find("~n~") == std::string::npos && utf8.find('\n') == std::string::npos && measW < 120.0f);
+        const float padX  = isCompactLabel ? 7.0f : 10.0f;
+        const float padY  = isCompactLabel ? 4.0f : 7.0f;
+        const float cardW = std::min(maxW, std::max(16.0f, measW)) + padX * 2.0f;
+        const float cardH = std::max(fontPx + 2.0f, measH) + padY * 2.0f;
         float cardX = boxX - padX;
         if (align == 0)      cardX = x - cardW * 0.5f;
         else if (align == 2) cardX = x - cardW + padX;
@@ -2009,6 +2188,11 @@ bool __cdecl TryInterceptDrawRect(const sa::CRect& rect, const sa::CRGBA& color)
     const bool isRadarBox       = IsRectInsideRadarArea(x, y, w, h);
     if (isFullScreenFade || isLetterboxBar || isRadarBox) {
         return false;
+    }
+
+    // Suppress raw vanilla stat-box progress bar rectangles (replaced by unified RenderStatUpdateToast card!)
+    if (IsVanillaStatBoxActive() && x < sw * 0.48f && y < sh * 0.25f) {
+        return true;
     }
 
     ui::SyncFromSharedBus();
@@ -2060,6 +2244,11 @@ bool TryInterceptDrawRect4(const sa::CRect& rect,
     const bool isRadarBox       = IsRectInsideRadarArea(x, y, w, h);
     if (isFullScreenFade || isLetterboxBar || isRadarBox) {
         return false;
+    }
+
+    // Suppress raw vanilla stat-box progress bar rectangles (replaced by unified RenderStatUpdateToast card!)
+    if (IsVanillaStatBoxActive() && x < sw * 0.48f && y < sh * 0.25f) {
+        return true;
     }
 
     ui::SyncFromSharedBus();

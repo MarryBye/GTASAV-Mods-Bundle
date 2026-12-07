@@ -485,8 +485,23 @@ void SyncBusState() {
         b->progressionIsMenuOpen = &IsUnlocksMenuOpen;
         b->progressionOpenMenu   = &OpenUnlocksMenu;
         b->progressionPulseHud   = &PulseHudBar;
+        b->progressionSetMaxRank = &SetMaxRank;
     }
     UpdatePhoneAddonBadge();
+}
+
+void SetMaxRank() {
+    auto& st = Store();
+    const int maxXp = prog_rules::TotalXpForRank(prog_rules::MAX_RANK);
+    if (st.totalXp < maxXp) {
+        st.totalXp = maxXp;
+        auto pr = st.GetProgress();
+        g_displayXp   = static_cast<float>(pr.totalXp);
+        g_settledXp   = static_cast<float>(pr.totalXp);
+        g_displayRank = pr.rank;
+        SyncBusState();
+        modlog::Info("[Prog] SetMaxRank applied (Rank %d, XP=%d).", pr.rank, pr.totalXp);
+    }
 }
 
 void OnWorldEntered(bool loadedSaveThisBoot) {

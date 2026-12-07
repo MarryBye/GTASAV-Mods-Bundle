@@ -301,7 +301,7 @@ void RenderAttachmentsAndLaser() {
         const sa::CMatrix* ltm = &ltms[hand];
         rwGuard.Configure3DUnlit(true, true, false);
 
-        if (wcfg::Get().enable3DAttachments) {
+        if (wcfg::Get().enable3DAttachments && def->hasVisualMount) {
             static MeshBuilder mb;
             mb.Clear();
 

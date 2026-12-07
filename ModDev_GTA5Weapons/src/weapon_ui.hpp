@@ -15,7 +15,7 @@ inline void RenderWeaponStatsCard(const wdata::WeaponDef* def,
                                   float rightMargin640 = 18.0f,
                                   float bottomMargin448 = 18.0f)
 {
-    if (!def || def->category == wdata::WeaponCategory::Melee) return;
+    if (!def || !def->usesAmmo) return;
 
     const int curClipTotal  = cur.clipSize     + cur.clipSkillBonus;
     const int prevClipTotal = preview.clipSize + preview.clipSkillBonus;
@@ -23,7 +23,7 @@ inline void RenderWeaponStatsCard(const wdata::WeaponDef* def,
     const std::string mUnit = ui::Loc("м", "m");
 
     ui::StatsCard card;
-    card.SetTitle(ui::Loc("ХАРАКТЕРИСТИКИ", "STATS"), ui::Loc(def->nameRus, def->nameEng))
+    card.SetTitle(ui::Loc("ХАРАКТЕРИСТИКИ", "STATS"), ui::Loc(def->nameRus.c_str(), def->nameEng.c_str()))
         .SetAnchor(true, width640, rightMargin640, bottomMargin448)
         .SetNote(noteGame)
         .AddBar(ui::Loc("Урон",      "Damage"),   cur.damage,   preview.damage,   120,     "",    -1, preview.damageSkillBonus,   preview.damageSkillPct)

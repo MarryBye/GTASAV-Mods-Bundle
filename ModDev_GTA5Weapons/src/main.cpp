@@ -23,12 +23,19 @@ namespace {
 
 bool __cdecl BusIsWeaponsUiOpen() { return ammu::IsShopActive() || wheel::IsHoldWheelOpen(); }
 bool __cdecl BusIsAmmuClaimed()   { return ammu::ShouldClaimAmmuPanel(); }
+void __cdecl BusOpenAmmu()        { ammu::OpenDirectShop(); }
+void __cdecl BusSetWheelMode(uint8_t mode) {
+    wcfg::SetWheelTriggerMode(mode, true);
+    if (auto* b = modbus::GetBus()) {
+        b->weaponWheelTriggerMode = wcfg::Get().wheelTriggerMode;
+    }
+}
 
 int __cdecl BusGetOwnedWeaponCount() {
     sa::CPed* ped = sa::FindPlayerPed(0);
     int own = 0;
-    for (size_t i = 0; i < wdata::kWeaponCount; ++i) {
-        if (wdata::kWeapons[i].soldInShop && wstore::Store().PlayerHasWeaponOrOwned(ped, wdata::kWeapons[i].id)) {
+    for (const auto& w : wdata::AllWeapons()) {
+        if (w.soldInShop && wstore::Store().PlayerHasWeaponOrOwned(ped, w.id)) {
             ++own;
         }
     }
@@ -181,7 +188,10 @@ void Init(HMODULE hModule) {
     waudio::InstallHooks();
 
     if (auto* b = modbus::GetBus()) {
-        b->weaponsInstalled     = true;
+        b->weaponsInstalled       = true;
+        b->weaponWheelTriggerMode = wcfg::Get().wheelTriggerMode;
+        b->weaponsSetWheelMode    = &BusSetWheelMode;
+        b->weaponsOpenAmmu        = &BusOpenAmmu;
         b->weaponsIsAnyMenuOpen = &BusIsWeaponsUiOpen;
         b->weaponsGetOwnedCount = &BusGetOwnedWeaponCount;
         b->weaponsGetSummary    = &BusGetArsenalSummary;

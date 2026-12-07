@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <vector>
 #include "garage_config.hpp"
+#include "integrations/limit_adjusters.hpp"
+#include "integrations/modloader.hpp"
 #include "log.hpp"
 #include "sa_sdk.hpp"
 #include "ui_kit.hpp"
@@ -41,10 +43,11 @@ struct ModPartInfo {
 
 struct ModDatabase {
     bool loaded = false;
-    std::unordered_map<std::string, int16_t>     nameToModId;
-    std::unordered_map<int16_t, ModPartInfo>     modById;
-    std::unordered_map<int32_t, std::string>     vehIdToName;
+    std::unordered_map<std::string, int16_t>              nameToModId;
+    std::unordered_map<int16_t, ModPartInfo>              modById;
+    std::unordered_map<int32_t, std::string>              vehIdToName;
     std::unordered_map<std::string, std::vector<int16_t>> vehNameToMods;
+    std::vector<int16_t>                                  allWheelIds;
 };
 
 inline ModDatabase& DB() {
@@ -78,40 +81,186 @@ inline ModCat ClassifyPart(const std::string& n, int16_t id) {
     return ModCat::Other;
 }
 
+inline void ParseVehModsIdeFile(const std::string& path, ModDatabase& db, int32_t maxModelId) {
+    std::ifstream f(path);
+    if (!f.is_open()) return;
+    std::string line;
+    bool inObjs = false;
+    bool inCars = false;
+    while (std::getline(f, line)) {
+        std::string t = ToLowerTrim(line);
+        if (t.empty() || t[0] == '#') continue;
+        if (t == "objs") { inObjs = true; inCars = false; continue; }
+        if (t == "cars") { inCars = true; inObjs = false; continue; }
+        if (t == "end")  { inObjs = false; inCars = false; continue; }
+        if (!inObjs && !inCars) continue;
+        std::stringstream ss(t);
+        std::string sId, sName;
+        if (std::getline(ss, sId, ',') && std::getline(ss, sName, ',')) {
+            int id = std::atoi(sId.c_str());
+            sName = ToLowerTrim(sName);
+            if (inObjs && id >= 1000 && id < maxModelId && id <= 32767 && !sName.empty()) {
+                ModPartInfo info;
+                info.modelId = static_cast<int16_t>(id);
+                info.rawName = sName;
+                info.cat     = ClassifyPart(sName, info.modelId);
+                info.price   = (info.cat == ModCat::Wheels) ? 1000 : 650;
+                db.nameToModId[sName] = info.modelId;
+                db.modById[info.modelId] = info;
+            } else if (inCars && id >= 400 && id < maxModelId && !sName.empty()) {
+                db.vehIdToName[id] = sName;
+            }
+        }
+    }
+}
+
+inline void ParseShoppingDatFile(const std::string& path, ModDatabase& db) {
+    std::ifstream f(path);
+    if (!f.is_open()) return;
+    std::string line;
+    bool inCarMods = false;
+    while (std::getline(f, line)) {
+        std::string trimmed = line;
+        size_t hash = trimmed.find('#');
+        if (hash != std::string::npos) trimmed = trimmed.substr(0, hash);
+        std::string low = ToLowerTrim(trimmed);
+        if (low.empty()) continue;
+        if (low == "section carmods") { inCarMods = true; continue; }
+        if (inCarMods && low == "end") { inCarMods = false; break; }
+        if (!inCarMods) continue;
+
+        std::stringstream ss(trimmed);
+        std::string name, nametag, s1, v1, s2, v2;
+        int price = 500;
+        if (ss >> name >> nametag >> s1 >> v1 >> s2 >> v2 >> price) {
+            std::string lname = ToLowerTrim(name);
+            auto it = db.nameToModId.find(lname);
+            if (it != db.nameToModId.end()) {
+                auto& info = db.modById[it->second];
+                info.gxtKey = nametag;
+                if (price > 0) info.price = price;
+            }
+        }
+    }
+}
+
+inline void ParseCarModsDatFile(const std::string& path, ModDatabase& db) {
+    std::ifstream f(path);
+    if (!f.is_open()) return;
+    std::string line;
+    bool inMods = false;
+    while (std::getline(f, line)) {
+        std::string t = ToLowerTrim(line);
+        if (t.empty() || t[0] == '#') continue;
+        if (t == "mods") { inMods = true; continue; }
+        if (t == "end")  { inMods = false; continue; }
+        if (!inMods) continue;
+        std::stringstream ss(t);
+        std::string vehName;
+        if (!std::getline(ss, vehName, ',')) continue;
+        vehName = ToLowerTrim(vehName);
+        if (vehName.empty()) continue;
+        std::string part;
+        auto& list = db.vehNameToMods[vehName];
+        while (std::getline(ss, part, ',')) {
+            part = ToLowerTrim(part);
+            auto it = db.nameToModId.find(part);
+            if (it != db.nameToModId.end()) {
+                if (std::find(list.begin(), list.end(), it->second) == list.end()) {
+                    list.push_back(it->second);
+                }
+            }
+        }
+    }
+}
+
+inline void CollectModLoaderDataFiles(const std::string& dirPath, int depth,
+                                      std::vector<std::string>& outIdes,
+                                      std::vector<std::string>& outCarMods,
+                                      std::vector<std::string>& outShoppings)
+{
+    if (depth > 4) return;
+    WIN32_FIND_DATAA fd{};
+    HANDLE h = FindFirstFileA((dirPath + "\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.' &&
+            (fd.cFileName[1] == '\0' || (fd.cFileName[1] == '.' && fd.cFileName[2] == '\0'))) {
+            continue;
+        }
+        std::string full = dirPath + "\\" + fd.cFileName;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            CollectModLoaderDataFiles(full, depth + 1, outIdes, outCarMods, outShoppings);
+        } else {
+            std::string low = ToLowerTrim(fd.cFileName);
+            if (low.size() > 4 && low.compare(low.size() - 4, 4, ".ide") == 0) {
+                outIdes.push_back(full);
+            } else if (low.find("carmods") != std::string::npos &&
+                       low.size() > 4 && (low.compare(low.size() - 4, 4, ".dat") == 0 ||
+                                          low.compare(low.size() - 4, 4, ".txt") == 0)) {
+                outCarMods.push_back(full);
+            } else if (low == "shopping.dat") {
+                outShoppings.push_back(full);
+            }
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+
+inline std::string FormatRawPartName(const std::string& raw) {
+    std::string out;
+    bool capNext = true;
+    for (char ch : raw) {
+        if (ch == '_' || ch == '-') {
+            if (!out.empty() && out.back() != ' ') out.push_back(' ');
+            capNext = true;
+        } else {
+            out.push_back(capNext ? static_cast<char>(std::toupper(static_cast<unsigned char>(ch))) : ch);
+            capNext = false;
+        }
+    }
+    return out.empty() ? std::string("Part") : out;
+}
+
 inline void EnsureLoaded() {
     auto& db = DB();
     if (db.loaded) return;
     db.loaded = true;
 
     const std::string& gDir = mod::Config().gameDir;
+    const int32_t maxModelId = integrations::limits::GetModelInfoMaxId();
 
-    // 1. Parse <gameDir>\data\maps\veh_mods\veh_mods.ide -> modelId <-> partName
+    // Collect extra IDE/carmods/shopping files from data\gta.dat and enabled ModLoader folders (addon carpacks!)
+    std::vector<std::string> extraIdes;
+    std::vector<std::string> extraCarMods;
+    std::vector<std::string> extraShoppings;
     {
-        std::ifstream f(gDir + "\\data\\maps\\veh_mods\\veh_mods.ide");
+        std::ifstream gtaDat(gDir + "\\data\\gta.dat");
         std::string line;
-        bool inObjs = false;
-        while (std::getline(f, line)) {
+        while (std::getline(gtaDat, line)) {
             std::string t = ToLowerTrim(line);
-            if (t.empty() || t[0] == '#') continue;
-            if (t == "objs") { inObjs = true; continue; }
-            if (t == "end")  { inObjs = false; continue; }
-            if (!inObjs) continue;
-            std::stringstream ss(t);
-            std::string sId, sName;
-            if (std::getline(ss, sId, ',') && std::getline(ss, sName, ',')) {
-                int id = std::atoi(sId.c_str());
-                sName = ToLowerTrim(sName);
-                if (id >= 1000 && id <= 1193 && !sName.empty()) {
-                    ModPartInfo info;
-                    info.modelId = static_cast<int16_t>(id);
-                    info.rawName = sName;
-                    info.cat     = ClassifyPart(sName, info.modelId);
-                    info.price   = (info.cat == ModCat::Wheels) ? 1000 : 650;
-                    db.nameToModId[sName] = info.modelId;
-                    db.modById[info.modelId] = info;
+            if (t.rfind("ide ", 0) == 0 || t.rfind("ide\t", 0) == 0) {
+                std::string rel = ToLowerTrim(line.substr(3));
+                if (!rel.empty()) {
+                    extraIdes.push_back(gDir + "\\" + rel);
                 }
             }
         }
+    }
+    if (integrations::modloader::IsLoaded()) {
+        const std::string mlDir = integrations::modloader::GetModLoaderDir();
+        auto mods = integrations::modloader::ListInstalledMods();
+        for (const auto& m : mods) {
+            if (!m.enabled) continue;
+            CollectModLoaderDataFiles(mlDir + "\\" + m.name, 0, extraIdes, extraCarMods, extraShoppings);
+        }
+    }
+
+    // 1. Parse vanilla & addon .ide files (both veh_mods objs AND vehicles cars — no 611/1193 cap!)
+    ParseVehModsIdeFile(gDir + "\\data\\maps\\veh_mods\\veh_mods.ide", db, maxModelId);
+    ParseVehModsIdeFile(gDir + "\\data\\vehicles.ide", db, maxModelId);
+    for (const auto& idePath : extraIdes) {
+        ParseVehModsIdeFile(idePath, db, maxModelId);
     }
 
     // Add Hydraulics (1087) & Stereo (1086) in case they weren't in veh_mods.ide
@@ -124,91 +273,35 @@ inline void EnsureLoaded() {
         db.nameToModId["stereo"] = 1086;
     }
 
-    // 2. Parse <gameDir>\data\shopping.dat CarMods section -> exact GXT keys & vanilla prices!
-    {
-        std::ifstream f(gDir + "\\data\\shopping.dat");
-        std::string line;
-        bool inCarMods = false;
-        while (std::getline(f, line)) {
-            std::string trimmed = line;
-            size_t hash = trimmed.find('#');
-            if (hash != std::string::npos) trimmed = trimmed.substr(0, hash);
-            std::string low = ToLowerTrim(trimmed);
-            if (low.empty()) continue;
-            if (low == "section carmods") { inCarMods = true; continue; }
-            if (inCarMods && low == "end") { inCarMods = false; break; }
-            if (!inCarMods) continue;
+    // 2. Parse shopping.dat (vanilla + ModLoader overrides)
+    ParseShoppingDatFile(gDir + "\\data\\shopping.dat", db);
+    for (const auto& sp : extraShoppings) {
+        ParseShoppingDatFile(sp, db);
+    }
 
-            std::stringstream ss(trimmed);
-            std::string name, nametag, s1, v1, s2, v2;
-            int price = 500;
-            if (ss >> name >> nametag >> s1 >> v1 >> s2 >> v2 >> price) {
-                std::string lname = ToLowerTrim(name);
-                auto it = db.nameToModId.find(lname);
-                if (it != db.nameToModId.end()) {
-                    auto& info = db.modById[it->second];
-                    info.gxtKey = nametag;
-                    if (price > 0) info.price = price;
-                }
-            }
+    // 3. Parse carmods.dat (vanilla + ModLoader addon carmods!)
+    ParseCarModsDatFile(gDir + "\\data\\carmods.dat", db);
+    for (const auto& cm : extraCarMods) {
+        ParseCarModsDatFile(cm, db);
+    }
+
+    // 4. Build combined wheel list (17 vanilla wheels + any addon wheel_* models from veh_mods/ModLoader)
+    db.allWheelIds = {
+        1025, 1073, 1074, 1075, 1076, 1077, 1078, 1079,
+        1080, 1081, 1082, 1083, 1084, 1085, 1096, 1097, 1098
+    };
+    for (const auto& kv : db.modById) {
+        if (kv.second.cat == ModCat::Wheels &&
+            std::find(db.allWheelIds.begin(), db.allWheelIds.end(), kv.first) == db.allWheelIds.end()) {
+            db.allWheelIds.push_back(kv.first);
         }
     }
 
-    // 3. Parse <gameDir>\data\vehicles.ide -> modelId -> internal vehicle name
-    {
-        std::ifstream f(gDir + "\\data\\vehicles.ide");
-        std::string line;
-        bool inCars = false;
-        while (std::getline(f, line)) {
-            std::string t = ToLowerTrim(line);
-            if (t.empty() || t[0] == '#') continue;
-            if (t == "cars") { inCars = true; continue; }
-            if (t == "end")  { inCars = false; continue; }
-            if (!inCars) continue;
-            std::stringstream ss(t);
-            std::string sId, sName;
-            if (std::getline(ss, sId, ',') && std::getline(ss, sName, ',')) {
-                int id = std::atoi(sId.c_str());
-                sName = ToLowerTrim(sName);
-                if (id >= 400 && id <= 611 && !sName.empty()) {
-                    db.vehIdToName[id] = sName;
-                }
-            }
-        }
-    }
-
-    // 4. Parse <gameDir>\data\carmods.dat -> vehicleName -> compatible mod model IDs
-    {
-        std::ifstream f(gDir + "\\data\\carmods.dat");
-        std::string line;
-        bool inMods = false;
-        while (std::getline(f, line)) {
-            std::string t = ToLowerTrim(line);
-            if (t.empty() || t[0] == '#') continue;
-            if (t == "mods") { inMods = true; continue; }
-            if (t == "end")  { inMods = false; continue; }
-            if (!inMods) continue;
-            std::stringstream ss(t);
-            std::string vehName;
-            if (!std::getline(ss, vehName, ',')) continue;
-            vehName = ToLowerTrim(vehName);
-            std::string part;
-            auto& list = db.vehNameToMods[vehName];
-            while (std::getline(ss, part, ',')) {
-                part = ToLowerTrim(part);
-                auto it = db.nameToModId.find(part);
-                if (it != db.nameToModId.end()) {
-                    list.push_back(it->second);
-                }
-            }
-        }
-    }
-
-    modlog::Info("[VehMods] Loaded %zu upgrade parts, %zu vehicle mappings from %s\\data",
-                 db.modById.size(), db.vehNameToMods.size(), gDir.c_str());
+    modlog::Info("[VehMods] Loaded %zu upgrade parts, %zu vehicles, %zu carmods mappings (+%zu extra IDEs).",
+                 db.modById.size(), db.vehIdToName.size(), db.vehNameToMods.size(), extraIdes.size());
 }
 
-// Get localized Russian/English display name for an upgrade modelId (uses GXT directly!)
+// Get localized Russian/English display name for an upgrade modelId (uses GXT directly, formats raw name for addon parts!)
 inline std::string GetPartDisplayName(int16_t modId) {
     EnsureLoaded();
     if (modId == 1009) return ui::Loc("Нитро 2x", "2x Nitro");
@@ -218,9 +311,14 @@ inline std::string GetPartDisplayName(int16_t modId) {
     if (modId == 1086) return ui::Loc("Аудиосистема", "Car Stereo");
 
     auto it = DB().modById.find(modId);
-    if (it != DB().modById.end() && !it->second.gxtKey.empty()) {
-        const char* txt = sa::TextGet(it->second.gxtKey.c_str());
-        if (txt && txt[0] != '\0') return std::string(txt);
+    if (it != DB().modById.end()) {
+        if (!it->second.gxtKey.empty()) {
+            const char* txt = sa::TextGet(it->second.gxtKey.c_str());
+            if (txt && txt[0] != '\0') return std::string(txt);
+        }
+        if (!it->second.rawName.empty()) {
+            return FormatRawPartName(it->second.rawName);
+        }
     }
     return ui::Loc("Деталь", "Part");
 }
@@ -236,13 +334,10 @@ inline int GetPartPrice(int16_t modId) {
     return (it != DB().modById.end()) ? it->second.price : 650;
 }
 
-// All 17 GTA SA wheels (compatible with EVERY 4-wheel car in the game!)
+// All GTA SA wheels + any addon wheel_* models!
 inline const std::vector<int16_t>& AllWheelIds() {
-    static const std::vector<int16_t> kWheels = {
-        1025, 1073, 1074, 1075, 1076, 1077, 1078, 1079,
-        1080, 1081, 1082, 1083, 1084, 1085, 1096, 1097, 1098
-    };
-    return kWheels;
+    EnsureLoaded();
+    return DB().allWheelIds;
 }
 
 // Collect compatible parts for a given vehicle & category:
@@ -261,17 +356,32 @@ inline std::vector<int16_t> GetPartsForVehicle(sa::CVehicle* veh, ModCat cat) {
         if (std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
     };
 
-    // 1. Exact parts listed in carmods.dat for this vehicle model (works in ANY mod shop!)
+    // 1. Exact parts listed in carmods.dat for this vehicle model (works for BOTH vanilla & addon cars!)
     const auto& db = DB();
-    auto vIt = db.vehIdToName.find(veh->GetModelIndex());
+    auto collectByVehName = [&](const std::string& vname) {
+        auto mIt = db.vehNameToMods.find(vname);
+        if (mIt == db.vehNameToMods.end()) return;
+        for (int16_t modId : mIt->second) {
+            auto pIt = db.modById.find(modId);
+            if (pIt != db.modById.end() && pIt->second.cat == cat) {
+                addUnique(modId);
+            }
+        }
+    };
+
+    const int32_t mid = veh->GetModelIndex();
+    auto vIt = db.vehIdToName.find(mid);
     if (vIt != db.vehIdToName.end()) {
-        auto mIt = db.vehNameToMods.find(vIt->second);
-        if (mIt != db.vehNameToMods.end()) {
-            for (int16_t modId : mIt->second) {
-                auto pIt = db.modById.find(modId);
-                if (pIt != db.modById.end() && pIt->second.cat == cat) {
-                    addUnique(modId);
-                }
+        collectByVehName(vIt->second);
+    }
+    if (out.empty()) {
+        // Fallback for FLA/addon cars loaded via custom paths: match CVehicleModelInfo::m_szGameName (+0x32)
+        if (void* mi = integrations::limits::GetModelInfo(mid)) {
+            char gname[12] = {};
+            std::memcpy(gname, reinterpret_cast<const uint8_t*>(mi) + 0x32, 8);
+            gname[8] = '\0';
+            if (gname[0] != '\0') {
+                collectByVehName(ToLowerTrim(gname));
             }
         }
     }

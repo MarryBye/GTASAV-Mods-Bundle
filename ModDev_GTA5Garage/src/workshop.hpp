@@ -21,6 +21,9 @@ bool          IsCustomWorkshopMenuDrawing();
 bool          ShouldClaimWorkshopPanel();
 sa::CVehicle* GetWorkshopVehicle();
 
+// Direct-open entry (e.g. from DevSandbox / external bus trigger) for player's current land vehicle
+void OpenDirectWorkshop();
+
 void Reset();
 
 } // namespace workshop

@@ -28,6 +28,7 @@ using FnMenuProcess = void(__cdecl*)(int8_t);
 FnMenuProcess g_origMenuProcess = nullptr;
 
 bool        g_shopActive         = false;
+bool        g_directMode         = false;
 bool        g_forwardExit        = false;
 uint32_t    g_exitCooldownUntil  = 0;
 int         g_exitPulseCounter   = 0;
@@ -148,9 +149,15 @@ FillPlan ComputeSmartFillFoodPlan(int maxBudget = -1) {
 }
 
 void CloseShopCleanly() {
+    const bool wasDirect = g_directMode;
     g_shopActive       = false;
-    g_forwardExit      = true;
+    g_directMode       = false;
+    g_forwardExit      = !wasDirect;
     g_exitPulseCounter = 0;
+    if (wasDirect) {
+        sa::ScriptCmd(0x01B4).Int(0).Int(1).Run(); // SET_PLAYER_CONTROL true
+        g_exitCooldownUntil = sa::GetTimeMs() + 900;
+    }
     ui::TriggerPostCloseShield(160);
     sa::PlayFrontendSound(sa::SFX_BACK);
 }
@@ -317,6 +324,16 @@ void PreScriptsTick() {
             *reinterpret_cast<int16_t*>(pad + 0x1E) = 0;
             *reinterpret_cast<int16_t*>(pad + 0x4E) = 0;
         }
+        return;
+    }
+
+    if (g_directMode) {
+        if (!g_shopActive) {
+            g_directMode = false;
+            return;
+        }
+        ProcessInput();
+        sa::ClearPadModalInputs(false);
         return;
     }
 
@@ -495,8 +512,32 @@ void Render2D() {
 
 bool IsShopActive() { return g_shopActive || g_forwardExit; }
 
+void OpenDirectShop() {
+    if (g_shopActive || g_forwardExit || sa::IsPauseMenuActive() || sa::IsCutsceneRunning()) return;
+    if (sa::GetTimeMs() < g_exitCooldownUntil) return;
+    sa::CPed* ped = sa::FindPlayerPed(0);
+    if (!sa::IsPedValid(ped) || ped->IsInVehicle()) return;
+
+    g_directMode      = true;
+    g_shopActive      = true;
+    g_screen          = ShopScreen::FoodItems;
+    g_cursor          = 0;
+    g_currentShopMask = inv::SHOP_ALL | inv::SHOP_BURGER | inv::SHOP_PIZZA | inv::SHOP_CLUCK;
+    g_shopTitleRus    = "РЕСТОРАН";
+    g_shopTitleEng    = "RESTAURANT";
+    RebuildRows();
+    sa::ScriptCmd(0x01B4).Int(0).Int(0).Run(); // SET_PLAYER_CONTROL false
+    ui::LockMenuInputBriefly(180);
+    sa::PlayFrontendSound(sa::SFX_SELECT);
+    modlog::Info("[FoodShop] Opened Direct Take-Out Menu.");
+}
+
 void Reset() {
+    if (g_directMode) {
+        sa::ScriptCmd(0x01B4).Int(0).Int(1).Run();
+    }
     g_shopActive  = false;
+    g_directMode  = false;
     g_forwardExit = false;
     g_cursor      = 0;
 }

@@ -30,6 +30,7 @@ FnLoadOp    g_origGenericLoad    = nullptr;
 common::SaveSlotTracker g_save;
 
 void __cdecl BusOpenInventory(bool fromPhone, int tab) { invmenu::Open(fromPhone, tab); }
+void __cdecl BusOpenFoodShop()                         { foodshop::OpenDirectShop(); }
 bool __cdecl BusIsInventoryOpen()                      { return invmenu::IsOpen() || foodshop::IsShopActive(); }
 bool __cdecl BusIsFoodShopClaimed()                    { return foodshop::ShouldClaimFoodPanel(); }
 int  __cdecl BusGetTotalFood()                         { return inv::Store().GetTotalFood(); }
@@ -68,6 +69,7 @@ void RegisterWithBus() {
     if (auto* b = modbus::GetBus()) {
         b->inventoryInstalled       = true;
         b->inventoryOpenMenu        = &BusOpenInventory;
+        b->inventoryOpenFoodShop    = &BusOpenFoodShop;
         b->inventoryIsMenuOpen      = &BusIsInventoryOpen;
         b->inventoryGetArmorCount   = &BusGetArmorCount;
         b->inventoryGetArmorMax     = &BusGetArmorMax;

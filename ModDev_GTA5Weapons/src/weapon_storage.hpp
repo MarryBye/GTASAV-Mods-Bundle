@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 #include "common_utils.hpp"
+#include "integrations/limit_adjusters.hpp"
 #include "integrations/sacoop.hpp"
 #include "log.hpp"
 #include "mod_bus.hpp"
@@ -13,6 +14,12 @@
 #include "weapon_data.hpp"
 
 namespace wstore {
+
+struct PickupCollectResult {
+    bool collected     = false;
+    bool newlyAcquired = false;
+    int  addedAmmo     = 0;
+};
 
 class ArsenalStore {
 public:
@@ -26,17 +33,25 @@ public:
         m_slot = 0;
         m_loadouts.clear();
         for (int c = 0; c < wdata::kWheelCategoryCount; ++c) m_preferredWeapon[c] = 0;
-        for (int s = 0; s < 13; ++s) m_lastLiveSlotType[s] = 0;
+        for (int s = 0; s < 13; ++s) {
+            m_lastLiveSlotType[s] = 0;
+            m_lastLiveSlotAmmo[s] = 0;
+            m_sharedSlotAmmo[s]   = 0;
+        }
         modlog::Info("[WStore] Started fresh New Game -> cleared weapon arsenal.");
     }
 
-    // Zeroes stored ammo for ALL weapons (e.g. Heavy/Thrown like RPG & Grenades) when CJ dies/gets busted
-    // and GTA SA strips his inventory, while keeping L.owned = true so purchased weapons stay in the wheel!
+    // Zeroes stored ammo for ALL weapons when CJ dies/gets busted and GTA SA strips his inventory,
+    // while keeping L.owned = true so purchased weapons stay in the wheel!
     void ClearAllStoredAmmo() {
         for (auto& kv : m_loadouts) {
             kv.second.storedAmmo = 0;
         }
-        for (int s = 0; s < 13; ++s) m_lastLiveSlotType[s] = 0;
+        for (int s = 0; s < 13; ++s) {
+            m_lastLiveSlotType[s] = 0;
+            m_lastLiveSlotAmmo[s] = 0;
+            m_sharedSlotAmmo[s]   = 0;
+        }
     }
 
     void SaveToSlot(int slot) {
@@ -67,11 +82,9 @@ public:
     }
 
     void SaveToDisk(bool explicitGameSave = false) const {
-        // In Singleplayer & SA-COOP Host, ONLY persist when the player explicitly saves the game (GenericSave).
-        // Mid-session auto-save is strictly for SA-COOP joining clients (who have no safehouse GenericSave).
         if (!explicitGameSave && !integrations::sacoop::IsCoopClient()) return;
         std::string path = BuildFilePath(m_slot);
-        if (path.empty()) return; // Unsaved Singleplayer/Host New Game: keep in RAM until saved to a slot
+        if (path.empty()) return;
         FILE* f = std::fopen(path.c_str(), "w");
         if (!f) {
             modlog::Info("[WStore] Failed to write %s", path.c_str());
@@ -84,12 +97,11 @@ public:
         }
         std::fprintf(f, "\n");
 
-        for (size_t i = 0; i < wdata::kWeaponCount; ++i) {
-            uint32_t id = wdata::kWeapons[i].id;
+        // Persist EVERY owned/modded weapon (vanilla 1..46 AND any addon weapon IDs!)
+        for (const auto& kv : m_loadouts) {
+            uint32_t id = kv.first;
             if (id == 0) continue;
-            auto it = m_loadouts.find(id);
-            if (it == m_loadouts.end()) continue;
-            const auto& L = it->second;
+            const auto& L = kv.second;
             if (!L.owned && !L.HasAnyMod() && L.storedAmmo <= 0) continue;
             std::fprintf(f, "[Weapon_%u]\n", id);
             std::fprintf(f, "Owned=%d\n", L.owned ? 1 : 0);
@@ -114,7 +126,11 @@ public:
     void LoadFromDisk() {
         m_loadouts.clear();
         for (int c = 0; c < wdata::kWheelCategoryCount; ++c) m_preferredWeapon[c] = 0;
-        for (int s = 0; s < 13; ++s) m_lastLiveSlotType[s] = 0;
+        for (int s = 0; s < 13; ++s) {
+            m_lastLiveSlotType[s] = 0;
+            m_lastLiveSlotAmmo[s] = 0;
+            m_sharedSlotAmmo[s]   = 0;
+        }
 
         std::string path = BuildFilePath(m_slot, true);
         if (path.empty() || GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -129,8 +145,8 @@ public:
         }
 
         int loaded = 0;
-        for (size_t i = 0; i < wdata::kWeaponCount; ++i) {
-            uint32_t id = wdata::kWeapons[i].id;
+        for (const auto& def : wdata::AllWeapons()) {
+            uint32_t id = def.id;
             if (id == 0) continue;
             char sec[32];
             std::snprintf(sec, sizeof(sec), "Weapon_%u", id);
@@ -158,39 +174,60 @@ public:
         modlog::Info("[WStore] Loaded %d weapons from %s", loaded, path.c_str());
     }
 
-    // Continuously tracks any weapons CJ picks up or holds in vanilla slots!
-    // Returns true if a brand-new weapon was discovered so callers can persist it immediately.
+    // Continuously tracks any weapons CJ holds or receives via scripts/cheats across all 13 GTA slots!
+    // Preserves previous weapon + individual ammo if an external script ever overwrites a slot!
     bool SyncFromPlayerInventory(const sa::CPed* ped) {
         if (!sa::IsPedValid(ped)) return false;
+        wdata::EnsureAddonWeaponsDiscovered();
+
         bool discoveredNew = false;
         const sa::CWeapon* w = ped->Weapons();
         for (int s = 0; s < 13; ++s) {
-            uint32_t wid = w[s].m_nType;
-            uint32_t prevWid = m_lastLiveSlotType[s];
+            const uint32_t wid     = w[s].m_nType;
+            const int      curAmmo = static_cast<int>(w[s].m_nTotalAmmo);
+            const uint32_t prevWid = m_lastLiveSlotType[s];
+            const int      prevA   = m_lastLiveSlotAmmo[s];
 
-            // If CJ just fired the last rocket/grenade in an individual-ammo slot (Heavy/Thrown),
-            // GTA SA clears w[s].m_nType to 0 -> zero that weapon's storedAmmo immediately while keeping owned=true!
             if (wid == 0 && prevWid != 0) {
                 const auto* prevDef = wdata::FindDef(prevWid);
-                if (prevDef && !prevDef->sharesSlotAmmo && prevDef->category != wdata::WeaponCategory::Melee) {
-                    auto it = m_loadouts.find(prevWid);
-                    if (it != m_loadouts.end()) it->second.storedAmmo = 0;
+                if (prevDef && prevDef->usesAmmo) {
+                    if (prevDef->sharesSlotAmmo) {
+                        m_sharedSlotAmmo[s] = 0;
+                    } else {
+                        auto it = m_loadouts.find(prevWid);
+                        if (it != m_loadouts.end()) it->second.storedAmmo = 0;
+                    }
+                }
+            } else if (wid != 0 && prevWid != 0 && wid != prevWid) {
+                // External script or cheat replaced the occupant of slot s -> preserve prevWid cleanly!
+                const auto* prevDef = wdata::ResolveDef(prevWid);
+                if (prevDef) {
+                    auto& prevL = m_loadouts[prevWid];
+                    prevL.owned = true;
+                    if (prevDef->usesAmmo && !prevDef->sharesSlotAmmo) {
+                        prevL.storedAmmo = std::max(0, prevA);
+                    }
                 }
             }
+
             m_lastLiveSlotType[s] = wid;
+            m_lastLiveSlotAmmo[s] = curAmmo;
 
             if (wid == 0) continue;
-            const auto* def = wdata::FindDef(wid);
+            const auto* def = wdata::ResolveDef(wid);
             if (!def) continue;
 
-            // Record ANY weapon present in CJ's slot (even if ammo hits 0!) so it NEVER disappears from the arsenal!
             auto& L = m_loadouts[wid];
             if (!L.owned) {
                 L.owned = true;
                 discoveredNew = true;
             }
-            if (!def->sharesSlotAmmo && def->category != wdata::WeaponCategory::Melee) {
-                L.storedAmmo = static_cast<int>(w[s].m_nTotalAmmo);
+            if (def->usesAmmo) {
+                if (def->sharesSlotAmmo) {
+                    m_sharedSlotAmmo[s] = std::max(0, curAmmo);
+                } else {
+                    L.storedAmmo = std::max(0, curAmmo);
+                }
             }
         }
         return discoveredNew;
@@ -203,7 +240,7 @@ public:
             for (int s = 0; s < 13; ++s) {
                 if (w[s].m_nType == weaponId) {
                     const auto* def = wdata::FindDef(weaponId);
-                    if ((def && def->category == wdata::WeaponCategory::Melee) || w[s].m_nTotalAmmo > 0) return true;
+                    if ((def && !def->usesAmmo) || w[s].m_nTotalAmmo > 0) return true;
                 }
             }
         }
@@ -211,20 +248,22 @@ public:
         return (it != m_loadouts.end()) && it->second.owned;
     }
 
-    // Returns effective ammo for a weapon (SHARED category ammo for slots 2..6, individual stored/live ammo for Heavy/Thrown!)
+    // Returns effective ammo for a weapon:
+    //  - Shared slot ammo for firearms (slots 2..6)
+    //  - Strictly INDIVIDUAL stored/live ammo for Heavy (slot 7), Thrown (slot 8), Spraycan/Extinguisher/Camera (slot 9)!
     int GetWeaponAmmo(const sa::CPed* ped, const wdata::WeaponDef* def) const {
-        if (!def || def->category == wdata::WeaponCategory::Melee) return 0;
+        if (!def || !def->usesAmmo) return 0;
         if (!sa::IsPedValid(ped)) return 0;
+        if (def->gtaSlot >= 13) return 0;
 
         const sa::CWeapon& slotW = ped->Weapons()[def->gtaSlot];
         if (def->sharesSlotAmmo) {
-            // Shared across ALL weapons of this category (e.g. M4 + AK-47 share slot 5 ammo!)
             if (slotW.m_nType != 0) {
                 return static_cast<int>(slotW.m_nTotalAmmo);
             }
-            return 0;
+            return std::max(0, m_sharedSlotAmmo[def->gtaSlot]);
         }
-        // Individual weapon ammo (Heavy / Thrown)
+        // Individual weapon ammo (Heavy / Thrown / Spraycan / Fire Extinguisher / Camera)
         if (slotW.m_nType == def->id) {
             return static_cast<int>(slotW.m_nTotalAmmo);
         }
@@ -235,8 +274,7 @@ public:
     // Returns all owned weapons in a wheel category (Unarmed always first in Melee)
     std::vector<const wdata::WeaponDef*> GetOwnedInCategory(const sa::CPed* ped, wdata::WeaponCategory cat) const {
         std::vector<const wdata::WeaponDef*> list;
-        for (size_t i = 0; i < wdata::kWeaponCount; ++i) {
-            const auto& d = wdata::kWeapons[i];
+        for (const auto& d : wdata::AllWeapons()) {
             if (d.category != cat) continue;
             if (PlayerHasWeaponOrOwned(ped, d.id)) {
                 list.push_back(&d);
@@ -245,20 +283,117 @@ public:
         return list;
     }
 
-    // Swaps or gives weapon in CJ's hands while PRESERVING shared category ammo (slots 2..6)
-    // OR saving/restoring individual Heavy/Thrown ammo!
+    // Collects a ground weapon pickup into the multi-weapon arsenal WITHOUT ever replacing CJ's held weapon!
+    PickupCollectResult AddWeaponFromPickup(sa::CPed* ped, const wdata::WeaponDef* def, int rawPickupAmmo) {
+        PickupCollectResult res{};
+        if (!sa::IsPedValid(ped) || !def || def->id == 0 || def->gtaSlot >= 13) return res;
+        int32_t pedH = sa::GetPedHandle(ped);
+        if (pedH <= 0) return res;
+
+        const bool alreadyOwned = PlayerHasWeaponOrOwned(ped, def->id);
+        const sa::CWeapon& slotW = ped->Weapons()[def->gtaSlot];
+        const int pickupAmmo = (rawPickupAmmo > 0) ? rawPickupAmmo : std::max(1, def->initAmmo);
+
+        // 1. Melee & Non-Ammo Gear (Knuckles, Bat, Katana, Chainsaw, Dildos, Flowers, Cane, NV, Thermal, Parachute, Detonator)
+        if (!def->usesAmmo) {
+            if (alreadyOwned) return res;
+            m_loadouts[def->id].owned = true;
+            if (slotW.m_nType == 0) {
+                EquipWeaponPreservingAmmo(ped, def, 0, false);
+            }
+            res.collected     = true;
+            res.newlyAcquired = true;
+            return res;
+        }
+
+        // 2. Shared-Ammo Firearms (Slots 2..6)
+        if (def->sharesSlotAmmo) {
+            const int curAmmo = (slotW.m_nType != 0) ? static_cast<int>(slotW.m_nTotalAmmo)
+                                                     : std::max(0, m_sharedSlotAmmo[def->gtaSlot]);
+            const int newAmmo = std::min(def->maxAmmo, curAmmo + pickupAmmo);
+            const int added   = std::max(0, newAmmo - curAmmo);
+            if (alreadyOwned && added <= 0) return res;
+
+            m_loadouts[def->id].owned = true;
+            if (slotW.m_nType == 0) {
+                EquipWeaponPreservingAmmo(ped, def, pickupAmmo, false);
+            } else {
+                m_sharedSlotAmmo[def->gtaSlot] = newAmmo;
+                if (added > 0) {
+                    sa::ScriptCmd(0x017B).Int(pedH).Int(static_cast<int32_t>(slotW.m_nType)).Int(newAmmo).Run();
+                    m_lastLiveSlotAmmo[def->gtaSlot] = newAmmo;
+                }
+            }
+            res.collected     = true;
+            res.newlyAcquired = !alreadyOwned;
+            res.addedAmmo     = added;
+            return res;
+        }
+
+        // 3. Individual-Ammo Weapons (Heavy 35..38, Thrown 16..18/39, Special 41 Spraycan / 42 Extinguisher / 43 Camera)
+        auto& L = m_loadouts[def->id];
+        if (slotW.m_nType == def->id) {
+            const int curAmmo = static_cast<int>(slotW.m_nTotalAmmo);
+            const int newAmmo = std::min(def->maxAmmo, curAmmo + pickupAmmo);
+            const int added   = std::max(0, newAmmo - curAmmo);
+            if (alreadyOwned && added <= 0) return res;
+
+            L.owned      = true;
+            L.storedAmmo = newAmmo;
+            if (added > 0) {
+                sa::ScriptCmd(0x017B).Int(pedH).Int(static_cast<int32_t>(def->id)).Int(newAmmo).Run();
+                m_lastLiveSlotAmmo[def->gtaSlot] = newAmmo;
+            }
+            res.collected     = true;
+            res.newlyAcquired = !alreadyOwned;
+            res.addedAmmo     = added;
+            return res;
+        }
+
+        if (slotW.m_nType == 0) {
+            const int curAmmo = std::max(0, L.storedAmmo);
+            const int newAmmo = std::min(def->maxAmmo, curAmmo + pickupAmmo);
+            const int added   = std::max(0, newAmmo - curAmmo);
+            if (alreadyOwned && added <= 0) return res;
+
+            L.owned = true;
+            EquipWeaponPreservingAmmo(ped, def, pickupAmmo, false);
+            res.collected     = true;
+            res.newlyAcquired = !alreadyOwned;
+            res.addedAmmo     = added;
+            return res;
+        }
+
+        // Different weapon currently occupies this slot -> store purely in arsenal's own individual ammo pool!
+        const int curAmmo = std::max(0, L.storedAmmo);
+        const int newAmmo = std::min(def->maxAmmo, curAmmo + pickupAmmo);
+        const int added   = std::max(0, newAmmo - curAmmo);
+        if (alreadyOwned && added <= 0) return res;
+
+        L.owned      = true;
+        L.storedAmmo = newAmmo;
+        res.collected     = true;
+        res.newlyAcquired = !alreadyOwned;
+        res.addedAmmo     = added;
+        return res;
+    }
+
+    // Swaps or gives ANY weapon (vanilla or addon!) into CJ's hands while:
+    //  - Preserving shared category ammo (slots 2..6)
+    //  - Saving & restoring strictly individual ammo (Heavy / Thrown / Spraycan / Extinguisher / Camera)
+    //  - Cleanly tearing down any previous occupant of the same slot so GTA SA ALWAYS equips & renders the new weapon!
     void EquipWeaponPreservingAmmo(sa::CPed* ped, const wdata::WeaponDef* def, int extraAmmo = 0, bool setCurrent = true) {
-        if (!sa::IsPedValid(ped) || !def) return;
+        if (!sa::IsPedValid(ped) || !def || def->gtaSlot >= 13) return;
         int32_t pedH = sa::GetPedHandle(ped);
         if (pedH <= 0) return;
 
-        // Unarmed (Fists): In GTA SA, Fists (id=0) and Brass Knuckles (id=1) share slot 0!
-        // If Brass Knuckles occupy slot 0, SET_CURRENT_CHAR_WEAPON(0) re-equips knuckles unless we
-        // first preserve Brass Knuckles in our arsenal and clear slot 0 via REMOVE_WEAPON_FROM_CHAR (0x0555)!
+        // Unarmed (Fists): Fists (0) and Brass Knuckles (1) share slot 0!
         if (def->id == 0) {
             if (ped->Weapons()[0].m_nType == 1) {
                 m_loadouts[1].owned = true;
                 sa::ScriptCmd(0x0555).Int(pedH).Int(1).Run(); // REMOVE_WEAPON_FROM_CHAR (knuckles stay owned in wheel!)
+                m_lastLiveSlotType[0] = 0;
+                m_lastLiveSlotAmmo[0] = 0;
             }
             if (setCurrent) {
                 sa::ScriptCmd(0x01B9).Int(pedH).Int(0).Run(); // SET_CURRENT_CHAR_WEAPON -> Bare Fists!
@@ -268,61 +403,95 @@ public:
         }
 
         // Snapshot current occupant of def->gtaSlot BEFORE replacing it!
-        sa::CWeapon& slotW = ped->Weapons()[def->gtaSlot];
-        uint32_t prevId   = slotW.m_nType;
-        int      prevAmmo = static_cast<int>(slotW.m_nTotalAmmo);
+        sa::CWeapon& slotW    = ped->Weapons()[def->gtaSlot];
+        const uint32_t prevId = slotW.m_nType;
+        const int prevAmmo    = static_cast<int>(slotW.m_nTotalAmmo);
 
         if (prevId != 0 && prevId != def->id) {
-            const auto* prevDef = wdata::FindDef(prevId);
-            if (prevDef) {
-                m_loadouts[prevId].owned = true;
-                if (!prevDef->sharesSlotAmmo && prevDef->category != wdata::WeaponCategory::Melee) {
-                    m_loadouts[prevId].storedAmmo = prevAmmo;
+            const auto* prevDef = wdata::ResolveDef(prevId);
+            m_loadouts[prevId].owned = true;
+            if (prevDef && prevDef->usesAmmo) {
+                if (prevDef->sharesSlotAmmo) {
+                    m_sharedSlotAmmo[def->gtaSlot] = std::max(0, prevAmmo);
+                } else {
+                    m_loadouts[prevId].storedAmmo = std::max(0, prevAmmo);
                 }
             }
         }
 
-        // Compute target total ammo for def->id
+        // Compute exact target total ammo for def->id
         int targetAmmo = 1;
-        if (def->category == wdata::WeaponCategory::Melee) {
+        if (!def->usesAmmo) {
             targetAmmo = 1;
         } else if (def->sharesSlotAmmo) {
-            // SHARED category ammo: keep current slot ammo + add any newly purchased ammo!
-            int baseAmmo = (prevId != 0) ? prevAmmo : 0;
-            targetAmmo = std::clamp(baseAmmo + extraAmmo, 0, def->maxAmmo);
+            int baseAmmo = (prevId != 0) ? prevAmmo : std::max(0, m_sharedSlotAmmo[def->gtaSlot]);
+            targetAmmo   = std::clamp(baseAmmo + extraAmmo, 0, def->maxAmmo);
+            m_sharedSlotAmmo[def->gtaSlot] = targetAmmo;
         } else {
-            // Non-shared (Heavy / Thrown): restore this weapon's own stored ammo + extraAmmo
-            int baseAmmo = (prevId == def->id) ? prevAmmo : m_loadouts[def->id].storedAmmo;
-            targetAmmo = std::clamp(baseAmmo + extraAmmo, 0, def->maxAmmo);
+            int baseAmmo = (prevId == def->id) ? prevAmmo : std::max(0, m_loadouts[def->id].storedAmmo);
+            targetAmmo   = std::clamp(baseAmmo + extraAmmo, 0, def->maxAmmo);
             m_loadouts[def->id].storedAmmo = targetAmmo;
         }
 
-        // Stream weapon model cleanly before giving it
-        if (def->modelId > 0) {
-            sa::ScriptCmd(0x0247).Int(def->modelId).Run(); // REQUEST_MODEL
-            sa::ScriptCmd(0x038B).Run();                   // LOAD_ALL_MODELS_NOW
+        // Stream BOTH primary and secondary weapon models (e.g. RPG + Missile, Satchel + Detonator!)
+        int32_t reqM1 = def->modelId;
+        int32_t reqM2 = def->modelId2;
+        if (const auto* wi = sa::GetWeaponInfo(def->id, 1)) {
+            if (reqM1 <= 0 && wi->m_nModelId1 > 0) reqM1 = wi->m_nModelId1;
+            if (reqM2 <= 0 && wi->m_nModelId2 > 0) reqM2 = wi->m_nModelId2;
+        }
+        bool loadedM1 = false, loadedM2 = false;
+        if (reqM1 > 0 && integrations::limits::GetModelInfo(reqM1) != nullptr) {
+            sa::ScriptCmd(0x0247).Int(reqM1).Run();
+            loadedM1 = true;
+        }
+        if (reqM2 > 0 && reqM2 != reqM1 && integrations::limits::GetModelInfo(reqM2) != nullptr) {
+            sa::ScriptCmd(0x0247).Int(reqM2).Run();
+            loadedM2 = true;
+        }
+        if (loadedM1 || loadedM2) {
+            sa::ScriptCmd(0x038B).Run(); // LOAD_ALL_MODELS_NOW
         }
 
+        const int8_t prevActiveSlot = ped->GetActiveWeaponSlot();
         if (prevId != def->id) {
-            // Give the new weapon model in this slot, then force exact preserved ammo!
-            int giveAmt = std::max(1, targetAmmo);
-            sa::ScriptCmd(0x01B2).Int(pedH).Int(static_cast<int32_t>(def->id)).Int(giveAmt).Run();
-            if (def->category != wdata::WeaponCategory::Melee) {
-                sa::ScriptCmd(0x017B).Int(pedH).Int(static_cast<int32_t>(def->id)).Int(targetAmmo).Run();
+            // CRITICAL FIX: When swapping to a DIFFERENT weapon in the SAME slot that CJ is currently holding
+            // (e.g. Katana->Chainsaw, 9mm->Deagle, Spraycan->Camera, RPG->Minigun), cleanly switch out & remove
+            // the old occupant first so CPed::SetCurrentWeapon ALWAYS loads the new weapon's clump & anim group!
+            if (prevId != 0) {
+                if (prevActiveSlot == static_cast<int8_t>(def->gtaSlot)) {
+                    sa::ScriptCmd(0x01B9).Int(pedH).Int(0).Run();
+                }
+                sa::ScriptCmd(0x0555).Int(pedH).Int(static_cast<int32_t>(prevId)).Run(); // REMOVE_WEAPON_FROM_CHAR
             }
-        } else if (extraAmmo > 0) {
+            int giveAmt = std::max(1, targetAmmo);
+            sa::ScriptCmd(0x01B2).Int(pedH).Int(static_cast<int32_t>(def->id)).Int(giveAmt).Run(); // GIVE_WEAPON_TO_CHAR
+            if (def->usesAmmo) {
+                sa::ScriptCmd(0x017B).Int(pedH).Int(static_cast<int32_t>(def->id)).Int(targetAmmo).Run(); // SET_CHAR_AMMO
+            }
+        } else if (extraAmmo > 0 && def->usesAmmo) {
             sa::ScriptCmd(0x017B).Int(pedH).Int(static_cast<int32_t>(def->id)).Int(targetAmmo).Run();
         }
 
+        m_loadouts[def->id].owned         = true;
+        m_lastLiveSlotType[def->gtaSlot]  = def->id;
+        m_lastLiveSlotAmmo[def->gtaSlot]  = targetAmmo;
+
         if (setCurrent) {
-            sa::ScriptCmd(0x01B9).Int(pedH).Int(static_cast<int32_t>(def->id)).Run();
+            sa::ScriptCmd(0x01B9).Int(pedH).Int(static_cast<int32_t>(def->id)).Run(); // SET_CURRENT_CHAR_WEAPON
+        } else if (prevActiveSlot >= 0 && prevActiveSlot < 13 &&
+                   prevActiveSlot != static_cast<int8_t>(def->gtaSlot)) {
+            // Keep CJ holding whatever weapon he was already holding before silent slot fill
+            uint32_t holdId = ped->Weapons()[prevActiveSlot].m_nType;
+            sa::ScriptCmd(0x01B9).Int(pedH).Int(static_cast<int32_t>(holdId)).Run();
         }
 
-        if (def->modelId > 0) {
-            sa::ScriptCmd(0x0249).Int(def->modelId).Run(); // MARK_MODEL_AS_NO_LONGER_NEEDED
-        }
+        if (loadedM1) sa::ScriptCmd(0x0249).Int(reqM1).Run();
+        if (loadedM2) sa::ScriptCmd(0x0249).Int(reqM2).Run();
 
-        SetPreferredWeapon(def->category, def->id);
+        if (setCurrent) {
+            SetPreferredWeapon(def->category, def->id);
+        }
     }
 
 private:
@@ -337,6 +506,8 @@ private:
     int      m_slot = 0;
     uint32_t m_preferredWeapon[wdata::kWheelCategoryCount] = {};
     uint32_t m_lastLiveSlotType[13] = {};
+    int      m_lastLiveSlotAmmo[13] = {};
+    int      m_sharedSlotAmmo[13]   = {};
     std::unordered_map<uint32_t, wdata::WeaponLoadout> m_loadouts;
 };
 

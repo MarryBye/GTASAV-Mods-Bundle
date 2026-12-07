@@ -161,7 +161,7 @@ bool FindDeliverySpawnNode(const sa::CVector& playerPos, float desiredDist, sa::
 bool StartMechanicDelivery(int slotIdx) {
     if (slotIdx < 0 || slotIdx >= mod::MAX_OWNED_VEHICLES) return false;
     auto& slot = garage::SlotsMutable()[slotIdx];
-    if (!slot.occupied || slot.modelId < 400 || slot.modelId > 611) return false;
+    if (!slot.occupied || !integrations::limits::IsValidVehicleModel(slot.modelId)) return false;
 
     sa::CVector targetRoad{};
     float targetHeading = 0.0f;

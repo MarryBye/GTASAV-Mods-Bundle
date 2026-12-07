@@ -12,7 +12,7 @@
 namespace modbus {
 
 constexpr uint32_t BUS_MAGIC        = 0x47544135u; // 'GTA5'
-constexpr uint32_t BUS_VERSION      = 14;
+constexpr uint32_t BUS_VERSION      = 16;
 constexpr int      MAX_PANEL_CLAIMS = 16;
 constexpr int      MAX_PHONE_ADDONS = 24;
 
@@ -437,6 +437,7 @@ struct SharedBus {
     FnVoidBool   garageOpenMechanic;
     FnVoidBool   garageOpenDealership;
     FnVoidBool   garageOpenInsurance;
+    FnVoidNoArgs garageOpenWorkshop;
     FnBoolNoArgs garageIsAnyMenuOpen;
     FnIntNoArgs  garageGetOwnedCount;
     FnIntNoArgs  garageGetWreckedCount;
@@ -444,6 +445,7 @@ struct SharedBus {
     // --- 5. Food & Spare Armor Inventory Registration ---
     bool          inventoryInstalled;
     FnVoidBoolInt inventoryOpenMenu;
+    FnVoidNoArgs  inventoryOpenFoodShop;
     FnBoolNoArgs  inventoryIsMenuOpen;
     FnIntInt      inventoryGetArmorCount;
     FnIntInt      inventoryGetArmorMax;
@@ -456,6 +458,10 @@ struct SharedBus {
 
     // --- 6. Weapons / Ammu-Nation Registration ---
     bool          weaponsInstalled;
+    uint8_t       weaponWheelTriggerMode; // 0 = TAB + Scroll, 1 = TAB Only, 2 = Scroll Only, 3 = Off
+    uint8_t       _padWeapons[2];
+    void          (__cdecl* weaponsSetWheelMode)(uint8_t mode);
+    FnVoidNoArgs  weaponsOpenAmmu;
     FnBoolNoArgs  weaponsIsAnyMenuOpen;
     FnIntNoArgs   weaponsGetOwnedCount;
     FnVoidCharInt weaponsGetSummary;
@@ -469,6 +475,7 @@ struct SharedBus {
     FnBoolNoArgs  progressionIsMenuOpen;
     FnVoidBool    progressionOpenMenu;
     FnVoidNoArgs  progressionPulseHud;
+    FnVoidNoArgs  progressionSetMaxRank;
 
     // --- 8. Generic Third-Party Phone Addons ---
     int             phoneAddonCount;

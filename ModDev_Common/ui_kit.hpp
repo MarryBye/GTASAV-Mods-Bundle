@@ -3642,13 +3642,13 @@ public:
 
         const auto& th      = Theme();
         const int   nSec    = std::clamp(m_sectorCount, 4, kMaxSectors);
-        const bool  dense   = (nSec > 8);
+        const bool  dense   = (nSec > 9);
         const float cx      = sw * 0.5f;
         const float cy      = sh * 0.48f;
-        const float innerR  = (dense ? 52.0f : 40.0f) * sy;
-        const float outerR  = (dense ? 116.0f : 98.0f) * sy;
+        const float innerR  = (dense ? 52.0f : (nSec == 9 ? 44.0f : 40.0f)) * sy;
+        const float outerR  = (dense ? 116.0f : (nSec == 9 ? 105.0f : 98.0f)) * sy;
         const float rimR    = outerR + 3.5f * sy;
-        const float gapRad  = dense ? 0.018f : 0.032f;
+        const float gapRad  = dense ? 0.018f : (nSec == 9 ? 0.026f : 0.032f);
         const float stepRad = kPi2 / static_cast<float>(nSec);
         const int   arcSteps= dense ? 12 : 18;
 

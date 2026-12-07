@@ -424,9 +424,13 @@ inline CWeaponInfo* GetWeaponInfoTable() {
 }
 
 // Verified at 0x00743C60: CWeaponInfo* __cdecl CWeaponInfo::GetWeaponInfo(uint32_t weaponType, int8_t skill)
+// Safe with BOTH vanilla aWeaponInfo and FLA/WLA-relocated weapon tables!
 inline CWeaponInfo* GetWeaponInfo(uint32_t weaponType, int8_t skill = 1) {
+    if (weaponType > integrations::limits::GetMaxWeaponTypeId()) return nullptr;
     using Fn = CWeaponInfo* (__cdecl*)(uint32_t, int8_t);
-    return reinterpret_cast<Fn>(0x00743C60)(weaponType, skill);
+    CWeaponInfo* wi = reinterpret_cast<Fn>(0x00743C60)(weaponType, skill);
+    if (reinterpret_cast<uintptr_t>(wi) < 0x10000u) return nullptr;
+    return wi;
 }
 
 // ============================================================================
@@ -512,7 +516,10 @@ enum eVehicleType : uint32_t {
 struct CEntity {
     uint8_t _raw[0x38];
     CMatrix* GetMatrix() const { return *reinterpret_cast<CMatrix* const*>(reinterpret_cast<const uint8_t*>(this) + 0x14); }
-    int16_t  GetModelIndex() const { return *reinterpret_cast<const int16_t*>(reinterpret_cast<const uint8_t*>(this) + 0x22); }
+    int32_t  GetModelIndex() const {
+        uint16_t raw = *reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(this) + 0x22);
+        return (raw == 0xFFFFu) ? -1 : static_cast<int32_t>(raw);
+    }
     CVector  GetPosition() const {
         if (CMatrix* m = GetMatrix()) return m->pos;
         return *reinterpret_cast<const CVector*>(reinterpret_cast<const uint8_t*>(this) + 0x04);
@@ -1270,13 +1277,26 @@ inline CRGBA GetVehicleColorRGBA(uint8_t colorIdx) {
     return c;
 }
 
-// Verified at 0x00728350 (CSprite2d::Draw(CRect const&, CRGBA const&), __thiscall on RwTexture**):
-inline void DrawSpriteTexture(void* rwTexture, const CRect& r, const CRGBA& c) {
-    if (!rwTexture) return;
-    void* spriteObj = rwTexture;
-    using Fn = void(__thiscall*)(void*, const CRect&, const CRGBA&);
-    reinterpret_cast<Fn>(0x00728350)(&spriteObj, r, c);
-}
+    // Verified at 0x00728350 (CSprite2d::Draw(CRect const&, CRGBA const&), __thiscall on RwTexture**):
+    inline void DrawSpriteTexture(void* rwTexture, const CRect& r, const CRGBA& c) {
+        if (!rwTexture) return;
+        void* spriteObj = rwTexture;
+        using Fn = void(__thiscall*)(void*, const CRect&, const CRGBA&);
+        reinterpret_cast<Fn>(0x00728350)(&spriteObj, r, c);
+    }
+
+    // Verified at 0x0070CE30: bool __cdecl CSprite::CalcScreenCoors(const RwV3d& posn, RwV3d* out, float* w, float* h, bool checkMaxVis, bool checkMinVis)
+    inline bool WorldToScreen(const CVector& world, float& outX, float& outY, float* outDepth = nullptr) {
+        CVector out{};
+        float w = 0.0f, h = 0.0f;
+        using Fn = bool(__cdecl*)(const CVector&, CVector*, float*, float*, bool, bool);
+        bool ok = reinterpret_cast<Fn>(0x0070CE30)(world, &out, &w, &h, true, true);
+        if (!ok || !std::isfinite(out.x) || !std::isfinite(out.y) || out.z <= 0.1f) return false;
+        outX = out.x;
+        outY = out.y;
+        if (outDepth) *outDepth = out.z;
+        return true;
+    }
 
 inline void RegisterCorona(
     uint32_t id, CEntity* attachTo,

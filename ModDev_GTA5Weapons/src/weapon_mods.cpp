@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 #include "integrations/widescreen_fix.hpp"
 #include "log.hpp"
 #include "weapon_config.hpp"
@@ -11,8 +12,8 @@ namespace wmods {
 
 namespace {
 
-bool                 g_stockCaptured = false;
-sa::CWeaponInfo      g_stockTable[sa::WEAPON_INFO_COUNT] = {};
+bool                                                 g_stockCaptured = false;
+std::unordered_map<sa::CWeaponInfo*, sa::CWeaponInfo> g_stockMap;
 
 uint32_t             g_appliedWeaponId  = 0;
 wdata::WeaponLoadout g_appliedLoadout{};
@@ -135,24 +136,24 @@ int ComputeModifiedClip(int baseClip, uint8_t magTier, float clipMult) {
     return std::clamp(newClip, 1, 250);
 }
 
-int InfoIndex(const sa::CWeaponInfo* ptr) {
-    if (!ptr) return -1;
-    const auto* base = sa::GetWeaponInfoTable();
-    ptrdiff_t idx = ptr - base;
-    if (idx < 0 || idx >= sa::WEAPON_INFO_COUNT) return -1;
-    return static_cast<int>(idx);
+// Snapshots the stock CWeaponInfo entry at live pointer wi if not already captured.
+// Works seamlessly with BOTH vanilla 0x00C8AAB8 AND FLA/WLA relocated tables of any size!
+const sa::CWeaponInfo* CaptureAndGetStock(sa::CWeaponInfo* wi) {
+    if (!wi || IsBadReadPtr(wi, sizeof(sa::CWeaponInfo))) return nullptr;
+    auto it = g_stockMap.find(wi);
+    if (it != g_stockMap.end()) return &it->second;
+    auto res = g_stockMap.emplace(wi, *wi);
+    return &res.first->second;
 }
 
 // Applies visual "Hitman / Pro" weapon stance & strafe-shoot animations onto Poor(0) & Gangster(1) tiers
 // while keeping vanilla weapon skill progression, damage/clip tiers & Hitman dual-wield (WEAPON_FLAG_TWIN) 100% intact!
 void ApplyHitmanVisualStance(uint32_t weaponId, int8_t sk, sa::CWeaponInfo* wi) {
     if (!wi || !g_stockCaptured || !WeaponHasSkillTiers(weaponId) || sk < 0 || sk >= 2) return;
-    const int hitIdx = InfoIndex(sa::GetWeaponInfo(weaponId, 2));
-    if (hitIdx < 0) return;
-    const sa::CWeaponInfo& hit = g_stockTable[hitIdx];
+    const sa::CWeaponInfo* hitPtr = CaptureAndGetStock(sa::GetWeaponInfo(weaponId, 2));
+    if (!hitPtr) return;
+    const sa::CWeaponInfo& hit = *hitPtr;
 
-    // Replace clumsy "*bad" poor animations (Deagle, Shotgun, MP5, AK47, M4) with clean Hitman pro anim group.
-    // Never copy dual-wield anim groups (colt45pro/sawnoffpro) onto Poor/Gangster where WEAPON_FLAG_TWIN is off!
     const bool hitmanIsDual = (hit.m_nFlags & sa::WEAPON_FLAG_TWIN) != 0;
     if (!hitmanIsDual) {
         wi->m_nAnimGroup     = hit.m_nAnimGroup;
@@ -164,7 +165,6 @@ void ApplyHitmanVisualStance(uint32_t weaponId, int8_t sk, sa::CWeaponInfo* wi) 
         wi->m_fAnim2LoopFire = hit.m_fAnim2LoopFire;
         wi->m_fAnimBreakoutTime = hit.m_fAnimBreakoutTime;
     }
-    // Smooth Hitman move-while-aiming & move-while-firing mobility visually from skill 0
     wi->m_nFlags |= (sa::WEAPON_FLAG_MOVEAIM | sa::WEAPON_FLAG_MOVEFIRE);
     wi->m_fMoveSpeed = std::max(wi->m_fMoveSpeed, hit.m_fMoveSpeed);
 }
@@ -174,6 +174,7 @@ void ApplyAllHitmanVisualStances() {
     for (uint32_t wid = 22; wid <= 32; ++wid) {
         for (int8_t sk = 0; sk <= 1; ++sk) {
             if (auto* wi = sa::GetWeaponInfo(wid, sk)) {
+                CaptureAndGetStock(wi);
                 ApplyHitmanVisualStance(wid, sk, wi);
             }
         }
@@ -186,9 +187,10 @@ void RestoreWeaponStock(uint32_t weaponId) {
     const int8_t skMax = WeaponHasSkillTiers(weaponId) ? 3 : 1;
     for (int8_t sk = skMin; sk <= skMax; ++sk) {
         sa::CWeaponInfo* wi = sa::GetWeaponInfo(weaponId, sk);
-        int idx = InfoIndex(wi);
-        if (idx >= 0) {
-            *wi = g_stockTable[idx];
+        if (!wi) continue;
+        auto it = g_stockMap.find(wi);
+        if (it != g_stockMap.end()) {
+            *wi = it->second;
             if (sk < 2) ApplyHitmanVisualStance(weaponId, sk, wi);
         }
     }
@@ -204,12 +206,11 @@ void ApplyLoadoutToWeapon(uint32_t weaponId, const wdata::WeaponLoadout& rawL, f
 
     for (int8_t sk = skMin; sk <= skMax; ++sk) {
         sa::CWeaponInfo* wi = sa::GetWeaponInfo(weaponId, sk);
-        int idx = InfoIndex(wi);
-        if (idx < 0) continue;
+        const sa::CWeaponInfo* basePtr = CaptureAndGetStock(wi);
+        if (!wi || !basePtr) continue;
 
-        // Start cleanly from stock tier (0=Poor, 1=Gangster, 2=Hitman for 22..32; ONLY 1=Std for others!)
-        // Preserves ALL vanilla skill jumps, WEAPON_FLAG_TWIN dual-wield & 2x clips!
-        const sa::CWeaponInfo& base = g_stockTable[idx];
+        // Start cleanly from stock tier (0=Poor, 1=Gangster, 2=Hitman for 22..32; ONLY 1=Std for others & addons!)
+        const sa::CWeaponInfo& base = *basePtr;
         *wi = base;
         if (sk < 2) ApplyHitmanVisualStance(weaponId, sk, wi);
 
@@ -334,11 +335,18 @@ inline void ComputeWeaponSkillBonus(int baseInt, float baseRaw, float skilledRaw
 
 void EnsureStockCaptured() {
     if (g_stockCaptured) return;
-    const auto* tbl = sa::GetWeaponInfoTable();
-    std::memcpy(g_stockTable, tbl, sizeof(g_stockTable));
     g_stockCaptured = true;
+    for (const auto& def : wdata::AllWeapons()) {
+        if (def.id == 0) continue;
+        const int8_t skMin = WeaponHasSkillTiers(def.id) ? 0 : 1;
+        const int8_t skMax = WeaponHasSkillTiers(def.id) ? 3 : 1;
+        for (int8_t sk = skMin; sk <= skMax; ++sk) {
+            CaptureAndGetStock(sa::GetWeaponInfo(def.id, sk));
+        }
+    }
     ApplyAllHitmanVisualStances();
-    modlog::Info("[WMods] Captured stock CWeaponInfo table (%d entries) + applied visual Hitman stances.", sa::WEAPON_INFO_COUNT);
+    modlog::Info("[WMods] Captured stock CWeaponInfo map (%zu entries, extended=%d) + applied visual Hitman stances.",
+                 g_stockMap.size(), integrations::limits::IsWeaponInfoTableExtended() ? 1 : 0);
 }
 
 wdata::WeaponStats ComputeStats(uint32_t weaponId, const wdata::WeaponLoadout& L) {
@@ -347,10 +355,10 @@ wdata::WeaponStats ComputeStats(uint32_t weaponId, const wdata::WeaponLoadout& L
 
     const uint16_t statId   = GetWeaponSkillStatId(weaponId);
     const int8_t   baseTier = WeaponHasSkillTiers(weaponId) ? 0 : 1;
-    const int      baseIdx  = InfoIndex(sa::GetWeaponInfo(weaponId, baseTier));
-    if (baseIdx < 0) return s;
+    const sa::CWeaponInfo* basePtr = CaptureAndGetStock(sa::GetWeaponInfo(weaponId, baseTier));
+    if (!basePtr) return s;
 
-    const RawWeaponScores baseR = EvaluateWeaponScores(weaponId, g_stockTable[baseIdx], L, 0.0f);
+    const RawWeaponScores baseR = EvaluateWeaponScores(weaponId, *basePtr, L, 0.0f);
     s.damage   = std::clamp(static_cast<int>(std::round(baseR.damage)),   5, 120);
     s.fireRate = std::clamp(static_cast<int>(std::round(baseR.fireRate)), 5, 120);
     s.accuracy = std::clamp(static_cast<int>(std::round(baseR.accuracy)), 10, 120);
@@ -361,9 +369,9 @@ wdata::WeaponStats ComputeStats(uint32_t weaponId, const wdata::WeaponLoadout& L
         const sa::CPed* ped      = sa::FindPlayerPed(0);
         const int8_t  liveTier   = GetPlayerWeaponSkillTier(ped, weaponId);
         const float   liveSkill  = GetPlayerWeaponSkill01(weaponId);
-        const int     liveIdx    = InfoIndex(sa::GetWeaponInfo(weaponId, liveTier));
-        if (liveIdx >= 0 && (liveTier > baseTier || liveSkill > 0.001f)) {
-            const RawWeaponScores skillR = EvaluateWeaponScores(weaponId, g_stockTable[liveIdx], L, liveSkill);
+        const sa::CWeaponInfo* livePtr = CaptureAndGetStock(sa::GetWeaponInfo(weaponId, liveTier));
+        if (livePtr && (liveTier > baseTier || liveSkill > 0.001f)) {
+            const RawWeaponScores skillR = EvaluateWeaponScores(weaponId, *livePtr, L, liveSkill);
             ComputeWeaponSkillBonus(s.damage,   baseR.damage,   skillR.damage,   s.damageSkillBonus,   s.damageSkillPct);
             ComputeWeaponSkillBonus(s.fireRate, baseR.fireRate, skillR.fireRate, s.fireRateSkillBonus, s.fireRateSkillPct);
             ComputeWeaponSkillBonus(s.accuracy, baseR.accuracy, skillR.accuracy, s.accuracySkillBonus, s.accuracySkillPct);
@@ -466,8 +474,11 @@ void Tick() {
 
 void RestoreAllStock() {
     if (g_stockCaptured) {
-        auto* tbl = sa::GetWeaponInfoTable();
-        std::memcpy(tbl, g_stockTable, sizeof(g_stockTable));
+        for (auto& kv : g_stockMap) {
+            if (kv.first && !IsBadWritePtr(kv.first, sizeof(sa::CWeaponInfo))) {
+                *kv.first = kv.second;
+            }
+        }
         ApplyAllHitmanVisualStances();
     }
     g_hasAppliedMod    = false;

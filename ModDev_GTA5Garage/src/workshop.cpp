@@ -131,6 +131,9 @@ bool          g_vanillaEverOpened = false;
 bool          g_standaloneMode    = false;
 int           g_standaloneShopIdx = -1;
 sa::CVehicle* g_workshopVeh       = nullptr;
+bool          g_hasCustomReturn   = false;
+sa::CVector   g_customReturnPos{};
+float         g_customReturnHdg   = 0.0f;
 
 int           g_insideShopIdx     = -1;
 uint32_t      g_insideStartMs     = 0;
@@ -1277,25 +1280,31 @@ void ExitStandaloneWorkshop() {
 
         if (shopIdx >= 0 && shopIdx < 5 && h > 0) {
             const auto& shop = kModShops[shopIdx];
-            sa::ScriptCmd(0x04E4).Float(shop.exitX).Float(shop.exitY).Run(); // REQUEST_COLLISION
+            const float exX = g_hasCustomReturn ? g_customReturnPos.x : shop.exitX;
+            const float exY = g_hasCustomReturn ? g_customReturnPos.y : shop.exitY;
+            const float exZ = g_hasCustomReturn ? g_customReturnPos.z : shop.exitZ;
+            const float exH = g_hasCustomReturn ? g_customReturnHdg   : shop.exitHeading;
+            sa::ScriptCmd(0x04E4).Float(exX).Float(exY).Run(); // REQUEST_COLLISION
             sa::ScriptCmd(0x04BB).Int(0).Run();
             if (pedH > 0) sa::ScriptCmd(0x0860).Int(pedH).Int(0).Run();
             sa::ScriptCmd(0x0840).Int(h).Int(0).Run();
             // Synchronously stream exterior pavement collision BEFORE querying ground Z so the car NEVER falls!
-            sa::ScriptCmd(0x03CB).Float(shop.exitX).Float(shop.exitY).Float(shop.exitZ).Run(); // LOAD_SCENE
+            sa::ScriptCmd(0x03CB).Float(exX).Float(exY).Float(exZ).Run(); // LOAD_SCENE
 
-            float groundZ = shop.exitZ;
-            sa::ScriptCmd(0x02CE).Float(shop.exitX).Float(shop.exitY).Float(shop.exitZ + 2.5f).Out(groundZ).Run();
-            float placeZ = (groundZ > shop.exitZ - 3.0f && groundZ < shop.exitZ + 3.0f) ? (groundZ + 0.04f) : shop.exitZ;
+            float groundZ = exZ;
+            sa::ScriptCmd(0x02CE).Float(exX).Float(exY).Float(exZ + 2.5f).Out(groundZ).Run();
+            float placeZ = (groundZ > exZ - 3.0f && groundZ < exZ + 3.0f) ? (groundZ + 0.04f) : exZ;
 
             g_workshopVeh->MoveSpeed() = {0.0f, 0.0f, 0.0f};
-            sa::ScriptCmd(0x00AB).Int(h).Float(shop.exitX).Float(shop.exitY).Float(placeZ + 0.14f).Run();
-            sa::ScriptCmd(0x0175).Int(h).Float(shop.exitHeading).Run();
+            sa::ScriptCmd(0x00AB).Int(h).Float(exX).Float(exY).Float(placeZ + 0.14f).Run();
+            sa::ScriptCmd(0x0175).Int(h).Float(exH).Run();
             sa::ScriptCmd(0x04BA).Int(h).Float(0.0f).Run();
             sa::ScriptCmd(0x0519).Int(h).Int(0).Run(); // FREEZE_CAR_POSITION false
             sa::ScriptCmd(0x020A).Int(h).Int(1).Run(); // LOCK_CAR_DOORS unlocked
-            sa::ScriptCmd(0x0361).Str8(shop.name).Run(); // Keep garage door closed until player drives away
-            g_doorBlockedShopIdx = shopIdx;
+            if (!g_hasCustomReturn) {
+                sa::ScriptCmd(0x0361).Str8(shop.name).Run(); // Keep garage door closed until player drives away
+                g_doorBlockedShopIdx = shopIdx;
+            }
         } else if (h > 0) {
             sa::ScriptCmd(0x0519).Int(h).Int(0).Run();
             sa::ScriptCmd(0x020A).Int(h).Int(1).Run();
@@ -1312,9 +1321,10 @@ void ExitStandaloneWorkshop() {
     sa::GetPad0()[0x119] = 0;                  // Directly clear CPad::bDisablePlayerEnterCar
     sa::ScriptCmd(0x016A).Int(260).Int(1).Run();
 
-    g_standaloneMode = false;
-    g_inSubmenu      = false;
-    g_workshopVeh    = nullptr;
+    g_standaloneMode  = false;
+    g_hasCustomReturn = false;
+    g_inSubmenu       = false;
+    g_workshopVeh     = nullptr;
     g_waitLeaveBox   = true;
     g_standaloneCooldownUntilMs = sa::GetTimeMs() + 4000;
     ui::TriggerPostCloseShield(200);
@@ -1780,10 +1790,29 @@ sa::CVehicle* GetWorkshopVehicle() {
     return (g_vanillaHookMode || g_standaloneMode) ? g_workshopVeh : nullptr;
 }
 
+void OpenDirectWorkshop() {
+    if (IsWorkshopActive() || sa::IsPauseMenuActive() || sa::IsCutsceneRunning()) return;
+    sa::CVehicle* veh = sa::FindPlayerVehicle(0, false);
+    sa::CPed* ped = sa::FindPlayerPed(0);
+    if (!sa::IsVehicleValid(veh) || !sa::IsPedValid(ped) || veh->GetDriver() != ped || !veh->IsLandVehicle()) {
+        sa::PlayFrontendSound(sa::SFX_ERROR);
+        ui::ShowHelp("~y~Заедьте в мастерскую на транспорте.", "~y~Drive a land vehicle into the workshop.");
+        return;
+    }
+    g_hasCustomReturn = true;
+    g_customReturnPos = veh->GetPosition();
+    sa::CVector fwd   = veh->GetForward();
+    float hdg = std::atan2(-fwd.x, fwd.y) * (180.0f / 3.14159265f);
+    if (hdg < 0.0f) hdg += 360.0f;
+    g_customReturnHdg = hdg;
+    EnterStandaloneWorkshop(0, veh);
+}
+
 void Reset() {
     g_vanillaHookMode    = false;
     g_vanillaEverOpened  = false;
     g_standaloneMode     = false;
+    g_hasCustomReturn    = false;
     g_inSubmenu          = false;
     g_typingPlate        = false;
     g_workshopVeh        = nullptr;

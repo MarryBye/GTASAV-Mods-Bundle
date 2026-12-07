@@ -63,7 +63,7 @@ void SanitizeSafehouseStoredCars() {
             if (sc.m_nModelIndex == 0) continue;
             bool badPos = (!std::isfinite(sc.x) || !std::isfinite(sc.y) || !std::isfinite(sc.z) ||
                            std::fabs(sc.x) > 5000.0f || std::fabs(sc.y) > 5000.0f || std::fabs(sc.z) > 2000.0f);
-            bool badModel = (sc.m_nModelIndex < 400 || sc.m_nModelIndex > 611);
+            bool badModel = !integrations::limits::IsValidVehicleModel(static_cast<int32_t>(sc.m_nModelIndex));
             if (badPos || badModel) {
                 uint16_t oldMid = sc.m_nModelIndex;
                 sc.m_nModelIndex = 0;
@@ -622,7 +622,7 @@ void ApplySavedVehicleConfig(sa::CVehicle* veh, const mod::OwnedVehicle& data) {
             savedNitro = modId;
             continue;
         }
-        if (modId >= 1000 && modId <= 1193) {
+        if (modId >= 1000 && integrations::limits::GetModelInfo(modId) != nullptr) {
             sa::ScriptCmd(0x06E9).Int(modId).Run(); // REQUEST_VEHICLE_MOD
             requestedAny = true;
         }
@@ -636,7 +636,7 @@ void ApplySavedVehicleConfig(sa::CVehicle* veh, const mod::OwnedVehicle& data) {
         for (int i = 0; i < 15; ++i) {
             int16_t modId = data.visuals.upgrades[i];
             if (modId == 1008 || modId == 1009 || modId == 1010) continue;
-            if (modId >= 1000 && modId <= 1193) {
+            if (modId >= 1000 && integrations::limits::GetModelInfo(modId) != nullptr) {
                 int32_t dummyOut = 0;
                 sa::ScriptCmd(0x06E7).Int(handle).Int(modId).Out(dummyOut).Run(); // ADD_VEHICLE_MOD
                 sa::ScriptCmd(0x06EB).Int(modId).Run(); // MARK_VEHICLE_MOD_AS_NO_LONGER_NEEDED

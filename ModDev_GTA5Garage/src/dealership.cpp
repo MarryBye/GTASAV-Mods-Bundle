@@ -35,6 +35,7 @@ enum class VehClass : uint8_t {
     SpecialTactical,
     Boats,
     Aircraft,
+    AddonVehicles,
     Count
 };
 
@@ -55,6 +56,7 @@ constexpr ClassInfo kClasses[] = {
     {VehClass::SpecialTactical, "Эксклюзив и Спец.",   "Special & Tactical"},
     {VehClass::Boats,           "Лодки и Яхты",        "Boats & Yachts"},
     {VehClass::Aircraft,        "Авиация",             "Aircraft & Helis"},
+    {VehClass::AddonVehicles,   "Доп. транспорт",      "Addon Vehicles"},
 };
 
 struct CatalogVehicle {
@@ -331,6 +333,45 @@ bool     g_waitLeaveMarker      = false;
 int      g_waitLeaveSiteIdx     = -1;
 
 std::vector<const CatalogVehicle*> g_catList;
+std::vector<CatalogVehicle>        g_addonCatalog;
+bool                               g_addonsScanned = false;
+
+void EnsureAddonVehiclesDiscovered() {
+    if (g_addonsScanned) return;
+    g_addonsScanned = true;
+    g_addonCatalog.clear();
+
+    const int32_t maxId = integrations::limits::GetModelInfoMaxId();
+    for (int32_t id = 612; id < maxId; ++id) {
+        if (!integrations::limits::IsValidVehicleModel(id)) continue;
+        uint8_t* mi = reinterpret_cast<uint8_t*>(integrations::limits::GetModelInfo(id));
+        if (!mi) continue;
+        int32_t vtype = *reinterpret_cast<const int32_t*>(mi + 0x3C);
+        // Skip trains (6) and trailers (11)
+        if (vtype < 0 || vtype > 11 || vtype == sa::VEHICLE_TRAIN || vtype == sa::VEHICLE_TRAILER) continue;
+
+        bool isLand = (vtype == sa::VEHICLE_AUTOMOBILE || vtype == sa::VEHICLE_MTRUCK ||
+                       vtype == sa::VEHICLE_QUAD || vtype == sa::VEHICLE_BIKE || vtype == sa::VEHICLE_BMX);
+        int price = isLand ? 120000 : 450000;
+        auto st = tuning::ComputeStatsForModel(id, mod::PerformanceTuning{}, mod::VehicleWear{});
+        if (st.topSpeedKmh >= 220)      price = 380000;
+        else if (st.topSpeedKmh >= 185) price = 210000;
+        else if (st.topSpeedKmh >= 155) price = 135000;
+        else if (st.topSpeedKmh > 0)    price = 85000;
+
+        g_addonCatalog.push_back({id, VehClass::AddonVehicles, price, isLand});
+    }
+    if (!g_addonCatalog.empty()) {
+        modlog::Info("[Dealership] Discovered %zu addon vehicle(s) above model 611.", g_addonCatalog.size());
+    }
+}
+
+int VisibleClassCount() {
+    EnsureAddonVehiclesDiscovered();
+    return g_addonCatalog.empty()
+        ? static_cast<int>(VehClass::AddonVehicles)
+        : static_cast<int>(VehClass::Count);
+}
 
 int ScaledPrice(int basePrice) {
     int p = static_cast<int>(std::round((static_cast<float>(basePrice) * mod::Config().dealershipPriceMult) / 500.0f)) * 500;
@@ -338,11 +379,18 @@ int ScaledPrice(int basePrice) {
 }
 
 void RebuildClassList() {
+    EnsureAddonVehiclesDiscovered();
     g_catList.clear();
-    VehClass target = static_cast<VehClass>(std::clamp(g_catCursor, 0, static_cast<int>(VehClass::Count) - 1));
-    for (size_t i = 0; i < kCatalogCount; ++i) {
-        if (kCatalog[i].vclass == target) {
-            g_catList.push_back(&kCatalog[i]);
+    VehClass target = static_cast<VehClass>(std::clamp(g_catCursor, 0, VisibleClassCount() - 1));
+    if (target == VehClass::AddonVehicles) {
+        for (const auto& av : g_addonCatalog) {
+            g_catList.push_back(&av);
+        }
+    } else {
+        for (size_t i = 0; i < kCatalogCount; ++i) {
+            if (kCatalog[i].vclass == target) {
+                g_catList.push_back(&kCatalog[i]);
+            }
         }
     }
     if (g_vehCursor >= static_cast<int>(g_catList.size())) g_vehCursor = 0;
@@ -383,7 +431,7 @@ void SpawnShowroomPreview(int32_t modelId) {
     }
 
     DestroyPreviewVehicle();
-    if (modelId < 400 || modelId > 611) return;
+    if (!integrations::limits::IsValidVehicleModel(modelId)) return;
 
     const auto& site = kSites[g_siteIdx];
     sa::ScriptCmd(0x04E4).Float(site.px).Float(site.py).Run(); // REQUEST_COLLISION
@@ -617,7 +665,7 @@ void HandleMenuInput() {
     const bool back   = in.back;
 
     if (g_screen == Screen::Categories) {
-        const int n = static_cast<int>(VehClass::Count);
+        const int n = VisibleClassCount();
         if (ui::ListInput().ApplyToCursor(g_catCursor, n, in)) {
             sa::PlayFrontendSound(sa::SFX_SCROLL);
         } else if (in.accept) {
@@ -795,10 +843,15 @@ void Render2D() {
             .SetFooter(ui::StandardFooter("Открыть", "Open", "Выход", "Exit"))
             .SetSelected(g_catCursor);
 
-        for (int i = 0; i < static_cast<int>(VehClass::Count); ++i) {
+        const int visCount = VisibleClassCount();
+        for (int i = 0; i < visCount; ++i) {
             int cnt = 0;
-            for (size_t k = 0; k < kCatalogCount; ++k) {
-                if (kCatalog[k].vclass == kClasses[i].id) ++cnt;
+            if (kClasses[i].id == VehClass::AddonVehicles) {
+                cnt = static_cast<int>(g_addonCatalog.size());
+            } else {
+                for (size_t k = 0; k < kCatalogCount; ++k) {
+                    if (kCatalog[k].vclass == kClasses[i].id) ++cnt;
+                }
             }
             menu.AddItem(ui::Loc(kClasses[i].rus, kClasses[i].eng), std::to_string(cnt), ui::ColorMuted());
         }

@@ -56,4 +56,17 @@ inline uintptr_t HookJump(uintptr_t jmpAddr, uintptr_t newTarget) {
     return original;
 }
 
+// Scans [rangeStart, rangeEnd) for a 5-byte relative CALL (0xE8) targeting exactCallee.
+// Returns the address of the CALL instruction, or 0 if not found.
+inline uintptr_t FindCallTo(uintptr_t rangeStart, uintptr_t rangeEnd, uintptr_t exactCallee) {
+    if (!rangeStart || rangeEnd <= rangeStart + 5 || !exactCallee) return 0;
+    for (uintptr_t addr = rangeStart; addr + 5 <= rangeEnd; ++addr) {
+        if (Read<uint8_t>(addr) != 0xE8) continue;
+        int32_t rel = Read<int32_t>(addr + 1);
+        uintptr_t target = addr + 5 + static_cast<uintptr_t>(rel);
+        if (target == exactCallee) return addr;
+    }
+    return 0;
+}
+
 } // namespace mem

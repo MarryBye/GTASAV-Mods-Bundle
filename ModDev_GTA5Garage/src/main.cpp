@@ -38,6 +38,7 @@ common::SaveSlotTracker g_saveTracker{};
 void __cdecl BusOpenMechanic(bool fromPhone)   { delivery::OpenMechanicMenu(fromPhone); }
 void __cdecl BusOpenDealership(bool fromPhone) { dealership::OpenRemote(fromPhone); }
 void __cdecl BusOpenInsurance(bool fromPhone)  { delivery::OpenInsuranceMenu(fromPhone); }
+void __cdecl BusOpenWorkshop()                 { workshop::OpenDirectWorkshop(); }
 bool __cdecl BusIsAnyGarageMenuOpen()          { return workshop::IsWorkshopActive() || delivery::IsMenuOpen() || dealership::IsActive(); }
 bool __cdecl BusIsWorkshopClaimed()            { return workshop::ShouldClaimWorkshopPanel(); }
 int  __cdecl BusGetOwnedCount()                { return garage::CountOccupied(); }
@@ -57,6 +58,7 @@ void RegisterWithBus() {
         b->garageOpenMechanic    = &BusOpenMechanic;
         b->garageOpenDealership  = &BusOpenDealership;
         b->garageOpenInsurance   = &BusOpenInsurance;
+        b->garageOpenWorkshop    = &BusOpenWorkshop;
         b->garageIsAnyMenuOpen   = &BusIsAnyGarageMenuOpen;
         b->garageGetOwnedCount   = &BusGetOwnedCount;
         b->garageGetWreckedCount = &BusGetWreckedCount;

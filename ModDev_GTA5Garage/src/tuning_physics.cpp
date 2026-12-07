@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <windows.h>
 #include "audio.hpp"
 #include "garage_config.hpp"
@@ -24,7 +25,7 @@ struct TrackedVehicle {
     bool                   inUse        = false;
     sa::CVehicle*          veh          = nullptr;
     int32_t                handle       = -1;
-    int16_t                modelId      = 0;
+    int32_t                modelId      = 0;
     sa::tHandlingData*     origHandling = nullptr;
     sa::tHandlingData      baseHandling{};   // Clean snapshot of stock handling
     sa::tHandlingData      customHandling{}; // Isolated per-vehicle handling instance!
@@ -49,7 +50,7 @@ struct CachedModelHandling {
     uint32_t          subClass = sa::VEHICLE_AUTOMOBILE;
     sa::tHandlingData handling{};
 };
-CachedModelHandling g_modelBaseCache[212]; // Models 400..611
+std::unordered_map<int32_t, CachedModelHandling> g_modelBaseCache; // Supports vanilla 400..611 AND ANY addon vehicle ID!
 
 inline bool IsFourWheelSubClass(uint32_t subClass) {
     return subClass == sa::VEHICLE_AUTOMOBILE ||
@@ -96,15 +97,15 @@ inline bool IsHandlingSane(const sa::tHandlingData* h) {
 }
 
 void CacheModelHandling(int32_t modelId, uint32_t subClass, const sa::tHandlingData* h) {
-    if (modelId < 400 || modelId > 611 || !IsHandlingSane(h)) return;
-    auto& slot = g_modelBaseCache[modelId - 400];
+    if (modelId < 400 || !IsHandlingSane(h)) return;
+    auto& slot = g_modelBaseCache[modelId];
     slot.valid    = true;
     slot.subClass = subClass;
     std::memcpy(&slot.handling, h, sizeof(sa::tHandlingData));
 }
 
 bool LoadHandlingFromCfgFallback(int32_t modelId, sa::tHandlingData& out, uint32_t& outSubClass) {
-    if (modelId < 400 || modelId > 611) return false;
+    if (modelId < 400 || !integrations::limits::IsValidVehicleModel(modelId)) return false;
     const std::string& gDir = mod::Config().gameDir;
     if (gDir.empty()) return false;
 
@@ -367,16 +368,21 @@ inline bool HasHandlingTuningUpgrades(const mod::PerformanceTuning& c) {
            c.brakesLevel > 0 || c.tiresGripLevel > 0 || c.turbo;
 }
 
+inline bool NeedsCustomHandling(const TrackedVehicle& tv) {
+    if (HasHandlingTuningUpgrades(tv.cfg)) return true;
+    if (mod::Config().enableWearSystem && tv.wear.HasAnyWear()) return true;
+    if (tv.appliedSkill01 > 0.005f) return true;
+    return false;
+}
+
 void RebuildHandling(TrackedVehicle& tv, float driverSkill01) {
     if (!tv.origHandling || !sa::IsVehicleValid(tv.veh)) return;
 
     tv.wear.ClampAll();
     tv.appliedSkill01 = std::clamp(driverSkill01, 0.0f, 1.0f);
 
-    // Leave ordinary untuned stock vehicles on their untouched native handling pointer
-    // so vanilla & external vehicle deformation / physics mods never see unexpected handling swaps!
-    const bool useCustomHandling = HasHandlingTuningUpgrades(tv.cfg);
-    if (useCustomHandling) {
+    // Apply isolated custom handling whenever vehicle has workshop tuning, mechanical wear, OR driver skill mastery!
+    if (NeedsCustomHandling(tv)) {
         BuildTunedHandling(tv.baseHandling, tv.veh->IsFourWheelLike(), tv.cfg, tv.wear, tv.appliedSkill01, tv.customHandling);
         tv.veh->HandlingData() = &tv.customHandling;
     } else {
@@ -500,7 +506,7 @@ VehicleStats ComputeStats(sa::CVehicle* veh, const mod::PerformanceTuning& cfg, 
 }
 
 VehicleStats ComputeStatsForModel(int32_t modelId, const mod::PerformanceTuning& cfg, const mod::VehicleWear& wear) {
-    if (modelId < 400 || modelId > 611) return VehicleStats{};
+    if (!integrations::limits::IsValidVehicleModel(modelId)) return VehicleStats{};
 
     // Tier 1: Live tracked vehicle of this model (100% exact clean base handling snapshot!)
     for (int i = 0; i < MAX_TRACKED_VEHICLES; ++i) {
@@ -529,26 +535,27 @@ VehicleStats ComputeStatsForModel(int32_t modelId, const mod::PerformanceTuning&
     }
 
     // Tier 3: Previously cached live handling snapshot for this model
-    if (g_modelBaseCache[modelId - 400].valid) {
-        const auto& c = g_modelBaseCache[modelId - 400];
+    if (auto it = g_modelBaseCache.find(modelId); it != g_modelBaseCache.end() && it->second.valid) {
+        const auto& c = it->second;
         return ComputeStatsFromHandling(c.handling, c.subClass, cfg, wear);
     }
 
     // Tier 4: Runtime-patched gHandlingDataMgr lookup via shared Limit Adjusters integration!
     uint8_t* handlingBase = integrations::limits::GetHandlingDataMgrBase();
     const bool handlingRelocated = (reinterpret_cast<uintptr_t>(handlingBase) != 0x00C2B9DCu);
-    const int  maxHandlingId     = handlingRelocated ? 1024 : 210;
+    const int  maxHandlingId     = handlingRelocated ? 4096 : 210;
 
     uint8_t* mi = reinterpret_cast<uint8_t*>(integrations::limits::GetModelInfo(modelId));
     if (mi && handlingBase) {
-        uint8_t hid = *reinterpret_cast<const uint8_t*>(mi + 0x4A);
+        // CVehicleModelInfo::m_nHandlingId @ +0x4A is uint16_t (supports >255 handling IDs under FLA!)
+        uint16_t hid = *reinterpret_cast<const uint16_t*>(mi + 0x4A);
         int32_t vtype = *reinterpret_cast<const int32_t*>(mi + 0x3C);
         uint32_t sc = (vtype >= 0 && vtype <= 11) ? static_cast<uint32_t>(vtype) : sa::VEHICLE_AUTOMOBILE;
 
         if (static_cast<int>(hid) < maxHandlingId) {
             const auto* base = reinterpret_cast<const sa::tHandlingData*>(
                 handlingBase + static_cast<size_t>(hid) * 0xE0u);
-            if (IsHandlingSane(base)) {
+            if (!IsBadReadPtr(base, sizeof(sa::tHandlingData)) && IsHandlingSane(base)) {
                 CacheModelHandling(modelId, sc, base);
                 return ComputeStatsFromHandling(*base, sc, cfg, wear);
             }
@@ -563,7 +570,7 @@ VehicleStats ComputeStatsForModel(int32_t modelId, const mod::PerformanceTuning&
             if (hid2 >= 0 && hid2 < maxHandlingId) {
                 const auto* base2 = reinterpret_cast<const sa::tHandlingData*>(
                     handlingBase + static_cast<size_t>(hid2) * 0xE0u);
-                if (IsHandlingSane(base2)) {
+                if (!IsBadReadPtr(base2, sizeof(sa::tHandlingData)) && IsHandlingSane(base2)) {
                     CacheModelHandling(modelId, sc, base2);
                     return ComputeStatsFromHandling(*base2, sc, cfg, wear);
                 }
@@ -655,7 +662,11 @@ void EnsureStreetVehicleWear(sa::CVehicle* veh) {
     // Don't artificially slow down scripted mission-spawned vehicles during active story missions
     if (sa::IsOnMission() && veh->CreatedBy() == 2) return;
 
-    // Deterministic per-vehicle wear roll strictly averaging 35%..85% across all 6 subsystems
+    // Weighted street vehicle wear distribution:
+    //  - 70% typical worn street cars: 55%..80% average wear
+    //  - 13% well-kept used cars:      25%..50% average wear
+    //  - 10% rough clunkers:           80%..92% average wear
+    //  -  7% rare near-mint gems:       0%..10% average wear
     uint32_t seed = static_cast<uint32_t>(sa::GetVehicleHandle(veh)) * 2654435761u ^
                     static_cast<uint32_t>(veh->GetModelIndex()) * 2246822519u ^
                     (sa::GetTimeMs() / 4000u) * 3266489917u;
@@ -664,22 +675,52 @@ void EnsureStreetVehicleWear(sa::CVehicle* veh) {
         return static_cast<float>((seed >> 8) & 0xFFFF) / 65535.0f;
     };
 
-    float targetAvg = 35.0f + nextF() * 50.0f; // 35%..85% average mechanical wear!
+    const float tierRoll = nextF();
+    float targetAvg = 68.0f;
+    float spread    = 20.0f;
+    float minPart   = 38.0f;
+    float maxPart   = 92.0f;
+    if (tierRoll < 0.07f) {
+        // Rare mint / near-new survivor (0..10%)
+        targetAvg = nextF() * 10.0f;
+        spread    = 8.0f;
+        minPart   = 0.0f;
+        maxPart   = 14.0f;
+    } else if (tierRoll < 0.20f) {
+        // Decent maintained car (25..50%)
+        targetAvg = 25.0f + nextF() * 25.0f;
+        spread    = 18.0f;
+        minPart   = 12.0f;
+        maxPart   = 65.0f;
+    } else if (tierRoll < 0.90f) {
+        // Most common street condition (55..80%)
+        targetAvg = 55.0f + nextF() * 25.0f;
+        spread    = 22.0f;
+        minPart   = 38.0f;
+        maxPart   = 92.0f;
+    } else {
+        // Heavy clunker (80..92%)
+        targetAvg = 80.0f + nextF() * 12.0f;
+        spread    = 14.0f;
+        minPart   = 65.0f;
+        maxPart   = 97.0f;
+    }
+
     float raw[6];
     float sum = 0.0f;
     for (int i = 0; i < 6; ++i) {
-        raw[i] = std::clamp(targetAvg + (nextF() - 0.5f) * 28.0f, 18.0f, 96.0f);
+        raw[i] = std::clamp(targetAvg + (nextF() - 0.5f) * spread, minPart, maxPart);
         sum += raw[i];
     }
     float shift = targetAvg - (sum / 6.0f);
 
     mod::VehicleWear w{};
-    w.engine       = std::clamp(raw[0] + shift, 15.0f, 97.0f);
-    w.transmission = std::clamp(raw[1] + shift, 15.0f, 97.0f);
-    w.brakes       = std::clamp(raw[2] + shift, 15.0f, 97.0f);
-    w.tires        = std::clamp(raw[3] + shift, 15.0f, 97.0f);
-    w.suspension   = std::clamp(raw[4] + shift, 15.0f, 97.0f);
-    w.chassis      = std::clamp(raw[5] + shift, 15.0f, 97.0f);
+    w.engine       = std::clamp(raw[0] + shift, minPart, maxPart);
+    w.transmission = std::clamp(raw[1] + shift, minPart, maxPart);
+    w.brakes       = std::clamp(raw[2] + shift, minPart, maxPart);
+    w.tires        = std::clamp(raw[3] + shift, minPart, maxPart);
+    w.suspension   = std::clamp(raw[4] + shift, minPart, maxPart);
+    w.chassis      = std::clamp(raw[5] + shift, minPart, maxPart);
     w.ClampAll();
 
     ApplyTuning(veh, mod::PerformanceTuning{}, &w);
@@ -737,7 +778,7 @@ void TickAll() {
             RebuildHandling(tv, targetSkill);
         }
 
-        if (HasHandlingTuningUpgrades(tv.cfg)) {
+        if (NeedsCustomHandling(tv)) {
             if (v->HandlingData() != &tv.customHandling && tv.origHandling != nullptr) {
                 v->HandlingData() = &tv.customHandling;
             }

@@ -16,8 +16,9 @@ struct ConfigData {
     bool  enableWeaponAudio   = true;
     float audioVolume         = 0.65f;
 
-    bool  enableWeaponWheel   = true;
-    int   wheelKey            = VK_TAB; // 9 = TAB (hold for wheel; Mouse Wheel also opens)
+    bool    enableWeaponWheel   = true;
+    uint8_t wheelTriggerMode    = 0;      // 0 = TAB + Scroll, 1 = TAB Only, 2 = Scroll Only, 3 = Off
+    int     wheelKey            = VK_TAB; // 9 = TAB (hold for wheel; Mouse Wheel also opens)
 
     int priceSuppressor    = 2200;
     int priceCompensator   = 1800;
@@ -59,6 +60,19 @@ inline void Load(HMODULE selfModule) {
 
     c.enableWeaponWheel = common::IniReadBool(p, "WeaponWheel", "EnableWeaponWheel", true);
     c.wheelKey          = common::IniReadInt(p, "WeaponWheel", "WheelKey", VK_TAB);
+    {
+        std::string modeStr = common::IniReadString(p, "WeaponWheel", "WheelTriggerMode", "both");
+        if (!c.enableWeaponWheel || _stricmp(modeStr.c_str(), "off") == 0 || modeStr == "3") {
+            c.wheelTriggerMode = 3;
+        } else if (_stricmp(modeStr.c_str(), "tab") == 0 || modeStr == "1") {
+            c.wheelTriggerMode = 1;
+        } else if (_stricmp(modeStr.c_str(), "scroll") == 0 || _stricmp(modeStr.c_str(), "wheel") == 0 || modeStr == "2") {
+            c.wheelTriggerMode = 2;
+        } else {
+            c.wheelTriggerMode = 0; // both
+        }
+        c.enableWeaponWheel = (c.wheelTriggerMode != 3);
+    }
 
     c.priceSuppressor    = common::IniReadInt(p, "Prices", "Suppressor",    2200);
     c.priceCompensator   = common::IniReadInt(p, "Prices", "Compensator",   1800);
@@ -72,6 +86,17 @@ inline void Load(HMODULE selfModule) {
     c.priceLaserGreen    = common::IniReadInt(p, "Prices", "LaserGreen",    1800);
 
     ui::SetUseRussian(c.useRussian);
+}
+
+inline void SetWheelTriggerMode(uint8_t mode, bool persistIni = true) {
+    auto& c = Get();
+    c.wheelTriggerMode  = (mode <= 3u) ? mode : 0u;
+    c.enableWeaponWheel = (c.wheelTriggerMode != 3u);
+    if (persistIni && !c.iniPath.empty()) {
+        static constexpr const char* kNames[4] = {"both", "tab", "scroll", "off"};
+        WritePrivateProfileStringA("WeaponWheel", "EnableWeaponWheel", c.enableWeaponWheel ? "1" : "0", c.iniPath.c_str());
+        WritePrivateProfileStringA("WeaponWheel", "WheelTriggerMode", kNames[c.wheelTriggerMode], c.iniPath.c_str());
+    }
 }
 
 } // namespace wcfg

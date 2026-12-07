@@ -15,6 +15,7 @@ void Render2D();
 void OpenUnlocksMenu(bool fromPhone);
 bool IsUnlocksMenuOpen();
 void PulseHudBar();
+void SetMaxRank();
 
 void Shutdown();
 

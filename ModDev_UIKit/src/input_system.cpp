@@ -152,22 +152,22 @@ void LoadDefaults() {
         g_bindings[static_cast<int>(act)].assign(list.begin(), list.end());
     };
 
-    // --- On Foot ---
-    set(A::Foot_MoveForward,  {MakeBind(MakeKey('W')), MakeBind(MakeKey(VK_UP)),    MakeBind(MakePad(GP_LSTICK_UP))});
-    set(A::Foot_MoveBack,     {MakeBind(MakeKey('S')), MakeBind(MakeKey(VK_DOWN)),  MakeBind(MakePad(GP_LSTICK_DOWN))});
-    set(A::Foot_MoveLeft,     {MakeBind(MakeKey('A')), MakeBind(MakeKey(VK_LEFT)),  MakeBind(MakePad(GP_LSTICK_LEFT))});
-    set(A::Foot_MoveRight,    {MakeBind(MakeKey('D')), MakeBind(MakeKey(VK_RIGHT)), MakeBind(MakePad(GP_LSTICK_RIGHT))});
+    // --- On Foot (Clean Modern PC + GTA V Gamepad — no obsolete LCtrl/Arrow/Enter clutter!) ---
+    set(A::Foot_MoveForward,  {MakeBind(MakeKey('W')), MakeBind(MakePad(GP_LSTICK_UP))});
+    set(A::Foot_MoveBack,     {MakeBind(MakeKey('S')), MakeBind(MakePad(GP_LSTICK_DOWN))});
+    set(A::Foot_MoveLeft,     {MakeBind(MakeKey('A')), MakeBind(MakePad(GP_LSTICK_LEFT))});
+    set(A::Foot_MoveRight,    {MakeBind(MakeKey('D')), MakeBind(MakePad(GP_LSTICK_RIGHT))});
     set(A::Foot_Sprint,       {MakeBind(MakeKey(VK_SPACE)),  MakeBind(MakePad(GP_A))});
     set(A::Foot_Jump,         {MakeBind(MakeKey(VK_LSHIFT)), MakeBind(MakePad(GP_X))});
     set(A::Foot_Crouch,       {MakeBind(MakeKey('C')),       MakeBind(MakePad(GP_LS))});
     set(A::Foot_Walk,         {MakeBind(MakeKey(VK_LMENU))});
-    set(A::Foot_Fire,         {MakeBind(MakeMouse(MOUSE_LMB)), MakeBind(MakeKey(VK_LCONTROL)), MakeBind(MakePad(GP_RT))});
+    set(A::Foot_Fire,         {MakeBind(MakeMouse(MOUSE_LMB)), MakeBind(MakePad(GP_RT))});
     set(A::Foot_Aim,          {MakeBind(MakeMouse(MOUSE_RMB)), MakeBind(MakePad(GP_LT))});
     set(A::Foot_NextWeapon,   {MakeBind(MakeMouse(MOUSE_WHEEL_DOWN)), MakeBind(MakeKey('E')), MakeBind(MakePad(GP_DPAD_RIGHT))});
     set(A::Foot_PrevWeapon,   {MakeBind(MakeMouse(MOUSE_WHEEL_UP)),   MakeBind(MakeKey('Q')), MakeBind(MakePad(GP_DPAD_LEFT))});
     set(A::Foot_ZoomIn,       {MakeBind(MakeMouse(MOUSE_WHEEL_UP)),   MakeBind(MakeKey('X')), MakeBind(MakePad(GP_RB))});
     set(A::Foot_ZoomOut,      {MakeBind(MakeMouse(MOUSE_WHEEL_DOWN)), MakeBind(MakeKey('Z')), MakeBind(MakePad(GP_LB))});
-    set(A::Foot_EnterExit,    {MakeBind(MakeKey('F')), MakeBind(MakeKey(VK_RETURN)), MakeBind(MakePad(GP_Y))});
+    set(A::Foot_EnterExit,    {MakeBind(MakeKey('F')), MakeBind(MakePad(GP_Y))});
     set(A::Foot_ActionAnswer, {MakeBind(MakeKey(VK_TAB)), MakeBind(MakePad(GP_LB))});
     set(A::Foot_ChangeCamera, {MakeBind(MakeKey('V')), MakeBind(MakePad(GP_BACK))});
     set(A::Foot_LookBehind,   {MakeBind(MakeMouse(MOUSE_MMB)), MakeBind(MakePad(GP_RS))});
@@ -180,15 +180,15 @@ void LoadDefaults() {
     set(A::Mod_Inventory,     {MakeBind(MakeKey(VK_F7))});
 
     // --- Vehicles (Cars / Boats) ---
-    set(A::Veh_Accelerate,    {MakeBind(MakeKey('W')), MakeBind(MakeKey(VK_UP)),   MakeBind(MakePad(GP_RT))});
-    set(A::Veh_BrakeReverse,  {MakeBind(MakeKey('S')), MakeBind(MakeKey(VK_DOWN)), MakeBind(MakePad(GP_LT))});
-    set(A::Veh_SteerLeft,     {MakeBind(MakeKey('A')), MakeBind(MakeKey(VK_LEFT)), MakeBind(MakePad(GP_LSTICK_LEFT))});
-    set(A::Veh_SteerRight,    {MakeBind(MakeKey('D')), MakeBind(MakeKey(VK_RIGHT)),MakeBind(MakePad(GP_LSTICK_RIGHT))});
+    set(A::Veh_Accelerate,    {MakeBind(MakeKey('W')), MakeBind(MakePad(GP_RT))});
+    set(A::Veh_BrakeReverse,  {MakeBind(MakeKey('S')), MakeBind(MakePad(GP_LT))});
+    set(A::Veh_SteerLeft,     {MakeBind(MakeKey('A')), MakeBind(MakePad(GP_LSTICK_LEFT))});
+    set(A::Veh_SteerRight,    {MakeBind(MakeKey('D')), MakeBind(MakePad(GP_LSTICK_RIGHT))});
     set(A::Veh_Handbrake,     {MakeBind(MakeKey(VK_SPACE)), MakeBind(MakePad(GP_RB)), MakeBind(MakePad(GP_A))});
-    set(A::Veh_EnterExit,     {MakeBind(MakeKey('F')), MakeBind(MakeKey(VK_RETURN)), MakeBind(MakePad(GP_Y))});
-    set(A::Veh_Horn,          {MakeBind(MakeKey('H')), MakeBind(MakeKey(VK_CAPITAL)), MakeBind(MakePad(GP_LS))});
-    set(A::Veh_Fire,          {MakeBind(MakeMouse(MOUSE_LMB)), MakeBind(MakeKey(VK_LCONTROL)), MakeBind(MakePad(GP_LB))});
-    set(A::Veh_AltFire,       {MakeBind(MakeKey(VK_LMENU)), MakeBind(MakePad(GP_B))});
+    set(A::Veh_EnterExit,     {MakeBind(MakeKey('F')), MakeBind(MakePad(GP_Y))});
+    set(A::Veh_Horn,          {MakeBind(MakeKey('H')), MakeBind(MakePad(GP_LS))});
+    set(A::Veh_Fire,          {MakeBind(MakeMouse(MOUSE_LMB)), MakeBind(MakePad(GP_LB))});
+    set(A::Veh_AltFire,       {MakeBind(MakeMouse(MOUSE_RMB)), MakeBind(MakePad(GP_B))});
     set(A::Veh_LookLeft,      {MakeBind(MakeKey('Q'))});
     set(A::Veh_LookRight,     {MakeBind(MakeKey('E'))});
     set(A::Veh_LookBehind,    {MakeBind(MakeMouse(MOUSE_MMB)), MakeBind(MakePad(GP_RS))});
@@ -206,13 +206,13 @@ void LoadDefaults() {
     // --- Bikes & Bicycles ---
     set(A::Bike_Accelerate,   {MakeBind(MakeKey('W')), MakeBind(MakePad(GP_RT)), MakeBind(MakePad(GP_A))});
     set(A::Bike_BrakeReverse, {MakeBind(MakeKey('S')), MakeBind(MakePad(GP_LT)), MakeBind(MakePad(GP_X))});
-    set(A::Bike_SteerLeft,    {MakeBind(MakeKey('A')), MakeBind(MakeKey(VK_LEFT)),  MakeBind(MakePad(GP_LSTICK_LEFT))});
-    set(A::Bike_SteerRight,   {MakeBind(MakeKey('D')), MakeBind(MakeKey(VK_RIGHT)), MakeBind(MakePad(GP_LSTICK_RIGHT))});
+    set(A::Bike_SteerLeft,    {MakeBind(MakeKey('A')), MakeBind(MakePad(GP_LSTICK_LEFT))});
+    set(A::Bike_SteerRight,   {MakeBind(MakeKey('D')), MakeBind(MakePad(GP_LSTICK_RIGHT))});
     set(A::Bike_LeanForward,  {MakeBind(MakeKey(VK_UP)),   MakeBind(MakePad(GP_LSTICK_UP))});
     set(A::Bike_LeanBack,     {MakeBind(MakeKey(VK_DOWN)), MakeBind(MakePad(GP_LSTICK_DOWN))});
-    set(A::Bike_HandbrakeHop, {MakeBind(MakeKey(VK_SPACE)), MakeBind(MakeKey(VK_LCONTROL)), MakeBind(MakePad(GP_RB))});
+    set(A::Bike_HandbrakeHop, {MakeBind(MakeKey(VK_SPACE)), MakeBind(MakePad(GP_RB))});
     set(A::Bike_Fire,         {MakeBind(MakeMouse(MOUSE_LMB)), MakeBind(MakePad(GP_LB))});
-    set(A::Bike_EnterExit,    {MakeBind(MakeKey('F')), MakeBind(MakeKey(VK_RETURN)), MakeBind(MakePad(GP_Y))});
+    set(A::Bike_EnterExit,    {MakeBind(MakeKey('F')), MakeBind(MakePad(GP_Y))});
     set(A::Bike_ChangeCamera, {MakeBind(MakeKey('V')), MakeBind(MakePad(GP_BACK))});
     set(A::Bike_LookBehind,   {MakeBind(MakeMouse(MOUSE_MMB)), MakeBind(MakePad(GP_RS))});
 
@@ -223,12 +223,12 @@ void LoadDefaults() {
     set(A::Air_RudderRight,   {MakeBind(MakeKey('E')), MakeBind(MakePad(GP_RB))});
     set(A::Air_PitchForward,  {MakeBind(MakeKey(VK_UP)),   MakeBind(MakePad(GP_LSTICK_UP))});
     set(A::Air_PitchBack,     {MakeBind(MakeKey(VK_DOWN)), MakeBind(MakePad(GP_LSTICK_DOWN))});
-    set(A::Air_RollLeft,      {MakeBind(MakeKey('A')), MakeBind(MakeKey(VK_LEFT)),  MakeBind(MakePad(GP_LSTICK_LEFT))});
-    set(A::Air_RollRight,     {MakeBind(MakeKey('D')), MakeBind(MakeKey(VK_RIGHT)), MakeBind(MakePad(GP_LSTICK_RIGHT))});
+    set(A::Air_RollLeft,      {MakeBind(MakeKey('A')), MakeBind(MakePad(GP_LSTICK_LEFT))});
+    set(A::Air_RollRight,     {MakeBind(MakeKey('D')), MakeBind(MakePad(GP_LSTICK_RIGHT))});
     set(A::Air_LandingGear,   {MakeBind(MakeKey('2')), MakeBind(MakePad(GP_RS))});
-    set(A::Air_FirePrimary,   {MakeBind(MakeMouse(MOUSE_LMB)), MakeBind(MakeKey(VK_LCONTROL)), MakeBind(MakePad(GP_A))});
-    set(A::Air_FireSecondary, {MakeBind(MakeKey(VK_SPACE)), MakeBind(MakeKey(VK_LMENU)), MakeBind(MakePad(GP_B))});
-    set(A::Air_EnterExit,     {MakeBind(MakeKey('F')), MakeBind(MakeKey(VK_RETURN)), MakeBind(MakePad(GP_Y))});
+    set(A::Air_FirePrimary,   {MakeBind(MakeMouse(MOUSE_LMB)), MakeBind(MakePad(GP_A))});
+    set(A::Air_FireSecondary, {MakeBind(MakeKey(VK_SPACE)), MakeBind(MakePad(GP_B))});
+    set(A::Air_EnterExit,     {MakeBind(MakeKey('F')), MakeBind(MakePad(GP_Y))});
     set(A::Air_ChangeCamera,  {MakeBind(MakeKey('V')), MakeBind(MakePad(GP_BACK))});
     set(A::Air_LookBehind,    {MakeBind(MakeMouse(MOUSE_MMB)), MakeBind(MakePad(GP_LS))});
 
@@ -303,6 +303,7 @@ void SaveConfigImpl() {
     if (g_iniPath.empty()) return;
     const char* p = g_iniPath.c_str();
 
+    WritePrivateProfileStringA("Settings", "ControlsSchema",  "2", p);
     WritePrivateProfileStringA("Settings", "GamepadDeadzone", std::to_string(g_deadzonePct).c_str(), p);
     WritePrivateProfileStringA("Settings", "HoldThresholdMs", std::to_string(g_holdThresholdMs).c_str(), p);
 
@@ -337,8 +338,9 @@ void LoadConfigImpl() {
         return;
     }
     const char* p = g_iniPath.c_str();
-    g_deadzonePct     = std::clamp(common::IniReadInt(p, "Settings", "GamepadDeadzone", 22), 8, 45);
-    g_holdThresholdMs = std::clamp(common::IniReadInt(p, "Settings", "HoldThresholdMs", 320), 150, 1000);
+    const int schemaVer = common::IniReadInt(p, "Settings", "ControlsSchema", 1);
+    g_deadzonePct       = std::clamp(common::IniReadInt(p, "Settings", "GamepadDeadzone", 22), 8, 45);
+    g_holdThresholdMs   = std::clamp(common::IniReadInt(p, "Settings", "HoldThresholdMs", 320), 150, 1000);
 
     // Parse custom ETS 2 modifier list (only if present in file)
     char buf[1024] = {};
@@ -379,6 +381,51 @@ void LoadConfigImpl() {
                 }
             }
         }
+    }
+
+    // One-time v1 -> v2 migration: strip obsolete vanilla modifier-conflicting defaults (LCtrl, CapsLock, LAlt)
+    // while preserving all user-added bindings and custom combos!
+    if (schemaVer < 2) {
+        using namespace input;
+        using A = GameAction;
+        auto removeUnmodKey = [&](A act, uint16_t vk) {
+            auto& vec = g_bindings[static_cast<int>(act)];
+            vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const ControlBinding& b) {
+                return !b.HasModifier() && b.trigger == MakeKey(vk);
+            }), vec.end());
+        };
+        removeUnmodKey(A::Foot_Fire,        VK_LCONTROL);
+        removeUnmodKey(A::Veh_Fire,         VK_LCONTROL);
+        removeUnmodKey(A::Bike_HandbrakeHop,VK_LCONTROL);
+        removeUnmodKey(A::Air_FirePrimary,  VK_LCONTROL);
+        removeUnmodKey(A::Veh_Horn,         VK_CAPITAL);
+        removeUnmodKey(A::Air_FireSecondary,VK_LMENU);
+        removeUnmodKey(A::Foot_EnterExit,   VK_RETURN);
+        removeUnmodKey(A::Veh_EnterExit,    VK_RETURN);
+        removeUnmodKey(A::Bike_EnterExit,   VK_RETURN);
+        removeUnmodKey(A::Air_EnterExit,    VK_RETURN);
+        removeUnmodKey(A::Foot_MoveForward, VK_UP);
+        removeUnmodKey(A::Foot_MoveBack,    VK_DOWN);
+        removeUnmodKey(A::Foot_MoveLeft,    VK_LEFT);
+        removeUnmodKey(A::Foot_MoveRight,   VK_RIGHT);
+        removeUnmodKey(A::Veh_Accelerate,   VK_UP);
+        removeUnmodKey(A::Veh_BrakeReverse, VK_DOWN);
+        removeUnmodKey(A::Veh_SteerLeft,    VK_LEFT);
+        removeUnmodKey(A::Veh_SteerRight,   VK_RIGHT);
+        removeUnmodKey(A::Bike_SteerLeft,   VK_LEFT);
+        removeUnmodKey(A::Bike_SteerRight,  VK_RIGHT);
+        removeUnmodKey(A::Air_RollLeft,     VK_LEFT);
+        removeUnmodKey(A::Air_RollRight,    VK_RIGHT);
+
+        // Migrate Veh_AltFire from modifier LAlt -> RMB if not already bound to RMB
+        removeUnmodKey(A::Veh_AltFire, VK_LMENU);
+        auto& altVec = g_bindings[static_cast<int>(A::Veh_AltFire)];
+        bool hasRmb = false;
+        for (const auto& b : altVec) if (!b.HasModifier() && b.trigger == MakeMouse(MOUSE_RMB)) hasRmb = true;
+        if (!hasRmb) altVec.insert(altVec.begin(), MakeBind(MakeMouse(MOUSE_RMB)));
+
+        SaveConfigImpl();
+        modlog::Info("[InputSystem] Migrated GTA5Controls.ini schema v1 -> v2 (removed obsolete vanilla defaults).");
     }
 }
 

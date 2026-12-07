@@ -6,6 +6,7 @@
 #include <vector>
 #include <windows.h>
 #include "ammu_shop.hpp"
+#include "integrations/limit_adjusters.hpp"
 #include "integrations/sacoop.hpp"
 #include "log.hpp"
 #include "memory.hpp"
@@ -24,16 +25,18 @@ namespace {
 
 constexpr float kPi  = 3.14159265358979323846f;
 constexpr float kPi2 = 6.28318530718530717959f;
+constexpr int   kSectorCount = wdata::kWheelCategoryCount; // 9 sectors!
 
-constexpr wdata::WeaponCategory kSectorCats[8] = {
-    wdata::WeaponCategory::Pistols,  // 0: 12:00
-    wdata::WeaponCategory::SMGs,     // 1:  1:30
-    wdata::WeaponCategory::Rifles,   // 2:  3:00
-    wdata::WeaponCategory::Snipers,  // 3:  4:30
-    wdata::WeaponCategory::Heavy,    // 4:  6:00
-    wdata::WeaponCategory::Shotguns, // 5:  7:30
-    wdata::WeaponCategory::Thrown,   // 6:  9:00
-    wdata::WeaponCategory::Melee,    // 7: 10:30
+constexpr wdata::WeaponCategory kSectorCats[kSectorCount] = {
+    wdata::WeaponCategory::Pistols,  // 0: 12:00 (Key 1)
+    wdata::WeaponCategory::SMGs,     // 1:  1:20 (Key 2)
+    wdata::WeaponCategory::Rifles,   // 2:  2:40 (Key 3)
+    wdata::WeaponCategory::Snipers,  // 3:  4:00 (Key 4)
+    wdata::WeaponCategory::Heavy,    // 4:  5:20 (Key 5)
+    wdata::WeaponCategory::Shotguns, // 5:  6:40 (Key 6)
+    wdata::WeaponCategory::Thrown,   // 6:  8:00 (Key 7)
+    wdata::WeaponCategory::Special,  // 7:  9:20 (Key 8) — Spraycan, Extinguisher, Camera, Goggles, Parachute, Detonator!
+    wdata::WeaponCategory::Melee,    // 8: 10:40 (Key 9) — Unarmed, Knuckles, Melee & Gifts!
 };
 
 struct SectorRuntime {
@@ -48,25 +51,28 @@ enum class WheelMode : uint8_t {
 };
 
 WheelMode     g_mode              = WheelMode::Closed;
-int           g_hoveredSector     = 7;
+int           g_hoveredSector     = kSectorCount - 1;
 float         g_cursorVecX        = 0.0f;
 float         g_cursorVecY        = -1.0f;
-SectorRuntime g_sectors[8];
+SectorRuntime g_sectors[kSectorCount];
 uint32_t      g_lastSyncMs        = 0;
 uint32_t      g_quickCloseAtMs    = 0;
 uint32_t      g_quickEquipAtMs    = 0;
 bool          g_quickPendingEquip = false;
 uint32_t      g_tabDownSinceMs    = 0;
-uint32_t      g_lastPickupCollectMs = 0;
 bool          g_wasWastedOrBusted = false;
 
 using FnGetDisplayVitalStats = int16_t(__thiscall*)(void*, void*);
 FnGetDisplayVitalStats g_origGetDisplayVitalStats = nullptr;
 
-// Suppresses vanilla GTA SA's TAB Character Vital Stats box on foot so it never overlaps Weapon Wheel.
-// Inside vehicles, keep vanilla TAB stats available normally.
+// Hook on CGame::Process -> CPickups::Update (0x00458DE0) — intercepts ALL ground weapon pickups BEFORE vanilla!
+using FnPickupsUpdate = void(__cdecl*)();
+FnPickupsUpdate g_origPickupsUpdate = nullptr;
+
+// Suppresses vanilla GTA SA's TAB Character Vital Stats box on foot only when TAB Wheel is enabled.
 int16_t __fastcall HookedGetDisplayVitalStats(void* pad, void*, void* ped) {
-    if (wcfg::Get().enableWeaponWheel) {
+    const uint8_t mode = wcfg::Get().wheelTriggerMode;
+    if (wcfg::Get().enableWeaponWheel && (mode == 0 || mode == 1)) {
         const auto* p = reinterpret_cast<const sa::CPed*>(ped);
         if (!sa::IsPedValid(p) || !p->IsInVehicle()) {
             return 0;
@@ -75,121 +81,122 @@ int16_t __fastcall HookedGetDisplayVitalStats(void* pad, void*, void* ped) {
     return g_origGetDisplayVitalStats ? g_origGetDisplayVitalStats(pad, ped) : 0;
 }
 
-// Auto-collect ground weapon pickups into our multi-weapon arsenal when CJ holds a DIFFERENT weapon
-// in the same GTA SA weapon slot (fixes vanilla swap-sound loop when walking over e.g. 9mm while holding Deagle!).
-void ProcessGroundWeaponPickups(sa::CPed* ped) {
-    if (!sa::IsPedValid(ped) || ped->GetHealth() <= 0.0f || ped->IsInVehicle()) return;
-    uint32_t nowMs = sa::GetTimeMs();
-    if (nowMs - g_lastPickupCollectMs < 120) return;
+// Instantly collects ALL touched ground weapon pickups into ArsenalStore (ZERO keypresses, ZERO cooldown!)
+// and temporarily masks already-owned/full-ammo weapon pickups while vanilla CPickups::Update runs
+// so GTA SA NEVER flashes "Press TAB to replace" and NEVER swaps CJ's equipped weapon!
+void ProcessWeaponPickupsPreVanilla(int* maskedIndices, int& maskedCount, int maxMasked) {
+    maskedCount = 0;
+    if (sa::GetGameState() != 9) return;
 
-    int32_t pedH = sa::GetPedHandle(ped);
-    if (pedH <= 0) return;
+    sa::CPed* playerPed = sa::FindPlayerPed(0);
+    if (!sa::IsPedValid(playerPed) || playerPed->GetHealth() <= 0.0f || playerPed->IsInVehicle()) return;
 
-    sa::CVector ppos = ped->GetPosition();
     sa::CPickup* pickups = sa::GetPickupsArray();
     if (!pickups) return;
 
+    const sa::CVector ppos = playerPed->GetPosition();
+    const uint32_t nowMs   = sa::GetTimeMs();
+    const bool uiBusy      = sa::IsPauseMenuActive() || sa::IsCutsceneRunning() ||
+                             ammu::IsShopActive() || modbus::IsAnyModalMenuOpen("weapons") ||
+                             (sa::GetNumMenusInUse() > 0);
+    bool collectedAny      = false;
+
     for (int i = 0; i < sa::MAX_PICKUPS; ++i) {
         auto& pk = pickups[i];
-        // Collect street spawns & dead-ped drops (3=ON_STREET, 4=ONCE, 5=ONCE_TIMEOUT, 6=ONCE_TIMEOUT_SLOW, 15=ON_STREET_SLOW).
-        // Skip type 2 (IN_SHOP) and type 8 (ONCE_FOR_MISSION) so mission HAS_PICKUP_BEEN_COLLECTED scripts stay 100% vanilla!
-        uint8_t ptype = pk.m_nPickupType;
-        if (ptype != 3 && ptype != 4 && ptype != 5 && ptype != 6 && ptype != 15) continue;
+        const uint8_t ptype = pk.m_nPickupType;
+        if (ptype != 3 && ptype != 4 && ptype != 5 && ptype != 6 && ptype != 8 && ptype != 15) continue;
         if (!pk.m_pObject || (pk.m_nFlags & 1) != 0) continue;
         if (pk.m_nModelIndex <= 0) continue;
 
-        sa::CVector pos = pk.GetPos();
-        float dx = pos.x - ppos.x;
-        float dy = pos.y - ppos.y;
-        float dz = std::fabs(pos.z - ppos.z);
-        // Strictly enclose vanilla CPickup::Update box (|dx|<1.3, |dy|<1.3 -> diag 1.84m, |dz|<2.0)
-        // so our arsenal collects pickups from any approach angle BEFORE vanilla flashes a replace prompt!
-        if (dz > 2.05f || (dx * dx + dy * dy) > (1.90f * 1.90f)) continue;
+        // Strictly enclose vanilla CPickup::Update touch box (|dx|<1.3, |dy|<1.3, |dz|<2.0)
+        const sa::CVector pos = pk.GetPos();
+        const float dx = std::fabs(pos.x - ppos.x);
+        const float dy = std::fabs(pos.y - ppos.y);
+        const float dz = std::fabs(pos.z - ppos.z);
+        if (dx > 1.65f || dy > 1.65f || dz > 2.15f) continue;
 
-        // Match pickup model ID against our weapon catalog
-        const wdata::WeaponDef* def = nullptr;
-        for (size_t w = 0; w < wdata::kWeaponCount; ++w) {
-            if (wdata::kWeapons[w].id != 0 && wdata::kWeapons[w].modelId == pk.m_nModelIndex) {
-                def = &wdata::kWeapons[w];
-                break;
+        const wdata::WeaponDef* def = wdata::FindByModelId(pk.m_nModelIndex);
+        if (!def || def->id == 0) continue;
+
+        if (!uiBusy) {
+            const auto res = wstore::Store().AddWeaponFromPickup(playerPed, def, static_cast<int>(pk.m_nAmmo));
+            if (res.collected) {
+                if (ptype == 3 || ptype == 15) {
+                    pk.GetRidOfObjects();
+                    pk.m_nFlags |= 0x01;
+                    pk.m_nRegenerationTime = nowMs + ((ptype == 3) ? 30000u : 360000u);
+                } else if (ptype == 8) {
+                    pk.GetRidOfObjects();
+                    pk.m_nFlags |= 0x03;
+                    pk.m_nPickupType = 0;
+                } else {
+                    pk.Remove();
+                }
+
+                collectedAny = true;
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+
+                char rbuf[128], ebuf[128];
+                if (res.addedAmmo > 0) {
+                    std::snprintf(rbuf, sizeof(rbuf), "~g~Подобрано:~w~ %s +%d патр.", def->nameRus.c_str(), res.addedAmmo);
+                    std::snprintf(ebuf, sizeof(ebuf), "~g~Picked up:~w~ %s +%d ammo", def->nameEng.c_str(), res.addedAmmo);
+                } else {
+                    std::snprintf(rbuf, sizeof(rbuf), "~g~Подобрано:~w~ %s", def->nameRus.c_str());
+                    std::snprintf(ebuf, sizeof(ebuf), "~g~Picked up:~w~ %s", def->nameEng.c_str());
+                }
+                ui::ShowHelp(rbuf, ebuf);
+                modlog::Info("[Pickup] Auto-collected '%s' (id=%u, model=%d, type=%u, +%d ammo, new=%d).",
+                             def->nameEng.c_str(), def->id, def->modelId, ptype, res.addedAmmo, res.newlyAcquired ? 1 : 0);
+                continue;
             }
         }
-        if (!def) continue;
 
-        // Only step in when CJ already holds a DIFFERENT weapon in def->gtaSlot
-        // (vanilla GTA SA already auto-picks up empty slots & identical weapons cleanly!)
-        const sa::CWeapon& slotW = ped->Weapons()[def->gtaSlot];
-        if (slotW.m_nType == 0 || slotW.m_nType == def->id) continue;
-
-        bool alreadyOwned = wstore::Store().PlayerHasWeaponOrOwned(ped, def->id);
-        int  pickupAmmo   = (pk.m_nAmmo > 0) ? static_cast<int>(pk.m_nAmmo) : def->initAmmo;
-        int  addedAmmo    = 0;
-
-        if (def->category == wdata::WeaponCategory::Melee) {
-            if (alreadyOwned) continue; // Already in arsenal; leave pickup on floor
-            wstore::Store().Get(def->id).owned = true;
-        } else if (def->sharesSlotAmmo) {
-            int curAmmo = static_cast<int>(slotW.m_nTotalAmmo);
-            int newAmmo = std::min(def->maxAmmo, curAmmo + pickupAmmo);
-            addedAmmo   = newAmmo - curAmmo;
-            if (alreadyOwned && addedAmmo <= 0) continue; // Already owned & full ammo
-            wstore::Store().Get(def->id).owned = true;
-            if (addedAmmo > 0) {
-                sa::ScriptCmd(0x017B).Int(pedH).Int(static_cast<int32_t>(slotW.m_nType)).Int(newAmmo).Run();
-            }
-        } else {
-            // Heavy / Thrown individual ammo stored cleanly in arsenal!
-            auto& L   = wstore::Store().Get(def->id);
-            int curA  = std::max(0, L.storedAmmo);
-            int newA  = std::min(def->maxAmmo, curA + pickupAmmo);
-            addedAmmo = newA - curA;
-            if (alreadyOwned && addedAmmo <= 0) continue;
-            L.owned      = true;
-            L.storedAmmo = newA;
-        }
-
-        // Remove pickup cleanly matching GTA SA's exact CPickup::Update (0x0045759E / 0x00458740) & CPickup::Remove (0x004556C0)!
-        if (ptype == 3 || ptype == 15) {
-            // Street spawn: destroy 3D object, set bDisabled (bit 0) so CPickup::Update holds off until regen time!
-            pk.GetRidOfObjects();
+        // Already owned & full ammo (or UI busy): temporarily hide from vanilla CPickups::Update for this frame
+        // so GTA SA NEVER shows "Press TAB to replace" and NEVER overwrites CJ's active weapon!
+        if (maskedCount < maxMasked) {
             pk.m_nFlags |= 0x01;
-            pk.m_nRegenerationTime = nowMs + ((ptype == 3) ? 30000u : 360000u);
-        } else {
-            // One-shot / dead-ped drop (4=ONCE, 5=ONCE_TIMEOUT): permanently remove object, blip, type & disable!
-            pk.Remove();
+            maskedIndices[maskedCount++] = i;
         }
+    }
 
+    if (collectedAny) {
         wstore::Store().SaveToDisk();
-        sa::PlayFrontendSound(sa::SFX_SELECT);
-        g_lastPickupCollectMs = nowMs;
+    }
+}
 
-        char rbuf[128], ebuf[128];
-        if (addedAmmo > 0) {
-            std::snprintf(rbuf, sizeof(rbuf), "~g~Подобрано:~w~ %s +%d патр.", def->nameRus, addedAmmo);
-            std::snprintf(ebuf, sizeof(ebuf), "~g~Picked up:~w~ %s +%d ammo", def->nameEng, addedAmmo);
-        } else {
-            std::snprintf(rbuf, sizeof(rbuf), "~g~Подобрано в арсенал:~w~ %s", def->nameRus);
-            std::snprintf(ebuf, sizeof(ebuf), "~g~Added to arsenal:~w~ %s", def->nameEng);
+void __cdecl HookedPickupsUpdate() {
+    int masked[64];
+    int maskedCount = 0;
+    ProcessWeaponPickupsPreVanilla(masked, maskedCount, 64);
+
+    if (g_origPickupsUpdate) {
+        g_origPickupsUpdate();
+    }
+
+    if (maskedCount > 0) {
+        if (sa::CPickup* pickups = sa::GetPickupsArray()) {
+            for (int k = 0; k < maskedCount; ++k) {
+                pickups[masked[k]].m_nFlags &= ~0x01;
+            }
         }
-        ui::ShowHelp(rbuf, ebuf);
-        modlog::Info("[Pickup] Collected ground weapon '%s' (id=%u, +%d ammo, slot held id=%u).",
-                     def->nameEng, def->id, addedAmmo, slotW.m_nType);
-        break;
     }
 }
 
 int FindSectorForCategory(wdata::WeaponCategory cat) {
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kSectorCount; ++i) {
         if (kSectorCats[i] == cat) return i;
     }
-    return 7;
+    return kSectorCount - 1;
 }
 
 void EnsureOwnedIconsLoaded() {
     bool requestedAny = false;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kSectorCount; ++i) {
         for (const auto* def : g_sectors[i].owned) {
-            if (def->modelId > 0 && !sa::rw::GetWeaponIconTexture(def->modelId)) {
+            if (def->modelId > 0 &&
+                integrations::limits::GetModelInfo(def->modelId) != nullptr &&
+                !sa::rw::GetWeaponIconTexture(def->modelId))
+            {
                 sa::ScriptCmd(0x0247).Int(def->modelId).Run(); // REQUEST_MODEL
                 requestedAny = true;
             }
@@ -207,14 +214,15 @@ void PopulateWheelFromArsenal(const sa::CPed* ped) {
     if (sa::IsPedValid(ped)) {
         if (const auto* aw = ped->GetActiveWeapon()) activeId = aw->m_nType;
     }
-    const auto* activeDef = wdata::FindDef(activeId);
-    g_hoveredSector = activeDef ? FindSectorForCategory(activeDef->category) : 7;
+    const auto* activeDef = wdata::ResolveDef(activeId);
+    g_hoveredSector = activeDef ? FindSectorForCategory(activeDef->category) : (kSectorCount - 1);
 
-    float midAngle = -kPi * 0.5f + static_cast<float>(g_hoveredSector) * (kPi2 / 8.0f);
+    const float stepRad = kPi2 / static_cast<float>(kSectorCount);
+    const float midAngle = -kPi * 0.5f + static_cast<float>(g_hoveredSector) * stepRad;
     g_cursorVecX = std::cos(midAngle) * 40.0f;
     g_cursorVecY = std::sin(midAngle) * 40.0f;
 
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kSectorCount; ++i) {
         auto& sr = g_sectors[i];
         sr.owned = wstore::Store().GetOwnedInCategory(ped, kSectorCats[i]);
         sr.selectedIdx = 0;
@@ -223,11 +231,14 @@ void PopulateWheelFromArsenal(const sa::CPed* ped) {
         if (activeDef && activeDef->category == kSectorCats[i]) {
             pref = activeId;
         }
-        // Note: For Melee, pref == 0 legitimately means Unarmed (Fists), so never overwrite it with live slot!
+        // For Melee, pref == 0 legitimately means Unarmed (Fists), so never overwrite it with live slot!
         if (kSectorCats[i] != wdata::WeaponCategory::Melee && pref == 0 && !sr.owned.empty() && sa::IsPedValid(ped)) {
-            uint8_t gtaSlot = sr.owned[0]->gtaSlot;
-            uint32_t liveId = ped->Weapons()[gtaSlot].m_nType;
-            if (liveId != 0) pref = liveId;
+            for (const auto* cand : sr.owned) {
+                if (cand->gtaSlot < 13 && ped->Weapons()[cand->gtaSlot].m_nType == cand->id) {
+                    pref = cand->id;
+                    break;
+                }
+            }
         }
         for (size_t k = 0; k < sr.owned.size(); ++k) {
             if (sr.owned[k]->id == pref) {
@@ -241,7 +252,7 @@ void PopulateWheelFromArsenal(const sa::CPed* ped) {
 }
 
 void CycleSectorWeapon(int sectorIdx, int delta) {
-    if (sectorIdx < 0 || sectorIdx >= 8) return;
+    if (sectorIdx < 0 || sectorIdx >= kSectorCount) return;
     auto& sr = g_sectors[sectorIdx];
     int n = static_cast<int>(sr.owned.size());
     if (n <= 1) return;
@@ -254,7 +265,7 @@ void StepAllOwnedWeapons(int delta) {
     struct FlatEntry { int sec; int idx; };
     std::vector<FlatEntry> flat;
     int curFlat = -1;
-    for (int s = 0; s < 8; ++s) {
+    for (int s = 0; s < kSectorCount; ++s) {
         for (int k = 0; k < static_cast<int>(g_sectors[s].owned.size()); ++k) {
             if (s == g_hoveredSector && k == g_sectors[s].selectedIdx) {
                 curFlat = static_cast<int>(flat.size());
@@ -275,7 +286,7 @@ void StepAllOwnedWeapons(int delta) {
 void CommitWheelSelection(bool playSound = true) {
     sa::CPed* ped = sa::FindPlayerPed(0);
     if (!sa::IsPedValid(ped)) return;
-    if (g_hoveredSector < 0 || g_hoveredSector >= 8) return;
+    if (g_hoveredSector < 0 || g_hoveredSector >= kSectorCount) return;
 
     const auto& sr = g_sectors[g_hoveredSector];
     if (sr.owned.empty()) return;
@@ -284,7 +295,7 @@ void CommitWheelSelection(bool playSound = true) {
     const wdata::WeaponDef* chosen = sr.owned[idx];
     if (!chosen) return;
 
-    if (chosen->category != wdata::WeaponCategory::Melee) {
+    if (chosen->usesAmmo) {
         int ammo = wstore::Store().GetWeaponAmmo(ped, chosen);
         if (ammo <= 0) {
             if (playSound) sa::PlayFrontendSound(sa::SFX_ERROR);
@@ -324,16 +335,33 @@ void InstallHooks() {
     g_origGetDisplayVitalStats = reinterpret_cast<FnGetDisplayVitalStats>(
         mem::HookCall(0x0058FC24, reinterpret_cast<uintptr_t>(&HookedGetDisplayVitalStats)));
     modlog::Info("[Wheel] Hooked CHud::Draw -> CPad::GetDisplayVitalStats (0x0058FC24) to replace vanilla TAB stats box.");
+
+    // Hook CGame::Process -> CPickups::Update (0x00458DE0) directly!
+    // Runs right before vanilla pickup evaluation every frame -> 100% instant pickup with ZERO TAB prompt!
+    uintptr_t callSite = mem::FindCallTo(0x0053BEE0, 0x0053C380, 0x00458DE0);
+    if (callSite != 0) {
+        g_origPickupsUpdate = reinterpret_cast<FnPickupsUpdate>(
+            mem::HookCall(callSite, reinterpret_cast<uintptr_t>(&HookedPickupsUpdate)));
+        modlog::Info("[Wheel] Hooked CGame::Process -> CPickups::Update at 0x%08X (orig=0x%08X).",
+                     static_cast<unsigned>(callSite),
+                     static_cast<unsigned>(reinterpret_cast<uintptr_t>(g_origPickupsUpdate)));
+    } else {
+        modlog::Info("[Wheel] WARNING: CPickups::Update call not found in CGame::Process -> using PostScripts fallback.");
+    }
 }
 
 void PreScriptsTick() {
     sa::CPed* ped = sa::FindPlayerPed(0);
-    if (sa::GetGameState() == 9 && !sa::IsPauseMenuActive() && !sa::IsCutsceneRunning() &&
-        !ammu::IsShopActive() && !modbus::IsAnyModalMenuOpen("weapons") && sa::GetNumMenusInUse() == 0) {
-        ProcessGroundWeaponPickups(ped);
+    const uint8_t trigMode = wcfg::Get().wheelTriggerMode;
+    if (!wcfg::Get().enableWeaponWheel || trigMode == 3) {
+        g_mode              = WheelMode::Closed;
+        g_quickPendingEquip = false;
+        g_tabDownSinceMs    = 0;
+        return;
     }
 
-    if (!wcfg::Get().enableWeaponWheel) return;
+    const bool allowTab    = (trigMode == 0 || trigMode == 1);
+    const bool allowScroll = (trigMode == 0 || trigMode == 2);
 
     // Priority 1: Native GTA SA story phone calls ALWAYS win over Weapon Wheel TAB!
     bool storyPhone = sa::IsStoryPhoneRinging() || modbus::IsStoryPhoneBlocking();
@@ -366,13 +394,13 @@ void PreScriptsTick() {
     auto* inApi = modbus::GetInput();
     const bool wheelUp   = ms && (ms->wheelUp != 0);
     const bool wheelDown = ms && (ms->wheelDown != 0);
-    const bool tabHeld   = (inApi && inApi->isReady)
+    const bool tabHeld   = allowTab && ((inApi && inApi->isReady)
         ? inApi->isDown(static_cast<uint16_t>(input::GameAction::Mod_WeaponWheel))
-        : ui::Keys().IsDown(wcfg::Get().wheelKey);
+        : ui::Keys().IsDown(wcfg::Get().wheelKey));
     const uint32_t now   = sa::GetTimeMs();
+    const float stepRad  = kPi2 / static_cast<float>(kSectorCount);
 
-    // 1. Hold TAB (>= 140ms) -> Detailed radial wheel + bottom-left CJ StatsCard + bottom-right Weapon StatsCard!
-    // Quick TAB tap (< 140ms) still passes cleanly to GTA SA for story phone calls!
+    // 1. Hold TAB (>= 140ms) -> 9-sector radial wheel + bottom-left CJ StatsCard + bottom-right Weapon StatsCard!
     if (tabHeld) {
         uint32_t tickNow = GetTickCount();
         if (g_tabDownSinceMs == 0) {
@@ -393,24 +421,30 @@ void PreScriptsTick() {
 
         float dx = ms ? ms->X : 0.0f;
         float dy = ms ? -ms->Y : 0.0f;
+        bool movedPointer = false;
         if (const auto* gp = modbus::GetGamepad(); gp && gp->connected &&
             (std::fabs(gp->rightX) > 0.25f || std::fabs(gp->rightY) > 0.25f))
         {
             g_cursorVecX = gp->rightX * 48.0f;
             g_cursorVecY = -gp->rightY * 48.0f;
+            movedPointer = true;
         } else if (std::fabs(dx) > 0.25f || std::fabs(dy) > 0.25f) {
             g_cursorVecX += dx * 1.35f;
             g_cursorVecY += dy * 1.35f;
+            movedPointer = true;
+        }
+
+        if (movedPointer) {
             float len = std::sqrt(g_cursorVecX * g_cursorVecX + g_cursorVecY * g_cursorVecY);
             if (len > 60.0f) {
                 g_cursorVecX = (g_cursorVecX / len) * 60.0f;
                 g_cursorVecY = (g_cursorVecY / len) * 60.0f;
             }
             if (len >= 12.0f) {
-                float ang = std::atan2(g_cursorVecY, g_cursorVecX) + kPi * 0.5f + (kPi2 / 16.0f);
+                float ang = std::atan2(g_cursorVecY, g_cursorVecX) + kPi * 0.5f + (stepRad * 0.5f);
                 while (ang < 0.0f)  ang += kPi2;
                 while (ang >= kPi2) ang -= kPi2;
-                int sec = static_cast<int>(ang / (kPi2 / 8.0f)) % 8;
+                int sec = static_cast<int>(ang / stepRad) % kSectorCount;
                 if (sec != g_hoveredSector) {
                     g_hoveredSector = sec;
                     sa::PlayFrontendSound(sa::SFX_SCROLL);
@@ -425,12 +459,12 @@ void PreScriptsTick() {
             CycleSectorWeapon(g_hoveredSector, -1);
         }
 
-        for (int d = 0; d < 8; ++d) {
+        for (int d = 0; d < kSectorCount && d < 9; ++d) {
             if (k.JustPressed('1' + d)) {
                 if (g_hoveredSector == d) CycleSectorWeapon(d, +1);
                 else {
                     g_hoveredSector = d;
-                    float mid = -kPi * 0.5f + static_cast<float>(d) * (kPi2 / 8.0f);
+                    float mid = -kPi * 0.5f + static_cast<float>(d) * stepRad;
                     g_cursorVecX = std::cos(mid) * 40.0f;
                     g_cursorVecY = std::sin(mid) * 40.0f;
                     sa::PlayFrontendSound(sa::SFX_SCROLL);
@@ -438,10 +472,10 @@ void PreScriptsTick() {
             }
         }
         if (k.Repeated(VK_UP) || k.Repeated('W')) {
-            g_hoveredSector = (g_hoveredSector + 7) % 8;
+            g_hoveredSector = (g_hoveredSector + kSectorCount - 1) % kSectorCount;
             sa::PlayFrontendSound(sa::SFX_SCROLL);
         } else if (k.Repeated(VK_DOWN) || k.Repeated('S')) {
-            g_hoveredSector = (g_hoveredSector + 1) % 8;
+            g_hoveredSector = (g_hoveredSector + 1) % kSectorCount;
             sa::PlayFrontendSound(sa::SFX_SCROLL);
         }
 
@@ -457,8 +491,8 @@ void PreScriptsTick() {
         return;
     }
 
-    // 2. Quick Mouse Wheel Scroll -> opens compact wheel & steps through owned weapons (yields to sniper/rocket zoom!)
-    if ((wheelUp || wheelDown) && !sa::camera::IsSniperOrRocketCam()) {
+    // 2. Quick Mouse Wheel Scroll -> opens compact wheel & steps through ALL owned weapons (if Scroll mode enabled!)
+    if (allowScroll && (wheelUp || wheelDown) && !sa::camera::IsSniperOrRocketCam()) {
         if (g_mode == WheelMode::Closed) {
             PopulateWheelFromArsenal(ped);
         }
@@ -496,31 +530,37 @@ void PreScriptsTick() {
 
 void PostScriptsTick() {
     if (sa::GetGameState() != 9 || sa::IsPauseMenuActive()) return;
+    wdata::EnsureAddonWeaponsDiscovered();
+
+    // Fallback if CPickups::Update call site wasn't hooked (e.g. exotic third-party hook)
+    if (!g_origPickupsUpdate) {
+        int dummyMask[1];
+        int dummyCnt = 0;
+        ProcessWeaponPickupsPreVanilla(dummyMask, dummyCnt, 0);
+    }
+
     sa::CPed* ped = sa::FindPlayerPed(0);
     if (sa::IsPedValid(ped)) {
         uint8_t pstate = sa::GetPlayerState(0);
         if (pstate == 1 || pstate == 2 || ped->GetHealth() <= 0.0f) {
             g_wasWastedOrBusted = true;
         } else if (g_wasWastedOrBusted && pstate == 0 && ped->GetHealth() > 0.0f) {
-            // CJ just respawned at hospital / police station!
-            // If GTA SA stripped live weapons (slots 2..8 all empty -> no girlfriend keep-weapons perk),
-            // also zero stored ammo on Heavy/Thrown weapons (RPG, Grenades, etc.) while keeping owned = true!
             uint32_t liveAmmo = 0;
             const sa::CWeapon* w = ped->Weapons();
-            for (int s = 2; s <= 8; ++s) {
+            for (int s = 2; s <= 9; ++s) {
                 liveAmmo += w[s].m_nTotalAmmo;
             }
             if (liveAmmo == 0) {
                 wstore::Store().ClearAllStoredAmmo();
                 wstore::Store().SaveToDisk();
-                modlog::Info("[Wheel] Respawned after Wasted/Busted (weapons stripped) -> cleared stored Heavy/Thrown ammo.");
+                modlog::Info("[Wheel] Respawned after Wasted/Busted (weapons stripped) -> cleared stored ammo.");
             }
             g_wasWastedOrBusted = false;
         }
     }
 
     uint32_t now = sa::GetTimeMs();
-    if (g_lastSyncMs == 0 || (now - g_lastSyncMs >= 150)) {
+    if (g_lastSyncMs == 0 || (now - g_lastSyncMs >= 50)) {
         g_lastSyncMs = (now != 0) ? now : 1;
         if (wstore::Store().SyncFromPlayerInventory(ped)) {
             wstore::Store().SaveToDisk();
@@ -540,11 +580,11 @@ void Render2D() {
         if (const auto* aw = ped->GetActiveWeapon()) liveWeaponId = aw->m_nType;
     }
 
-    // Populate dumb ui::RadialWheel component from ModDev_Common/ui_kit.hpp!
+    // Populate dumb ui::RadialWheel component with 9 sectors (including Special & Gear!)
     ui::RadialWheel wheelUi;
-    wheelUi.SetHovered(g_hoveredSector);
+    wheelUi.SetSectorCount(kSectorCount).SetHovered(g_hoveredSector);
 
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kSectorCount; ++i) {
         const auto& sr = g_sectors[i];
         ui::WheelSectorProps props{};
         props.hasItems = !sr.owned.empty();
@@ -555,10 +595,10 @@ void Render2D() {
             int idx = std::clamp(sr.selectedIdx, 0, static_cast<int>(sr.owned.size()) - 1);
             const wdata::WeaponDef* def = sr.owned[idx];
             props.iconTex       = sa::rw::GetWeaponIconTexture(def->modelId);
-            props.fallbackLabel = ui::Loc(def->nameRus, def->nameEng);
+            props.fallbackLabel = ui::Loc(def->nameRus.c_str(), def->nameEng.c_str());
             props.subIndex      = idx;
-            props.subCount = static_cast<int>(sr.owned.size());
-            if (def->category != wdata::WeaponCategory::Melee) {
+            props.subCount      = static_cast<int>(sr.owned.size());
+            if (def->usesAmmo) {
                 int ammo = wstore::Store().GetWeaponAmmo(ped, def);
                 char abuf[20];
                 std::snprintf(abuf, sizeof(abuf), "%d", ammo);
@@ -577,14 +617,14 @@ void Render2D() {
     if (hovDef) {
         std::string ammoStr;
         sa::CRGBA subCol = ui::ColorNormal();
-        if (hovDef->category != wdata::WeaponCategory::Melee) {
+        if (hovDef->usesAmmo) {
             int ammo = wstore::Store().GetWeaponAmmo(ped, hovDef);
             char abuf[20];
             std::snprintf(abuf, sizeof(abuf), "%d", ammo);
             ammoStr = abuf;
             if (ammo <= 0) subCol = ui::ColorDanger();
         }
-        wheelUi.SetCenter(ui::Loc(hovDef->nameRus, hovDef->nameEng), ammoStr, subCol);
+        wheelUi.SetCenter(ui::Loc(hovDef->nameRus.c_str(), hovDef->nameEng.c_str()), ammoStr, subCol);
     } else {
         wheelUi.SetCenter("", "");
     }
@@ -598,42 +638,35 @@ void Render2D() {
         };
         int maxHp   = std::max(100, static_cast<int>(std::round(ped->GetMaxHealth())));
         int hp      = std::clamp(static_cast<int>(std::round(ped->GetHealth())), 0, maxHp);
-        int arm     = std::clamp(static_cast<int>(std::round(ped->GetArmor())), 0, 100);
+        int armor   = std::clamp(static_cast<int>(std::round(ped->GetArmor())), 0, 100);
         int respect = statPct(sa::stats::STAT_RESPECT);
         int stamina = statPct(sa::stats::STAT_STAMINA);
         int muscle  = statPct(sa::stats::STAT_MUSCLE);
         int fat     = statPct(sa::stats::STAT_FAT);
-        int sexy    = statPct(sa::stats::STAT_SEX_APPEAL);
 
         ui::StatsCard cjCard;
-        cjCard.SetTitle(ui::Loc("ПЕРСОНАЖ", "CHARACTER"))
-              .SetAnchorBottomLeft(154.0f, 16.0f, 18.0f)
-              .AddBar(ui::Loc("Здоровье",     "Health"),     hp,      hp,      maxHp, "")
-              .AddBar(ui::Loc("Броня",        "Armor"),      arm,     arm,     100,   "%")
-              .AddBar(ui::Loc("Уважение",     "Respect"),    respect, respect, 100,   "%")
-              .AddBar(ui::Loc("Выносливость", "Stamina"),    stamina, stamina, 100,   "%")
-              .AddBar(ui::Loc("Мускулы",      "Muscle"),     muscle,  muscle,  100,   "%")
-              .AddBar(ui::Loc("Жир",          "Fat"),        fat,     fat,     100,   "%")
-              .AddBar(ui::Loc("Привлекат.",   "Sex Appeal"), sexy,    sexy,    100,   "%");
+        cjCard.SetTitle(ui::Loc("КАРЛ ДЖОНСОН", "CARL JOHNSON"), ui::Loc("СТАТУС", "STATS"))
+              .SetAnchor(false, 152.0f, 18.0f, 18.0f)
+              .AddBar(ui::Loc("Здоровье",     "Health"),  hp,      hp,      maxHp, "")
+              .AddBar(ui::Loc("Броня",        "Armor"),   armor,   armor,   100,   "%")
+              .AddBar(ui::Loc("Авторитет",    "Respect"), respect, respect, 100,   "%")
+              .AddBar(ui::Loc("Выносливость", "Stamina"), stamina, stamina, 100,   "%")
+              .AddBar(ui::Loc("Мускулатура",  "Muscle"),  muscle,  muscle,  100,   "%")
+              .AddBar(ui::Loc("Жир",          "Fat"),     fat,     fat,     100,   "%");
         cjCard.Render();
     }
 
-    // Populate dumb ui::StatsCard component (bottom-right) for hovered firearm via DRY wui presenter
-    if (hovDef && hovDef->category != wdata::WeaponCategory::Melee) {
-        wdata::WeaponLoadout curL{};
-        if (const auto* f = wstore::Store().Find(hovDef->id)) curL = *f;
+    // Bottom-Right Weapon StatsCard while holding TAB on any weapon that uses ammo
+    if (g_mode == WheelMode::HoldTab && hovDef && hovDef->usesAmmo) {
+        const auto* L = wstore::Store().Find(hovDef->id);
+        wdata::WeaponLoadout curL = L ? *L : wdata::WeaponLoadout{};
         auto st = wmods::ComputeStats(hovDef->id, curL);
-        wui::RenderWeaponStatsCard(hovDef, st, st, BuildAttachmentSummary(hovDef->id), 160.0f, 16.0f, 18.0f);
+        wui::RenderWeaponStatsCard(hovDef, st, st, BuildAttachmentSummary(hovDef->id), 156.0f, 18.0f, 18.0f);
     }
 }
 
-bool IsWheelOpen() {
-    return g_mode != WheelMode::Closed;
-}
-
-bool IsHoldWheelOpen() {
-    return g_mode == WheelMode::HoldTab;
-}
+bool IsWheelOpen()     { return g_mode != WheelMode::Closed; }
+bool IsHoldWheelOpen() { return g_mode == WheelMode::HoldTab; }
 
 void Reset() {
     g_mode              = WheelMode::Closed;

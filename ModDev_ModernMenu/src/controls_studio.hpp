@@ -383,7 +383,20 @@ inline void BuildRightPanel(uint8_t* mm, const ui::MenuShellMetrics& m, ui::Bind
             r.sliderFrac01 = std::clamp(static_cast<float>(hm - 150) / 850.0f, 0.0f, 1.0f);
             panel.AddRow(r);
         }
-        // 7. Reset All Controls to Defaults
+        // 7. Weapon Wheel Trigger Mode (TAB + Scroll / TAB Only / Scroll Only / Off)
+        {
+            static const char* kWheelRus[] = {"TAB и колесо", "Только TAB", "Только колесо", "Выкл."};
+            static const char* kWheelEng[] = {"TAB & Scroll", "TAB Only",   "Scroll Only",   "Off"};
+            uint8_t wm = (bus && bus->weaponWheelTriggerMode < 4u) ? bus->weaponWheelTriggerMode : 0u;
+            ui::BindingListRow r{};
+            r.labelUtf8  = ui::Loc("Колесо оружия", "Weapon Wheel");
+            r.valueUtf8  = ui::Loc(kWheelRus[wm], kWheelEng[wm]);
+            r.valueCol   = (wm == 3u) ? th.textDisabled : th.textSuccess;
+            r.isCyclable = true;
+            r.leftIcon   = modbus::VectorIcon::Weapon;
+            panel.AddRow(r);
+        }
+        // 8. Reset All Controls to Defaults
         {
             ui::BindingListRow r{};
             r.labelUtf8 = ui::Loc("Сбросить всё управление", "Reset All Controls to Defaults");
@@ -420,7 +433,7 @@ inline int GetRightRowCount() {
         }
         return static_cast<int>(CollectActionsForCategory(static_cast<input::ControlCategory>(shownCat)).size());
     }
-    if (shownCat == 6) return 8;
+    if (shownCat == 6) return 9;
     return 0;
 }
 
@@ -505,7 +518,14 @@ inline void AdjustGeneralSetting(uint8_t* mm, int rowIdx, int dir, float explici
             sa::PlayFrontendSound(sa::SFX_SCROLL);
             break;
         }
-        case 7: // Reset Defaults
+        case 7: // Weapon Wheel Trigger Mode
+            if (bus && bus->weaponsSetWheelMode) {
+                uint8_t next = static_cast<uint8_t>((static_cast<int>(bus->weaponWheelTriggerMode) + (dir >= 0 ? 1 : 3)) % 4);
+                bus->weaponsSetWheelMode(next);
+                sa::PlayFrontendSound(sa::SFX_SCROLL);
+            }
+            break;
+        case 8: // Reset Defaults
             inApi->resetDefaults();
             s.statusMsg     = ui::Loc("Управление сброшено по умолчанию.", "Controls reset to defaults.");
             s.statusUntilMs = GetTickCount() + 2600u;

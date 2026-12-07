@@ -58,6 +58,7 @@ using FnMenuProcess = void(__cdecl*)(int8_t);
 FnMenuProcess g_origMenuProcess = nullptr;
 
 bool     g_shopActive         = false;
+bool     g_directMode         = false;
 bool     g_forwardExit        = false;
 uint32_t g_exitCooldownUntilMs= 0;
 uint32_t g_restoreEnexUntilMs = 0;
@@ -113,6 +114,7 @@ constexpr CategoryInfo kCategories[] = {
     {wdata::WeaponCategory::Snipers,  "Винтовки",           "Sniper Rifles"},
     {wdata::WeaponCategory::Heavy,    "Тяжёлое",            "Heavy"},
     {wdata::WeaponCategory::Thrown,   "Метательное",        "Thrown"},
+    {wdata::WeaponCategory::Special,  "Снаряжение",         "Special & Gear"},
     {wdata::WeaponCategory::Melee,    "Ближний бой",        "Melee"},
     {wdata::WeaponCategory::Armor,    "Бронежилет",         "Body Armor"},
 };
@@ -127,9 +129,9 @@ sa::tMenuPanel* GetAmmuPanel() {
 
 void RebuildCategoryWeapons() {
     g_catWeapons.clear();
-    for (size_t i = 0; i < wdata::kWeaponCount; ++i) {
-        if (wdata::kWeapons[i].soldInShop && wdata::kWeapons[i].category == g_activeCat) {
-            g_catWeapons.push_back(&wdata::kWeapons[i]);
+    for (const auto& w : wdata::AllWeapons()) {
+        if (w.soldInShop && w.category == g_activeCat) {
+            g_catWeapons.push_back(&w);
         }
     }
     if (g_weapCursor >= static_cast<int>(g_catWeapons.size())) g_weapCursor = 0;
@@ -138,7 +140,7 @@ void RebuildCategoryWeapons() {
 void RebuildModSlots(const wdata::WeaponDef* def) {
     g_modSlots.clear();
     if (!def) return;
-    if (def->category != wdata::WeaponCategory::Melee && def->ammoPackCount > 0) {
+    if (def->usesAmmo && def->ammoPackCount > 0) {
         g_modSlots.push_back(ModSlot::AmmoPack);
         g_modSlots.push_back(ModSlot::AmmoFull);
     }
@@ -551,10 +553,16 @@ void EndInspectCam() {
 }
 
 void CloseShopCleanly() {
+    const bool wasDirect = g_directMode;
     g_shopActive       = false;
-    g_forwardExit      = true;
+    g_directMode       = false;
+    g_forwardExit      = !wasDirect;
     g_exitPulseCounter = 0;
     EndInspectCam();
+    if (wasDirect) {
+        sa::ScriptCmd(0x01B4).Int(0).Int(1).Run(); // SET_PLAYER_CONTROL true
+        g_exitCooldownUntilMs = sa::GetTimeMs() + 900;
+    }
     wdata::WeaponLoadout empty{};
     wvis::SetPreviewOverride(false, 0, empty);
     ui::TriggerPostCloseShield(160);
@@ -689,7 +697,7 @@ void HandleSelect() {
             return;
         }
 
-        if (def->category == wdata::WeaponCategory::Melee) {
+        if (!def->usesAmmo && def->supportMask == 0) {
             wstore::Store().EquipWeaponPreservingAmmo(ped, def, 0, true);
             sa::PlayFrontendSound(sa::SFX_SELECT);
             return;
@@ -936,7 +944,7 @@ void DrawBottomRightWeaponStats(const sa::CPed* ped) {
     } else if (g_screen == Screen::WeaponMods || g_screen == Screen::ModSlotOptions) {
         def = wdata::FindDef(g_activeWeaponId);
     }
-    if (!def || def->category == wdata::WeaponCategory::Melee) return;
+    if (!def || !def->usesAmmo) return;
 
     wdata::WeaponLoadout curL = wstore::Store().Get(def->id);
     wdata::WeaponLoadout prvL = (g_screen == Screen::ModSlotOptions) ? BuildPreviewLoadout(def->id) : curL;
@@ -1004,6 +1012,16 @@ void PreScriptsTick() {
             *reinterpret_cast<int16_t*>(pad + 0x1E) = 0;
             *reinterpret_cast<int16_t*>(pad + 0x4E) = 0;
         }
+        return;
+    }
+
+    if (g_directMode) {
+        if (!g_shopActive) {
+            g_directMode = false;
+            return;
+        }
+        ProcessMenuInput();
+        sa::ClearPadModalInputs(false);
         return;
     }
 
@@ -1166,10 +1184,10 @@ void Render2D() {
                 menu.AddItem(left, buf, (arm > 0) ? ui::ColorSuccess() : ui::ColorNormal());
             } else {
                 int tot = 0, own = 0;
-                for (size_t w = 0; w < wdata::kWeaponCount; ++w) {
-                    if (wdata::kWeapons[w].soldInShop && wdata::kWeapons[w].category == kCategories[i].cat) {
+                for (const auto& w : wdata::AllWeapons()) {
+                    if (w.soldInShop && w.category == kCategories[i].cat) {
                         ++tot;
-                        if (wstore::Store().PlayerHasWeaponOrOwned(ped, wdata::kWeapons[w].id)) ++own;
+                        if (wstore::Store().PlayerHasWeaponOrOwned(ped, w.id)) ++own;
                     }
                 }
                 char buf[20];
@@ -1255,7 +1273,7 @@ void Render2D() {
             .SetSelected(g_weapCursor);
 
         for (const auto* def : g_catWeapons) {
-            std::string left = ui::Loc(def->nameRus, def->nameEng);
+            std::string left = ui::Loc(def->nameRus.c_str(), def->nameEng.c_str());
             int reqRank = prog_rules::WeaponUnlockRank(def->id);
             if (wstore::Store().PlayerHasWeaponOrOwned(ped, def->id)) {
                 menu.AddItem(left, ui::Loc("Куплено", "Owned"), ui::ColorSuccess(), true);
@@ -1269,7 +1287,7 @@ void Render2D() {
     } else if (g_screen == Screen::WeaponMods) {
         const wdata::WeaponDef* def = wdata::FindDef(g_activeWeaponId);
         const auto& L = wstore::Store().Get(g_activeWeaponId);
-        menu.SetTitle(def ? ui::Loc(def->nameRus, def->nameEng) : ui::Loc("ОРУЖИЕ", "WEAPON"))
+        menu.SetTitle(def ? ui::Loc(def->nameRus.c_str(), def->nameEng.c_str()) : ui::Loc("ОРУЖИЕ", "WEAPON"))
             .SetColumns(ui::Loc("МОДУЛИ И ПАТРОНЫ", "MODS & AMMO"), ui::Loc("СТАТУС", "STATUS"))
             .SetFooter(ui::StandardFooter("Выбрать", "Select", "Назад", "Back", "ЛКМ Вращ., Колесо Зум", "LMB Rotate, Wheel Zoom"))
             .SetSelected(g_modCursor);
@@ -1332,8 +1350,35 @@ bool ShouldClaimAmmuPanel() {
     return g_shopActive || g_forwardExit || (GetAmmuPanel() != nullptr);
 }
 
+void OpenDirectShop() {
+    if (g_shopActive || g_forwardExit || sa::IsPauseMenuActive() || sa::IsCutsceneRunning()) return;
+    if (sa::GetTimeMs() < g_exitCooldownUntilMs) return;
+    sa::CPed* ped = sa::FindPlayerPed(0);
+    if (!sa::IsPedValid(ped) || ped->IsInVehicle()) return;
+
+    wdata::EnsureAddonWeaponsDiscovered();
+    g_directMode = true;
+    g_shopActive = true;
+    g_screen     = Screen::Categories;
+    g_catCursor  = 0;
+    g_weapCursor = 0;
+    g_modCursor  = 0;
+    g_optCursor  = 0;
+    EndInspectCam();
+    sa::ScriptCmd(0x01B4).Int(0).Int(0).Run(); // SET_PLAYER_CONTROL false
+    wstore::Store().SyncFromPlayerInventory(ped);
+    wmods::EnsureStockCaptured();
+    ui::LockMenuInputBriefly(180);
+    sa::PlayFrontendSound(sa::SFX_SELECT);
+    modlog::Info("[Ammu] Opened Direct Ammu-Nation UI.");
+}
+
 void Reset() {
+    if (g_directMode) {
+        sa::ScriptCmd(0x01B4).Int(0).Int(1).Run();
+    }
     g_shopActive          = false;
+    g_directMode          = false;
     g_forwardExit         = false;
     g_exitCooldownUntilMs = 0;
     g_screen              = Screen::Categories;

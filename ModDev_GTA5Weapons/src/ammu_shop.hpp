@@ -17,6 +17,9 @@ void Render2D();
 bool IsShopActive();
 bool ShouldClaimAmmuPanel();
 
+// Direct-open entry (e.g. from DevSandbox / external bus trigger) without a vanilla AMMU panel
+void OpenDirectShop();
+
 void Reset();
 
 } // namespace ammu

@@ -968,11 +968,13 @@ void DrawBottomRightWeaponStats(const sa::CPed* ped) {
 void __cdecl HookedMenuProcess(int8_t menuId) {
     // CRITICAL: Keep suppressing ALL vanilla Ammu-Nation drawing during BOTH active shop AND exit handoff!
     // Zero flash of vanilla menu when closing!
-    if (g_shopActive || g_forwardExit) {
-        return;
-    }
-    if (GetAmmuPanel() != nullptr) {
-        return;
+    if (gtasav_cfg::Modules().weapons) {
+        if (g_shopActive || g_forwardExit) {
+            return;
+        }
+        if (GetAmmuPanel() != nullptr) {
+            return;
+        }
     }
     if (g_origMenuProcess) {
         g_origMenuProcess(menuId);
@@ -1177,11 +1179,14 @@ void Render2D() {
 
         for (int i = 0; i < kCategoryCount; ++i) {
             std::string left = ui::Loc(kCategories[i].rus, kCategories[i].eng);
+            const auto catIcon = (kCategories[i].cat == wdata::WeaponCategory::Armor)
+                ? modbus::VectorIcon::Shield
+                : modbus::VectorIcon::Weapon;
             if (kCategories[i].cat == wdata::WeaponCategory::Armor) {
                 int arm = sa::IsPedValid(ped) ? static_cast<int>(std::round(ped->GetArmor())) : 0;
                 char buf[20];
                 std::snprintf(buf, sizeof(buf), "%d%%", arm);
-                menu.AddItem(left, buf, (arm > 0) ? ui::ColorSuccess() : ui::ColorNormal());
+                menu.AddItem(left, buf, (arm > 0) ? ui::ColorSuccess() : ui::ColorNormal(), true, 0, false, catIcon);
             } else {
                 int tot = 0, own = 0;
                 for (const auto& w : wdata::AllWeapons()) {
@@ -1192,7 +1197,7 @@ void Render2D() {
                 }
                 char buf[20];
                 std::snprintf(buf, sizeof(buf), "%d/%d", own, tot);
-                menu.AddItem(left, buf, (own > 0) ? ui::ColorSuccess() : ui::ColorMuted());
+                menu.AddItem(left, buf, (own > 0) ? ui::ColorSuccess() : ui::ColorMuted(), true, 0, false, catIcon);
             }
         }
     } else if (g_screen == Screen::ArmorShop) {
@@ -1292,30 +1297,46 @@ void Render2D() {
             .SetFooter(ui::StandardFooter("Выбрать", "Select", "Назад", "Back", "ЛКМ Вращ., Колесо Зум", "LMB Rotate, Wheel Zoom"))
             .SetSelected(g_modCursor);
 
+        auto iconForModSlot = [](ModSlot slot) -> modbus::VectorIcon {
+            using V = modbus::VectorIcon;
+            switch (slot) {
+                case ModSlot::AmmoPack:
+                case ModSlot::AmmoFull: return V::Plus;
+                case ModSlot::Muzzle:   return V::Flame;
+                case ModSlot::Magazine: return V::Package;
+                case ModSlot::Scope:    return V::Eye;
+                case ModSlot::Grip:     return V::Wrench;
+                case ModSlot::Barrel:   return V::Zap;
+                case ModSlot::Laser:    return V::Sparkles;
+                default:                return V::Weapon;
+            }
+        };
+
         int curAmmo = def ? wstore::Store().GetWeaponAmmo(ped, def) : 0;
         for (ModSlot slot : g_modSlots) {
+            const auto sIcon = iconForModSlot(slot);
             if (slot == ModSlot::AmmoPack && def) {
                 char lbuf[48];
                 std::snprintf(lbuf, sizeof(lbuf), "%s +%d", ui::Loc("Патроны", "Ammo").c_str(), def->ammoPackCount);
                 if (curAmmo >= def->maxAmmo) {
-                    menu.AddItem(lbuf, ui::Loc("Макс.", "Full"), ui::ColorSuccess());
+                    menu.AddItem(lbuf, ui::Loc("Макс.", "Full"), ui::ColorSuccess(), true, 0, false, sIcon);
                 } else {
                     menu.AddItem(lbuf, common::FormatPrice(def->ammoPackPrice, useRus),
-                                 (money >= def->ammoPackPrice) ? ui::ColorNormal() : ui::ColorDanger());
+                                 (money >= def->ammoPackPrice) ? ui::ColorNormal() : ui::ColorDanger(), true, 0, false, sIcon);
                 }
             } else if (slot == ModSlot::AmmoFull && def) {
                 std::string left = ui::Loc("Макс. патронов", "Fill Ammo");
                 if (curAmmo >= def->maxAmmo) {
-                    menu.AddItem(left, ui::Loc("Макс.", "Full"), ui::ColorSuccess());
+                    menu.AddItem(left, ui::Loc("Макс.", "Full"), ui::ColorSuccess(), true, 0, false, sIcon);
                 } else {
                     int need  = def->maxAmmo - curAmmo;
                     int packs = std::max(1, (need + def->ammoPackCount - 1) / def->ammoPackCount);
                     int price = packs * def->ammoPackPrice;
                     menu.AddItem(left, common::FormatPrice(price, useRus),
-                                 (money >= price) ? ui::ColorNormal() : ui::ColorDanger());
+                                 (money >= price) ? ui::ColorNormal() : ui::ColorDanger(), true, 0, false, sIcon);
                 }
             } else {
-                menu.AddItem(ModSlotTitle(slot), SlotActiveSummary(L, slot), ui::ColorMuted());
+                menu.AddItem(ModSlotTitle(slot), SlotActiveSummary(L, slot), ui::ColorMuted(), true, 0, false, sIcon);
             }
         }
     } else if (g_screen == Screen::ModSlotOptions) {

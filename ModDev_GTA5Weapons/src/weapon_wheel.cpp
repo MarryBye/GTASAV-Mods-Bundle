@@ -71,11 +71,13 @@ FnPickupsUpdate g_origPickupsUpdate = nullptr;
 
 // Suppresses vanilla GTA SA's TAB Character Vital Stats box on foot only when TAB Wheel is enabled.
 int16_t __fastcall HookedGetDisplayVitalStats(void* pad, void*, void* ped) {
-    const uint8_t mode = wcfg::Get().wheelTriggerMode;
-    if (wcfg::Get().enableWeaponWheel && (mode == 0 || mode == 1)) {
-        const auto* p = reinterpret_cast<const sa::CPed*>(ped);
-        if (!sa::IsPedValid(p) || !p->IsInVehicle()) {
-            return 0;
+    if (gtasav_cfg::Modules().weapons) {
+        const uint8_t mode = wcfg::Get().wheelTriggerMode;
+        if (wcfg::Get().enableWeaponWheel && (mode == 0 || mode == 1)) {
+            const auto* p = reinterpret_cast<const sa::CPed*>(ped);
+            if (!sa::IsPedValid(p) || !p->IsInVehicle()) {
+                return 0;
+            }
         }
     }
     return g_origGetDisplayVitalStats ? g_origGetDisplayVitalStats(pad, ped) : 0;
@@ -167,7 +169,9 @@ void ProcessWeaponPickupsPreVanilla(int* maskedIndices, int& maskedCount, int ma
 void __cdecl HookedPickupsUpdate() {
     int masked[64];
     int maskedCount = 0;
-    ProcessWeaponPickupsPreVanilla(masked, maskedCount, 64);
+    if (gtasav_cfg::Modules().weapons) {
+        ProcessWeaponPickupsPreVanilla(masked, maskedCount, 64);
+    }
 
     if (g_origPickupsUpdate) {
         g_origPickupsUpdate();

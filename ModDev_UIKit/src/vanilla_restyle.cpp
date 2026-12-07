@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "gtasav_config.hpp"
 #include "imgui_host.hpp"
 #include "input_system.hpp"
 #include "log.hpp"
@@ -272,6 +273,7 @@ void __cdecl HookedInsertHelpKeys(char* rawHelpText) {
 void __cdecl HookedScriptsProcess() {
     uikit_imgui::BeginInputTick();
     uikit_input::OnGameFrame();
+    gtasav_cfg::TickPendingReloadCheats();
     const bool inWorld = (sa::GetGameState() == 9);
     const bool livePlay = inWorld && !sa::IsPauseMenuActive() && !sa::IsCutsceneRunning();
 
@@ -335,6 +337,10 @@ void __cdecl HookedScriptsProcess() {
                     if (p->m_nType == 0) {
                         int n   = std::clamp<int>(p->m_nNumRows, 1, 12);
                         int cur = std::clamp<int>(p->m_nSelectedRow, 0, n - 1);
+                        static float    s_vanLastMx     = -10000.0f;
+                        static float    s_vanLastMy     = -10000.0f;
+                        static uint32_t s_vanLastPollMs = 0u;
+
                         if (in.up || in.down) {
                             int step = in.down ? +1 : -1;
                             int next = cur;
@@ -347,16 +353,35 @@ void __cdecl HookedScriptsProcess() {
                                 p->m_nAcceptedRow = static_cast<int8_t>(-99);
                                 sa::PlayFrontendSound(sa::SFX_SCROLL);
                             }
-                        } else if (in.accept && in.acceptFromMouse && !modbus::IsGamepadPromptMode()) {
-                            // GTA V selection law: mouse hover NEVER mutates m_nSelectedRow;
-                            // clicking LMB on a selectable hovered row selects & activates that exact row!
+                            if (auto* api = modbus::GetImGui(); api && api->getMouseState) {
+                                api->getMouseState(&s_vanLastMx, &s_vanLastMy, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+                            }
+                            s_vanLastPollMs = GetTickCount();
+                        } else if (!modbus::IsGamepadPromptMode()) {
                             if (auto* api = modbus::GetImGui(); api && api->getHoveredRow) {
+                                float mx = -10000.0f, my = -10000.0f;
+                                api->getMouseState(&mx, &my, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
                                 int32_t hovRow = -1;
-                                if (api->getHoveredRow(&hovRow, nullptr) && IsPanelRowSelectable(p, hovRow)) {
+                                const bool hasHov = api->getHoveredRow(&hovRow, nullptr) && IsPanelRowSelectable(p, hovRow);
+                                const uint32_t nowMs = GetTickCount();
+                                const bool freshOpen = panelChanged || (s_vanLastPollMs == 0u) || ((nowMs - s_vanLastPollMs) > 250u);
+                                const bool mouseMoved = !freshOpen && (std::fabs(mx - s_vanLastMx) > 2.0f || std::fabs(my - s_vanLastMy) > 2.0f);
+                                if (freshOpen || mouseMoved) {
+                                    s_vanLastMx = mx;
+                                    s_vanLastMy = my;
+                                }
+                                s_vanLastPollMs = nowMs;
+
+                                if (in.accept && in.acceptFromMouse) {
+                                    if (hasHov) {
+                                        p->m_nSelectedRow = static_cast<int8_t>(hovRow);
+                                    } else {
+                                        in.accept = false;
+                                    }
+                                } else if (mouseMoved && hasHov && hovRow != cur) {
                                     p->m_nSelectedRow = static_cast<int8_t>(hovRow);
-                                } else {
-                                    // Clicked empty header/border/padding -> never accidentally accept!
-                                    in.accept = false;
+                                    p->m_nAcceptedRow = static_cast<int8_t>(-99);
+                                    sa::PlayFrontendSound(sa::SFX_SCROLL);
                                 }
                             }
                         }

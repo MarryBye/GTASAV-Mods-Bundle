@@ -3,6 +3,8 @@ param(
     [switch]$CreateZips,
     [switch]$Debug,
     [switch]$OverwriteIni,
+    [switch]$CleanObj,
+    [switch]$Standalone,
     [string[]]$Only = @()
 )
 
@@ -24,6 +26,31 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     }
 }
 
+if (-not $Standalone -and $Only.Count -eq 0) {
+    Write-Host "=== Building Unified GTASAV.asi ($Version -> dist\GTASAV\) ===" -ForegroundColor Cyan
+    $unifiedScript = Join-Path $RootDir "ModDev_Unified\build.ps1"
+    $buildArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $unifiedScript)
+    if ($Debug)        { $buildArgs += "-Debug" }
+    if ($OverwriteIni) { $buildArgs += "-OverwriteIni" }
+    if ($CleanObj)     { $buildArgs += "-CleanObj" }
+
+    & powershell @buildArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to build unified GTASAV.asi"
+    }
+
+    if ($CreateZips) {
+        $BundleZip = Join-Path $DistRoot "GTASAV-$Version.zip"
+        if (Test-Path $BundleZip) { Remove-Item -Force $BundleZip }
+        Compress-Archive -Path $DistBundle -DestinationPath $BundleZip -Force
+        Write-Host "[PACK] Created $BundleZip" -ForegroundColor Green
+    }
+
+    Write-Host "=== Done! Unified GTASAV.asi ready in $DistBundle ===" -ForegroundColor Cyan
+    exit 0
+}
+
+# Optional legacy standalone per-module build mode (-Standalone or -Only <ModName>)
 $AllMods = @(
     @{ Folder = "ModDev_UIKit";       Name = "GTA5UIKit" },
     @{ Folder = "ModDev_ModernMenu";  Name = "GTA5ModernMenu" },
@@ -52,7 +79,7 @@ if ($Only.Count -eq 0 -and (Test-Path $DistBundle)) {
 }
 New-Item -ItemType Directory -Force -Path $DistBundle | Out-Null
 
-Write-Host "=== Building $($Mods.Count) GTA SA ASI plugin(s) ($Version -> dist\GTASAV\) ===" -ForegroundColor Cyan
+Write-Host "=== Building $($Mods.Count) standalone GTA SA ASI plugin(s) ($Version -> dist\GTASAV\) ===" -ForegroundColor Cyan
 
 foreach ($m in $Mods) {
     $script = Join-Path $RootDir "$($m.Folder)\build.ps1"
@@ -73,4 +100,4 @@ if ($CreateZips) {
     Write-Host "[PACK] Created $BundleZip" -ForegroundColor Green
 }
 
-Write-Host "=== Done! ($($Mods.Count) ASI plugin(s) built into $DistBundle) ===" -ForegroundColor Cyan
+Write-Host "=== Done! ($($Mods.Count) standalone ASI plugin(s) built into $DistBundle) ===" -ForegroundColor Cyan

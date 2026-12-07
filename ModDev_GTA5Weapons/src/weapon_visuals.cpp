@@ -493,12 +493,12 @@ void CapturePlayerWeaponHandLtm(void* clump, int handSlot) {
 }
 
 void* __cdecl HookedClumpRenderRight(void* clump) {
-    CapturePlayerWeaponHandLtm(clump, 0);
+    if (gtasav_cfg::Modules().weapons) CapturePlayerWeaponHandLtm(clump, 0);
     return g_origClumpRenderRight ? g_origClumpRenderRight(clump) : clump;
 }
 
 void* __cdecl HookedClumpRenderLeft(void* clump) {
-    CapturePlayerWeaponHandLtm(clump, 1);
+    if (gtasav_cfg::Modules().weapons) CapturePlayerWeaponHandLtm(clump, 1);
     return g_origClumpRenderLeft ? g_origClumpRenderLeft(clump) : clump;
 }
 
@@ -506,7 +506,9 @@ void __cdecl HookedWeaponEffectsRender() {
     if (g_origWeaponEffectsRender) {
         g_origWeaponEffectsRender();
     }
-    RenderAttachmentsAndLaser();
+    if (gtasav_cfg::Modules().weapons) {
+        RenderAttachmentsAndLaser();
+    }
 }
 
 } // namespace

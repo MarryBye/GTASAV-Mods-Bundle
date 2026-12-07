@@ -67,7 +67,7 @@ int __cdecl BusGetArmorPrice(int tier) {
 
 void RegisterWithBus() {
     if (auto* b = modbus::GetBus()) {
-        b->inventoryInstalled       = true;
+        b->inventoryInstalled       = gtasav_cfg::Modules().inventory;
         b->inventoryOpenMenu        = &BusOpenInventory;
         b->inventoryOpenFoodShop    = &BusOpenFoodShop;
         b->inventoryIsMenuOpen      = &BusIsInventoryOpen;
@@ -116,36 +116,38 @@ bool __cdecl HookedGenericLoad(char* outFlag) {
 }
 
 void __cdecl HookedScriptsProcess() {
-    const int gs = sa::GetGameState();
-    if (gs == 9) {
-        if (!g_save.initializedInWorld) {
-            g_save.initializedInWorld = true;
-            if (!g_save.loadedSaveThisBoot) {
-                if (integrations::sacoop::IsCoopClient(true)) inv::Store().LoadFromSlot(0);
-                else                                          inv::Store().StartFreshNewGame();
+    if (gtasav_cfg::Modules().inventory) {
+        const int gs = sa::GetGameState();
+        if (gs == 9) {
+            if (!g_save.initializedInWorld) {
+                g_save.initializedInWorld = true;
+                if (!g_save.loadedSaveThisBoot) {
+                    if (integrations::sacoop::IsCoopClient(true)) inv::Store().LoadFromSlot(0);
+                    else                                          inv::Store().StartFreshNewGame();
+                }
             }
-        }
-        if (g_save.lastGameState != 9 && g_save.lastGameState != -1) {
+            if (g_save.lastGameState != 9 && g_save.lastGameState != -1) {
+                foodshop::Reset();
+                invmenu::Reset();
+            }
+            ui::SyncFromSharedBus();
+            ui::Keys().Update();
+            foodshop::PreScriptsTick();
+            invmenu::PreScriptsTick();
+        } else if (g_save.lastGameState == 9 && gs != 9) {
             foodshop::Reset();
             invmenu::Reset();
+            g_save.OnLeftWorld();
         }
-        ui::SyncFromSharedBus();
-        ui::Keys().Update();
-        foodshop::PreScriptsTick();
-        invmenu::PreScriptsTick();
-    } else if (g_save.lastGameState == 9 && gs != 9) {
-        foodshop::Reset();
-        invmenu::Reset();
-        g_save.OnLeftWorld();
+        g_save.lastGameState = gs;
     }
-    g_save.lastGameState = gs;
 
     if (g_origScriptsProcess) g_origScriptsProcess();
 }
 
 void __cdecl HookedDrawAfterFade() {
     if (g_origDrawAfterFade) g_origDrawAfterFade();
-    if (sa::GetGameState() == 9) {
+    if (gtasav_cfg::Modules().inventory && sa::GetGameState() == 9) {
         foodshop::Render2D();
         invmenu::Render2D();
     }
@@ -153,10 +155,26 @@ void __cdecl HookedDrawAfterFade() {
 
 } // namespace
 
+void ReloadConfig() {
+    inv::LoadConfig(nullptr);
+    const bool en = gtasav_cfg::Modules().inventory;
+    if (!en) {
+        foodshop::Reset();
+        invmenu::Reset();
+    }
+    if (auto* b = modbus::GetBus()) {
+        b->inventoryInstalled = en;
+    }
+    modlog::Info("[Inv] Config reloaded (Enabled=%d, FoodCap=%d, ArmorCap=%d).",
+                 en ? 1 : 0, inv::Cfg().maxFoodCapacity, inv::Cfg().maxArmorCapacity);
+}
+
 void Init(HMODULE hModule) {
     inv::LoadConfig(hModule);
+#ifndef GTASAV_UNIFIED_BUILD
     ui::SetUseRussian(inv::Cfg().useRussian);
     modlog::Enabled() = inv::Cfg().enableLog;
+#endif
     modlog::Init(hModule, "GTA5Inventory");
     if (!sa::IsSA10US()) {
         modlog::Info("[Inv] ERROR: Unsupported GTA SA exe! Requires 1.0 US (Hoodlum).");
@@ -178,6 +196,7 @@ void Init(HMODULE hModule) {
 
     foodshop::InstallHooks();
     RegisterWithBus();
+    gtasav_cfg::RegisterReloadCallback(&ReloadConfig);
     modlog::Info("[Inv] GTA5Inventory hooks & Bus registered.");
 }
 
@@ -188,6 +207,7 @@ void Shutdown() {
 
 } // namespace inventory
 
+#ifndef GTASAV_UNIFIED_BUILD
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
@@ -197,3 +217,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
+#endif

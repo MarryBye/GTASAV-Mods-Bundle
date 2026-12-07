@@ -1393,7 +1393,7 @@ void ProcessMenuInput(sa::tMenuPanel* vanillaPanel, sa::CVehicle* veh) {
 }
 
 void __cdecl HookedMenuSystemProcess(int8_t panelId) {
-    if (g_vanillaHookMode || g_forwardVanillaExit) return;
+    if (gtasav_cfg::Modules().garage && (g_vanillaHookMode || g_forwardVanillaExit)) return;
     if (g_origMenuProcess) g_origMenuProcess(panelId);
 }
 
@@ -1460,6 +1460,9 @@ void EnsureNearbyModShopDoorOpen(const sa::CVector& vehPos) {
 // Hooks BOTH CGarage::Update calls to CGarage::CanThisGarageModifyCar (0x0044C62E & 0x0044C6CB)
 // chaining each site's original function pointer independently (SilentPatch safe!).
 bool HandleCanGarageModifyCar(FnCanGarageMod origFn, uint8_t* garage, sa::CVehicle* veh) {
+    if (!gtasav_cfg::Modules().garage) {
+        return origFn ? origFn(garage, veh) : false;
+    }
     if (!garage || !sa::IsVehicleValid(veh)) return false;
     int shopIdx = FindModShopIndexForGarage(garage);
     if (shopIdx >= 0) {
@@ -1717,6 +1720,33 @@ void Render2D() {
                            : ui::StandardFooter("Выбрать", "Select", "Выход", "Exit"))
             .SetSelected(g_mainCursor);
 
+        auto iconForCategory = [](CategoryId cat) -> modbus::VectorIcon {
+            using V = modbus::VectorIcon;
+            switch (cat) {
+                case CategoryId::MaintenanceHub:
+                case CategoryId::Maintenance:    return V::Wrench;
+                case CategoryId::Paintjob:
+                case CategoryId::PaintPrimary:
+                case CategoryId::PaintSecondary: return V::Palette;
+                case CategoryId::Wheels:
+                case CategoryId::Brakes:
+                case CategoryId::Tires:          return V::Disc;
+                case CategoryId::Exhaust:
+                case CategoryId::Nitro:          return V::Flame;
+                case CategoryId::Stereo:         return V::Audio;
+                case CategoryId::Engine:         return V::Gauge;
+                case CategoryId::Transmission:   return V::Cog;
+                case CategoryId::Suspension:
+                case CategoryId::Hydraulics:     return V::ArrowUpDown;
+                case CategoryId::Turbo:          return V::Zap;
+                case CategoryId::Armor:          return V::Shield;
+                case CategoryId::Plate:          return V::Tag;
+                case CategoryId::Horn:           return V::Audio;
+                case CategoryId::Registration:   return V::Car;
+                default:                         return V::Sparkles;
+            }
+        };
+
         for (const auto& e : g_mainEntries) {
             sa::CRGBA rCol = ui::ColorMuted();
             if (e.cat == CategoryId::MaintenanceHub && sa::IsVehicleValid(g_workshopVeh)) {
@@ -1726,7 +1756,7 @@ void Render2D() {
             } else if (e.cat == CategoryId::Registration) {
                 rCol = ui::ColorSuccess();
             }
-            menu.AddItem(e.labelGame, e.rightGame, rCol);
+            menu.AddItem(e.labelGame, e.rightGame, rCol, true, 0, false, iconForCategory(e.cat));
         }
     } else {
         menu.SetTitle(GetSubmenuTitle(g_activeSubCat))

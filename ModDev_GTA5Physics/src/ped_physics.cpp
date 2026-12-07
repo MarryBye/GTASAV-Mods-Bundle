@@ -287,6 +287,7 @@ struct PedKinematicsState {
     float       prevFwdSpeed      = 0.0f;
     float       smoothLeanRoll    = 0.0f;
     float       smoothLeanPitch   = 0.0f;
+    float       smoothRpgPitch    = 0.0f;
     float       smoothSlopePitch  = 0.0f;
     float       smoothSlopeSigned = 0.0f;
     float       smoothHeadYaw     = 0.0f;
@@ -948,6 +949,34 @@ void ApplyPedKinematicsAndFootIK(sa::CPed* ped) {
             }
         }
 
+        // Over-The-Shoulder RPG (35) & Heat-Seeking RPG (36) vertical upper-body pitch:
+        // Vanilla rocket_aim only rotates horizontally (hidden in 1st-person) -> pitch CJ's spine/arms/RPG tube
+        // smoothly up/down to match the OTS camera pitch 1:1!
+        {
+            const uint16_t camMode = sa::camera::GetActiveCamMode();
+            const sa::CWeapon* aw  = ped->GetActiveWeapon();
+            const auto* bus        = modbus::GetBus();
+            const bool otsRpgAim   = bus && bus->overTheShoulderCam &&
+                                     (camMode == 8 || camMode == 51) &&
+                                     aw && (aw->m_nType == 35u || aw->m_nType == 36u);
+            float targetRpgPitch = 0.0f;
+            if (otsRpgAim) {
+                const sa::CMatrix* camMat = *reinterpret_cast<const sa::CMatrix* const*>(0x00B6F03C);
+                if (camMat) {
+                    const sa::CVector camFwd = Normalize(camMat->up, pedFwd);
+                    targetRpgPitch = std::clamp(std::asin(std::clamp(camFwd.z, -0.92f, 0.92f)), -0.82f, 0.92f);
+                }
+            }
+            const float rpgK = 1.0f - std::exp(-dt * (otsRpgAim ? 24.0f : 12.0f));
+            st->smoothRpgPitch += (targetRpgPitch - st->smoothRpgPitch) * rpgK;
+            if (std::fabs(st->smoothRpgPitch) > 0.0015f) {
+                // Negative angle around +pedRight pitches upper torso, arms & RPG tube UPWARD to match camFwd.z!
+                // Because camFwd.z already reflects the live camera direction (with or without Invert Mouse Y),
+                // the launcher always tracks the exact crosshair pitch naturally.
+                applyTorsoRot(pedRight, -st->smoothRpgPitch);
+            }
+        }
+
         // GTA 5 Head, Neck & Subtle Upper-Torso Glance Toward Camera Look Direction
         if (cfg.enableHeadLookAt && !isAiming && !modbus::IsAnyModalMenuOpen()) {
             const sa::CMatrix* camMat = *reinterpret_cast<const sa::CMatrix* const*>(0x00B6F03C);
@@ -1074,12 +1103,16 @@ FnPedRender g_origPedRender1 = nullptr;
 FnPedRender g_origPedRender2 = nullptr;
 
 void __fastcall HookedPedRender1(sa::CPed* ped, void*) {
-    ApplyPedKinematicsAndFootIK(ped);
+    if (gtasav_cfg::Modules().physics) {
+        ApplyPedKinematicsAndFootIK(ped);
+    }
     if (g_origPedRender1) g_origPedRender1(ped);
 }
 
 void __fastcall HookedPedRender2(sa::CPed* ped, void*) {
-    ApplyPedKinematicsAndFootIK(ped);
+    if (gtasav_cfg::Modules().physics) {
+        ApplyPedKinematicsAndFootIK(ped);
+    }
     if (g_origPedRender2) g_origPedRender2(ped);
 }
 

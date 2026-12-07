@@ -214,14 +214,15 @@ int EvaluateHostileKillXp(const sa::CPed* victim) {
 }
 
 void __fastcall HookedComputeWillKillPed(void* calc, void*, sa::CPed* victim, void* response, uint8_t bSpeak) {
-    const bool liveWorld = (sa::GetGameState() == 9) && !sa::IsCutsceneRunning();
+    const bool enabled   = gtasav_cfg::Modules().progression;
+    const bool liveWorld = enabled && (sa::GetGameState() == 9) && !sa::IsCutsceneRunning();
     const bool wasAlive  = liveWorld && sa::IsPedValid(victim) && (victim->GetHealth() > 0.0f);
 
     if (g_origComputeWillKill) {
         g_origComputeWillKill(calc, victim, response, bSpeak);
     }
 
-    if (!wasAlive || !calc || !response) return;
+    if (!enabled || !wasAlive || !calc || !response) return;
 
     const auto* respBytes = reinterpret_cast<const uint8_t*>(response);
     const bool killedNow  = (respBytes[0x08] != 0) || (respBytes[0x09] != 0) || (victim->GetHealth() <= 0.0f);
@@ -475,9 +476,10 @@ void InstallHooks() {
 }
 
 void SyncBusState() {
+    const bool enabled = gtasav_cfg::Modules().progression;
     auto pr = Store().GetProgress();
     if (auto* b = modbus::GetBus()) {
-        b->progressionInstalled  = true;
+        b->progressionInstalled  = enabled;
         b->playerRank            = pr.rank;
         b->playerTotalXp         = pr.totalXp;
         b->playerLevelXp         = pr.levelXp;
@@ -487,7 +489,9 @@ void SyncBusState() {
         b->progressionPulseHud   = &PulseHudBar;
         b->progressionSetMaxRank = &SetMaxRank;
     }
-    UpdatePhoneAddonBadge();
+    if (enabled) {
+        UpdatePhoneAddonBadge();
+    }
 }
 
 void SetMaxRank() {
@@ -595,6 +599,8 @@ void PreScriptsTick() {
 
 void Render2D() {
     if (sa::IsPauseMenuActive() || sa::IsCutsceneRunning()) return;
+    const uint16_t camMode = sa::camera::GetActiveCamMode();
+    if (camMode == 7 || camMode == 34 || camMode == 45 || camMode == 46 || camMode == 50) return;
 
     RenderUnlocksMenu();
 

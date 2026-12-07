@@ -715,14 +715,22 @@ void Tick() {
     // Always track & restore tuned/personal vehicles stored in vanilla safehouse garages (even after door closes!)
     TickSafehousePersistence();
 
-    if (g_activeSlot < 0 || g_activeSlot >= mod::MAX_OWNED_VEHICLES) return;
-    if (!g_activeVeh) return;
+    auto clearBusVeh = []() {
+        if (auto* bus = modbus::GetBus()) {
+            bus->hasPersonalVehicle = false;
+            bus->personalVehHandle  = 0;
+        }
+    };
+
+    if (g_activeSlot < 0 || g_activeSlot >= mod::MAX_OWNED_VEHICLES) { clearBusVeh(); return; }
+    if (!g_activeVeh) { clearBusVeh(); return; }
 
     auto& slot = g_slots[g_activeSlot];
     if (!slot.occupied) {
         ClearDeliveryBlip();
         g_activeVeh = nullptr;
         g_activeSlot = -1;
+        clearBusVeh();
         return;
     }
 
@@ -732,6 +740,7 @@ void Tick() {
         g_activeVeh = nullptr;
         g_activeVehHandle = -1;
         g_activeSlot = -1;
+        clearBusVeh();
         return;
     }
 
@@ -777,6 +786,22 @@ void Tick() {
     if (mod::Config().enableWearSystem && (nowMs - s_lastWearSyncMs >= 2000)) {
         s_lastWearSyncMs = nowMs;
         slot.wear = tuning::GetLiveWear(g_activeVeh);
+    }
+
+    // Publish live Personal Vehicle world position to SharedBus for Radar & Global Map marker!
+    if (auto* bus = modbus::GetBus()) {
+        const sa::CVehicle* playerVeh = sa::FindPlayerVehicle(0, false);
+        if (playerVeh != g_activeVeh) {
+            const sa::CVector vp    = g_activeVeh->GetPosition();
+            bus->hasPersonalVehicle = true;
+            bus->personalVehHandle  = g_activeVehHandle;
+            bus->personalVehX       = vp.x;
+            bus->personalVehY       = vp.y;
+            bus->personalVehZ       = vp.z;
+        } else {
+            bus->hasPersonalVehicle = false;
+            bus->personalVehHandle  = g_activeVehHandle;
+        }
     }
 
     // Clear delivery radar blip once the local player enters the vehicle!

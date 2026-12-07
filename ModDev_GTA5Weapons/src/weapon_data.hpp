@@ -461,7 +461,7 @@ inline WeaponDef BuildAddonWeaponDef(uint32_t wid, const sa::CWeaponInfo* wi, in
             d.ammoPackPrice  = 90;
             d.maxAmmo        = 600;
             d.modPriceMult   = 1.10f;
-            d.supportMask    = SUP_SUPPRESSOR | SUP_COMPENSATOR | (clip > 1 ? SUP_EXT_MAG : 0u) |
+            d.supportMask    = SUP_SUPPRESSOR | SUP_COMPENSATOR | (clip > 2 ? SUP_EXT_MAG : 0u) |
                                SUP_REFLEX | SUP_HEAVY_BRL | SUP_LASER;
             break;
         case 3:
@@ -489,7 +489,7 @@ inline WeaponDef BuildAddonWeaponDef(uint32_t wid, const sa::CWeaponInfo* wi, in
             d.ammoPackPrice  = 180;
             d.maxAmmo        = 1500;
             d.modPriceMult   = 1.20f;
-            d.supportMask    = SUP_SUPPRESSOR | SUP_COMPENSATOR | SUP_EXT_MAG | SUP_DRUM_MAG |
+            d.supportMask    = SUP_SUPPRESSOR | SUP_COMPENSATOR | (clip > 2 ? (SUP_EXT_MAG | SUP_DRUM_MAG) : 0u) |
                                SUP_REFLEX | SUP_SCOPE | SUP_GRIP | SUP_HEAVY_BRL | SUP_LASER;
             break;
         case 5:
@@ -503,7 +503,7 @@ inline WeaponDef BuildAddonWeaponDef(uint32_t wid, const sa::CWeaponInfo* wi, in
             d.ammoPackPrice  = 300;
             d.maxAmmo        = 1500;
             d.modPriceMult   = 1.35f;
-            d.supportMask    = SUP_SUPPRESSOR | SUP_COMPENSATOR | SUP_EXT_MAG | SUP_DRUM_MAG |
+            d.supportMask    = SUP_SUPPRESSOR | SUP_COMPENSATOR | (clip > 2 ? (SUP_EXT_MAG | SUP_DRUM_MAG) : 0u) |
                                SUP_REFLEX | SUP_SCOPE | SUP_GRIP | SUP_HEAVY_BRL | SUP_LASER;
             break;
         case 6:
@@ -517,7 +517,7 @@ inline WeaponDef BuildAddonWeaponDef(uint32_t wid, const sa::CWeaponInfo* wi, in
             d.ammoPackPrice  = 280;
             d.maxAmmo        = 300;
             d.modPriceMult   = 1.40f;
-            d.supportMask    = SUP_SUPPRESSOR | SUP_COMPENSATOR | (clip > 1 ? SUP_EXT_MAG : 0u) |
+            d.supportMask    = SUP_SUPPRESSOR | SUP_COMPENSATOR | (clip > 2 ? SUP_EXT_MAG : 0u) |
                                SUP_REFLEX | SUP_SCOPE | SUP_HEAVY_BRL | SUP_LASER;
             break;
         case 7:
@@ -804,6 +804,12 @@ inline WeaponLoadout SanitizeLoadout(uint32_t weaponId, const WeaponLoadout& raw
 
     uint8_t validMuzzle = 1u | ((mask & SUP_SUPPRESSOR) ? 2u : 0u) | ((mask & SUP_COMPENSATOR) ? 4u : 0u);
     uint8_t validMag    = 1u | ((mask & SUP_EXT_MAG)    ? 2u : 0u) | ((mask & SUP_DRUM_MAG)    ? 4u : 0u);
+    if (const sa::CWeaponInfo* wi = sa::GetWeaponInfo(weaponId, 1);
+        wi && !IsBadReadPtr(wi, sizeof(sa::CWeaponInfo)) && wi->m_nAmmoClip <= 2)
+    {
+        // Single-shot and double-barrel weapons strictly keep their native capacity
+        validMag = 1u;
+    }
     uint8_t validScope  = 1u | ((mask & SUP_REFLEX)     ? 2u : 0u) | ((mask & SUP_SCOPE)       ? 4u : 0u);
     uint8_t validGrip   = 1u | ((mask & SUP_GRIP)       ? 2u : 0u);
     uint8_t validBarrel = 1u | ((mask & SUP_HEAVY_BRL)  ? 2u : 0u);

@@ -211,7 +211,7 @@ inline FnWeaponFire g_origWeaponFire1 = nullptr;
 inline FnWeaponFire g_origWeaponFire2 = nullptr;
 
 inline void HandleWeaponFire(FnWeaponFire origFn, void* self, uint32_t weaponType, sa::CEntity* entity, int32_t eventId) {
-    if (wcfg::Get().enableWeaponAudio && entity && entity == static_cast<sa::CEntity*>(sa::FindPlayerPed(0))) {
+    if (gtasav_cfg::Modules().weapons && wcfg::Get().enableWeaponAudio && entity && entity == static_cast<sa::CEntity*>(sa::FindPlayerPed(0))) {
         if (const auto* loadout = wstore::Store().Find(weaponType)) {
             if (loadout->muzzle == 1 && weaponType != 23) {
                 // Suppressed! Replace loud gunshot with crisp suppressed audio!

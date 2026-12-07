@@ -229,18 +229,18 @@ void BuildTunedHandling(const sa::tHandlingData& base, bool isFourWheel,
                         float driverSkill01, sa::tHandlingData& out) {
     std::memcpy(&out, &base, sizeof(sa::tHandlingData));
 
-    // 1. Engine (0..4): realistic percentage-based gains that preserve class hierarchy!
-    // Slow sedans become brisk & pleasant (+22% accel / +12% top), while real supercars become monsters.
-    static constexpr float kEngAccel[5] = {1.00f, 1.05f, 1.10f, 1.16f, 1.22f};
-    static constexpr float kEngTop[5]   = {1.00f, 1.02f, 1.05f, 1.08f, 1.12f};
-    static constexpr float kEngDrag[5]  = {1.00f, 0.98f, 0.95f, 0.92f, 0.89f};
+    // 1. Engine (0..4): meaningful percentage-based gains that preserve class hierarchy!
+    // Everyday cars gain a punchy, unmistakable upgrade (+38% accel / +22% top), while supercars stay top tier.
+    static constexpr float kEngAccel[5] = {1.00f, 1.09f, 1.18f, 1.28f, 1.38f};
+    static constexpr float kEngTop[5]   = {1.00f, 1.05f, 1.10f, 1.16f, 1.22f};
+    static constexpr float kEngDrag[5]  = {1.00f, 0.96f, 0.92f, 0.88f, 0.84f};
     int eIdx = std::clamp<int>(c.engineLevel, 0, 4);
 
     // 2. Transmission (0..3): adds extra forward gears (up to GTA SA's 5-speed max, e.g. Hermes 4 -> 5!)
-    // + modest percentage acceleration/top speed bump + snappier shift response!
-    static constexpr float kTransAccel[4]   = {1.00f, 1.03f, 1.07f, 1.11f};
-    static constexpr float kTransTop[4]     = {1.00f, 1.02f, 1.04f, 1.06f};
-    static constexpr float kTransInertia[4] = {1.00f, 0.88f, 0.76f, 0.64f};
+    // + solid percentage acceleration/top speed bump + snappier shift response!
+    static constexpr float kTransAccel[4]   = {1.00f, 1.06f, 1.12f, 1.18f};
+    static constexpr float kTransTop[4]     = {1.00f, 1.03f, 1.06f, 1.10f};
+    static constexpr float kTransInertia[4] = {1.00f, 0.84f, 0.70f, 0.56f};
     int tIdx = std::clamp<int>(c.transmissionLevel, 0, 3);
 
     int baseGears = std::clamp<int>(base.m_transmissionData.m_nNumberOfGears, 1, 5);
@@ -249,10 +249,10 @@ void BuildTunedHandling(const sa::tHandlingData& base, bool isFourWheel,
     else if (tIdx == 2 && baseGears < 5) newGears = std::min(5, baseGears + 2);
     else if (tIdx >= 3 && baseGears >= 2) newGears = 5;
 
-    // Turbo: clean percentage power boost (+9% accel, +4% top speed, -4% drag; maxed combo = ~1.48x accel / ~1.24x top!)
-    float turboAccel = c.turbo ? 1.09f : 1.00f;
-    float turboTop   = c.turbo ? 1.04f : 1.00f;
-    float turboDrag  = c.turbo ? 0.96f : 1.00f;
+    // Turbo: punchy percentage power boost (+16% accel, +8% top speed, -6% drag; maxed combo = ~1.89x accel / ~1.45x top!)
+    float turboAccel = c.turbo ? 1.16f : 1.00f;
+    float turboTop   = c.turbo ? 1.08f : 1.00f;
+    float turboDrag  = c.turbo ? 0.94f : 1.00f;
 
     float accelMult = kEngAccel[eIdx] * kTransAccel[tIdx] * turboAccel;
     float topMult   = kEngTop[eIdx] * kTransTop[tIdx] * turboTop;
@@ -275,9 +275,9 @@ void BuildTunedHandling(const sa::tHandlingData& base, bool isFourWheel,
     // (never slams chassis into the floor or forces broken wheel camber!).
     if (isFourWheel && c.suspensionLevel > 0) {
         static constexpr float kSuspDrop[5]  = {0.00f, 0.015f, 0.032f, 0.050f, 0.068f};
-        static constexpr float kSuspForce[5] = {1.00f, 1.08f,  1.16f,  1.26f,  1.36f};
-        static constexpr float kSuspDamp[5]  = {1.00f, 1.08f,  1.17f,  1.27f,  1.38f};
-        static constexpr float kAntiDive[5]  = {1.00f, 1.14f,  1.28f,  1.42f,  1.56f};
+        static constexpr float kSuspForce[5] = {1.00f, 1.10f,  1.22f,  1.34f,  1.48f};
+        static constexpr float kSuspDamp[5]  = {1.00f, 1.10f,  1.22f,  1.35f,  1.48f};
+        static constexpr float kAntiDive[5]  = {1.00f, 1.18f,  1.36f,  1.55f,  1.75f};
         int sIdx = std::clamp<int>(c.suspensionLevel, 0, 4);
 
         float stockDroop = std::max(0.0f, -out.m_fSuspensionLowerLimit);
@@ -293,14 +293,14 @@ void BuildTunedHandling(const sa::tHandlingData& base, bool isFourWheel,
         out.m_fSuspensionAntiDiveMultiplier *= kAntiDive[sIdx];
     }
 
-    // 4. Brakes (0..3): proportional stopping power upgrade (+12% / +25% / +40%)
-    static constexpr float kBrakes[4] = {1.00f, 1.12f, 1.25f, 1.40f};
+    // 4. Brakes (0..3): proportional stopping power upgrade (+18% / +36% / +58%)
+    static constexpr float kBrakes[4] = {1.00f, 1.18f, 1.36f, 1.58f};
     int bIdx = std::clamp<int>(c.brakesLevel, 0, 3);
     out.m_fBrakeDeceleration *= kBrakes[bIdx];
 
-    // 5. Tires Grip (0..3): realistic grip scaling (+6% / +12% / +18%)
-    static constexpr float kTraction[4] = {1.00f, 1.06f, 1.12f, 1.18f};
-    static constexpr float kTracLoss[4] = {1.00f, 1.05f, 1.10f, 1.15f};
+    // 5. Tires Grip (0..3): meaningful cornering & launch grip scaling (+10% / +20% / +32%)
+    static constexpr float kTraction[4] = {1.00f, 1.10f, 1.20f, 1.32f};
+    static constexpr float kTracLoss[4] = {1.00f, 1.08f, 1.16f, 1.25f};
     int gIdx = std::clamp<int>(c.tiresGripLevel, 0, 3);
     out.m_fTractionMultiplier *= kTraction[gIdx];
     out.m_fTractionLoss       *= kTracLoss[gIdx];

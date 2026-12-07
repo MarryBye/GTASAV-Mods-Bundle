@@ -83,38 +83,39 @@ inline int8_t GetPlayerWeaponSkillTier(const sa::CPed* ped, uint32_t weaponId) {
 LoadoutMultipliers ComputeLoadoutMultipliers(const wdata::WeaponLoadout& L, float skill01 = 0.0f) {
     LoadoutMultipliers m{};
     if (L.muzzle == 1) {        // Suppressor
-        m.dmg *= 0.92f;
-        m.acc *= 1.12f;
-        m.rng *= 0.90f;
+        m.dmg *= 0.93f;
+        m.acc *= 1.18f;
+        m.rng *= 0.92f;
     } else if (L.muzzle == 2) { // Compensator
-        m.acc *= 1.22f;
-        m.rof *= 1.06f;
+        m.acc *= 1.30f;
+        m.rof *= 1.08f;
     }
 
     if (L.mag == 1)      m.clip = 1.60f; // Extended Mag
     else if (L.mag == 2) m.clip = 2.00f; // Drum Mag
 
     if (L.scope == 1) {         // Reflex Sight
-        m.acc *= 1.16f;
-        m.rng *= 1.08f;
+        m.acc *= 1.20f;
+        m.rng *= 1.10f;
     } else if (L.scope == 2) {  // Tactical Scope
-        m.acc *= 1.28f;
-        m.rng *= 1.25f;
+        m.acc *= 1.34f;
+        m.rng *= 1.28f;
     }
 
     if (L.grip == 1) {          // Vertical Foregrip
-        m.acc      *= 1.20f;
+        m.acc      *= 1.30f;
         m.moveFire  = true;
     }
 
     if (L.barrel == 1) {        // Heavy Barrel
-        m.dmg *= 1.22f;
-        m.rng *= 1.20f;
-        m.rof *= 1.15f;
+        m.dmg *= 1.25f;
+        m.rng *= 1.24f;
+        m.rof *= 1.14f;
+        m.acc *= 1.12f;
     }
 
     if (L.laser != 0) {         // Laser Sight
-        m.acc *= 1.10f;
+        m.acc *= 1.18f;
     }
 
     // Continuous CJ weapon mastery (0..1000) meaningfully tightens real bullet spread (+50% max)
@@ -122,14 +123,15 @@ LoadoutMultipliers ComputeLoadoutMultipliers(const wdata::WeaponLoadout& L, floa
     if (skill01 > 0.001f) {
         const float sk = std::clamp(skill01, 0.0f, 1.0f);
         m.acc *= (1.0f + 0.50f * sk);
-        m.rof *= (1.0f + 0.05f * sk);
-        m.rng *= (1.0f + 0.06f * sk);
+        m.rof *= (1.0f + 0.06f * sk);
+        m.rng *= (1.0f + 0.08f * sk);
     }
     return m;
 }
 
 int ComputeModifiedClip(int baseClip, uint8_t magTier, float clipMult) {
-    if (clipMult <= 1.01f || baseClip < 1) return baseClip;
+    // Strictly preserve single-shot (clip == 1) & double-barrel (clip == 2) weapons!
+    if (clipMult <= 1.01f || baseClip <= 2) return baseClip;
     int newClip = static_cast<int>(std::round(static_cast<float>(baseClip) * clipMult));
     int minGain = (magTier == 2) ? 4 : 2;
     if (newClip < baseClip + minGain) newClip = baseClip + minGain;
@@ -216,7 +218,7 @@ void ApplyLoadoutToWeapon(uint32_t weaponId, const wdata::WeaponLoadout& rawL, f
 
         int newDmg = static_cast<int>(std::round(static_cast<float>(base.m_nDamage) * m.dmg));
         wi->m_nDamage      = static_cast<uint16_t>(std::clamp(newDmg, 1, 600));
-        wi->m_fAccuracy    = std::clamp(base.m_fAccuracy * m.acc, 0.2f, 4.5f);
+        wi->m_fAccuracy    = std::clamp(base.m_fAccuracy * m.acc, 0.2f, 6.5f);
         wi->m_fWeaponRange = std::clamp(base.m_fWeaponRange * m.rng, 5.0f, 180.0f);
         wi->m_fTargetRange = std::clamp(base.m_fTargetRange * m.rng, 5.0f, 120.0f);
         wi->m_nAmmoClip    = static_cast<uint16_t>(ComputeModifiedClip(static_cast<int>(base.m_nAmmoClip), L.mag, m.clip));

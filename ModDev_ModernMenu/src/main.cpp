@@ -6,6 +6,7 @@
 #include "memory.hpp"
 #include "log.hpp"
 #include "common_utils.hpp"
+#include "gtasav_config.hpp"
 #include "mod_bus.hpp"
 #include "integrations/sacoop.hpp"
 #include "integrations/widescreen_fix.hpp"
@@ -55,17 +56,32 @@ void __fastcall HookedMapHelper2(void* mm, void*, const char* gxtKey) {
 
 } // anonymous namespace
 
+void ReloadConfig() {
+    const std::string iniPath = gtasav_cfg::ResolveIniPath("GTA5ModernMenu.ini");
+    const bool wasEnabled = g_cfg.enableModernMenu;
+    LoadConfig(iniPath);
+    if (wasEnabled && !g_cfg.enableModernMenu) {
+        ResetMenuUiState();
+    }
+    modlog::Info("[ModernMenu] Config reloaded (ModernMenu=%d, Opacity=%u, PlayerCard=%d, TitleArt=%d)",
+                 g_cfg.enableModernMenu ? 1 : 0,
+                 static_cast<unsigned>(g_cfg.backdropOpacity),
+                 g_cfg.showPlayerCard ? 1 : 0,
+                 g_cfg.showClassicTitleArt ? 1 : 0);
+}
+
 bool Init(HMODULE hModule) {
     if (g_initialized) return true;
     g_hModule = hModule;
 
     if (!sa::IsSA10US()) return false;
 
-    const std::string dir     = common::GetModuleDir(hModule);
-    const std::string iniPath = dir + "\\GTA5ModernMenu.ini";
+    const std::string iniPath = gtasav_cfg::ResolveIniPath("GTA5ModernMenu.ini");
     LoadConfig(iniPath);
 
+#ifndef GTASAV_UNIFIED_BUILD
     modlog::Enabled() = g_cfg.enableLog;
+#endif
     modlog::Init(hModule, "GTA5ModernMenu");
     modlog::Info("GTA5ModernMenu initializing (ModernMenu=%d, Opacity=%u, PlayerCard=%d, TitleArt=%d)",
                  g_cfg.enableModernMenu ? 1 : 0,
@@ -104,6 +120,7 @@ bool Init(HMODULE hModule) {
         g_origMapHelper2 = reinterpret_cast<FnDisplayHelper>(h2);
     }
     g_initialized   = true;
+    gtasav_cfg::RegisterReloadCallback(&ReloadConfig);
     modlog::Info("Hooks installed cleanly (origDrawBg=0x%08X, origUserInput=0x%08X, WSF=%d)",
                  static_cast<unsigned>(origBg), static_cast<unsigned>(origIn),
                  integrations::widescreen::IsLoaded() ? 1 : 0);
@@ -119,6 +136,7 @@ void Shutdown() {
 
 } // namespace modern_menu
 
+#ifndef GTASAV_UNIFIED_BUILD
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID) {
     if (ul_reason_for_call == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
@@ -128,3 +146,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID) {
     }
     return TRUE;
 }
+#endif

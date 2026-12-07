@@ -3,6 +3,7 @@
 #include <string>
 #include <windows.h>
 #include "common_utils.hpp"
+#include "gtasav_config.hpp"
 #include "integrations/sacoop.hpp"
 #include "log.hpp"
 #include "memory.hpp"
@@ -231,6 +232,7 @@ bool __cdecl HookedGenericLoad(char* outFlag) {
 
 void __cdecl HookedScriptsProcess() {
     if (g_origScriptsProcess) g_origScriptsProcess();
+    if (!gtasav_cfg::Modules().earlyUnlock) return;
 
     const int gs = sa::GetGameState();
     if (gs == 9) {
@@ -261,24 +263,38 @@ void __cdecl HookedScriptsProcess() {
 }
 
 void LoadConfig(HMODULE selfModule) {
-    const std::string ini = common::GetModuleDir(selfModule) + "\\GTA5EarlyUnlock.ini";
-    const char* p = ini.c_str();
+    (void)selfModule;
+    const std::string ini = gtasav_cfg::ResolveIniPath("GTA5EarlyUnlock.ini");
+    const char* p   = ini.c_str();
+    const char* sec = gtasav_cfg::ResolveSection("EarlyUnlock", "Unlock");
 
     g_cfg.enableLog            = common::IniReadBool(p, "General", "EnableLog",               true);
-    g_cfg.unlockModShops       = common::IniReadBool(p, "Unlock",  "UnlockModShops",          true);
-    g_cfg.unlockAmmuNation     = common::IniReadBool(p, "Unlock",  "UnlockAmmuNation",        true);
-    g_cfg.unlockClothes        = common::IniReadBool(p, "Unlock",  "UnlockClothes",           true);
-    g_cfg.unlockBarbersTattoos = common::IniReadBool(p, "Unlock",  "UnlockBarbersAndTattoos", true);
-    g_cfg.unlockGyms           = common::IniReadBool(p, "Unlock",  "UnlockGyms",              true);
-    g_cfg.unlockFoodAndMisc    = common::IniReadBool(p, "Unlock",  "UnlockFoodAndMisc",       true);
-    g_cfg.addMapIcons          = common::IniReadBool(p, "Unlock",  "AddMapIcons",             true);
+    g_cfg.unlockModShops       = common::IniReadBool(p, sec,       "UnlockModShops",          true);
+    g_cfg.unlockAmmuNation     = common::IniReadBool(p, sec,       "UnlockAmmuNation",        true);
+    g_cfg.unlockClothes        = common::IniReadBool(p, sec,       "UnlockClothes",           true);
+    g_cfg.unlockBarbersTattoos = common::IniReadBool(p, sec,       "UnlockBarbersAndTattoos", true);
+    g_cfg.unlockGyms           = common::IniReadBool(p, sec,       "UnlockGyms",              true);
+    g_cfg.unlockFoodAndMisc    = common::IniReadBool(p, sec,       "UnlockFoodAndMisc",       true);
+    g_cfg.addMapIcons          = common::IniReadBool(p, sec,       "AddMapIcons",             true);
 }
 
 } // namespace
 
+void ReloadConfig() {
+    LoadConfig(nullptr);
+    g_lastUnlockMs = 0;
+    g_appliedIcons = false;
+    modlog::Info("[EarlyUnlock] Config reloaded (Enabled=%d, ModShops=%d, Ammu=%d, Clothes=%d, Blips=%d).",
+                 gtasav_cfg::Modules().earlyUnlock ? 1 : 0,
+                 g_cfg.unlockModShops ? 1 : 0, g_cfg.unlockAmmuNation ? 1 : 0,
+                 g_cfg.unlockClothes ? 1 : 0, g_cfg.addMapIcons ? 1 : 0);
+}
+
 void Init(HMODULE hModule) {
     LoadConfig(hModule);
+#ifndef GTASAV_UNIFIED_BUILD
     modlog::Enabled() = g_cfg.enableLog;
+#endif
     modlog::Init(hModule, "GTA5EarlyUnlock");
     if (!sa::IsSA10US()) {
         modlog::Info("[EarlyUnlock] ERROR: Unsupported GTA SA exe! Requires 1.0 US (Hoodlum).");
@@ -290,7 +306,9 @@ void Init(HMODULE hModule) {
         mem::HookCall(0x0053C70B, reinterpret_cast<uintptr_t>(&HookedGenericLoad)));
     g_origReInitGame = reinterpret_cast<FnVoid>(
         mem::HookCall(0x0053C6DB, reinterpret_cast<uintptr_t>(&HookedReInitGame)));
-    modlog::Info("GTA5EarlyUnlock attached (ModShops=%d, Ammu=%d, Clothes=%d, Style=%d, Gyms=%d, Food=%d, Blips=%d).",
+    gtasav_cfg::RegisterReloadCallback(&ReloadConfig);
+    modlog::Info("GTA5EarlyUnlock attached (Enabled=%d, ModShops=%d, Ammu=%d, Clothes=%d, Style=%d, Gyms=%d, Food=%d, Blips=%d).",
+                 gtasav_cfg::Modules().earlyUnlock ? 1 : 0,
                  g_cfg.unlockModShops, g_cfg.unlockAmmuNation, g_cfg.unlockClothes,
                  g_cfg.unlockBarbersTattoos, g_cfg.unlockGyms, g_cfg.unlockFoodAndMisc, g_cfg.addMapIcons);
 }
@@ -301,6 +319,7 @@ void Shutdown() {
 
 } // namespace early_unlock
 
+#ifndef GTASAV_UNIFIED_BUILD
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
@@ -310,3 +329,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
+#endif

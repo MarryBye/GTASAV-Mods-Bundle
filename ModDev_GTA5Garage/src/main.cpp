@@ -40,7 +40,7 @@ void __cdecl BusOpenDealership(bool fromPhone) { dealership::OpenRemote(fromPhon
 void __cdecl BusOpenInsurance(bool fromPhone)  { delivery::OpenInsuranceMenu(fromPhone); }
 void __cdecl BusOpenWorkshop()                 { workshop::OpenDirectWorkshop(); }
 bool __cdecl BusIsAnyGarageMenuOpen()          { return workshop::IsWorkshopActive() || delivery::IsMenuOpen() || dealership::IsActive(); }
-bool __cdecl BusIsWorkshopClaimed()            { return workshop::ShouldClaimWorkshopPanel(); }
+bool __cdecl BusIsWorkshopClaimed()            { return gtasav_cfg::Modules().garage && workshop::ShouldClaimWorkshopPanel(); }
 int  __cdecl BusGetOwnedCount()                { return garage::CountOccupied(); }
 int  __cdecl BusGetWreckedCount() {
     int n = 0;
@@ -52,16 +52,75 @@ int  __cdecl BusGetWreckedCount() {
     return n;
 }
 
+void __cdecl BusRenderVehicleStatsCard(bool bottomRight) {
+    if (!gtasav_cfg::Modules().garage) return;
+    sa::CPed* ped = sa::FindPlayerPed(0);
+    if (!sa::IsPedValid(ped) || !ped->IsInVehicle()) return;
+    auto* veh = reinterpret_cast<sa::CVehicle*>(ped->GetVehiclePtr());
+    if (!sa::IsVehicleValid(veh)) return;
+
+    const mod::PerformanceTuning* liveCfg = tuning::GetLiveTuning(veh);
+    mod::PerformanceTuning curCfg = liveCfg ? *liveCfg : mod::PerformanceTuning{};
+    mod::VehicleWear curWear      = tuning::GetLiveWear(veh);
+    auto curStats      = tuning::ComputeStats(veh, curCfg, curWear);
+    auto pristineStats = tuning::ComputeStats(veh, curCfg, mod::VehicleWear{});
+    std::string vName  = sa::GetVehicleDisplayNameGameEncoded(veh->GetModelIndex());
+
+    const bool useMph = modbus::GetBus() ? modbus::GetBus()->useMph : true;
+    const int curSpd  = useMph ? curStats.topSpeedMph      : curStats.topSpeedKmh;
+    const int prisSpd = useMph ? pristineStats.topSpeedMph : pristineStats.topSpeedKmh;
+    const int maxSpd  = useMph ? 210 : 340;
+    const std::string spdUnit = useMph ? ui::Loc(" миль/ч", " mph") : ui::Loc(" км/ч", " km/h");
+
+    // Build concise component wear breakdown note
+    std::string wearNote;
+    if (mod::Config().enableWearSystem && curWear.HasAnyWear()) {
+        auto appendPart = [&](const char* rus, const char* eng, float w) {
+            int pct = static_cast<int>(std::round(w));
+            if (pct < 2) return;
+            if (!wearNote.empty()) wearNote += ", ";
+            char tmp[32];
+            std::snprintf(tmp, sizeof(tmp), "%s %d%%", ui::Loc(rus, eng).c_str(), pct);
+            wearNote += tmp;
+        };
+        appendPart("Дв.", "Eng", curWear.engine);
+        appendPart("КПП", "Trn", curWear.transmission);
+        appendPart("Торм.", "Brk", curWear.brakes);
+        appendPart("Шин.", "Tir", curWear.tires);
+        appendPart("Подв.", "Sus", curWear.suspension);
+        appendPart("Куз.", "Chs", curWear.chassis);
+        if (!wearNote.empty()) {
+            wearNote = ui::Loc("~r~Износ: ", "~r~Wear: ") + wearNote;
+        }
+    }
+    if (wearNote.empty()) {
+        wearNote = ui::Loc("~g~Состояние: Отличное", "~g~Condition: Pristine");
+    }
+
+    ui::StatsCard card;
+    card.SetTitle(ui::Loc("ХАРАКТЕРИСТИКИ АВТО", "VEHICLE STATS"), vName)
+        .SetAnchor(bottomRight, 156.0f, 18.0f, 18.0f)
+        .AddBar(ui::Loc("Макс. скорость", "Top Speed"),     curSpd,                  curSpd,                  maxSpd, spdUnit, prisSpd)
+        .AddBar(ui::Loc("Ускорение",      "Acceleration"),  curStats.accelRating,    curStats.accelRating,    240,    "",      pristineStats.accelRating,    curStats.accelSkillBonus,    curStats.accelSkillPct)
+        .AddBar(ui::Loc("Передачи",       "Gears"),         curStats.numGears,       curStats.numGears,       5,      "")
+        .AddBar(ui::Loc("Тормоза",        "Braking"),       curStats.brakeRating,    curStats.brakeRating,    120,    "",      pristineStats.brakeRating,    curStats.brakeSkillBonus,    curStats.brakeSkillPct)
+        .AddBar(ui::Loc("Управляемость",  "Handling"),      curStats.handlingRating, curStats.handlingRating, 130,    "",      pristineStats.handlingRating, curStats.handlingSkillBonus, curStats.handlingSkillPct)
+        .AddBar(ui::Loc("Броня",          "Armor"),         curStats.armorPercent,   curStats.armorPercent,   200,    "%",     pristineStats.armorPercent)
+        .SetNote(wearNote);
+    card.Render();
+}
+
 void RegisterWithBus() {
     if (auto* b = modbus::GetBus()) {
-        b->garageInstalled       = true;
-        b->garageOpenMechanic    = &BusOpenMechanic;
-        b->garageOpenDealership  = &BusOpenDealership;
-        b->garageOpenInsurance   = &BusOpenInsurance;
-        b->garageOpenWorkshop    = &BusOpenWorkshop;
-        b->garageIsAnyMenuOpen   = &BusIsAnyGarageMenuOpen;
-        b->garageGetOwnedCount   = &BusGetOwnedCount;
-        b->garageGetWreckedCount = &BusGetWreckedCount;
+        b->garageInstalled              = gtasav_cfg::Modules().garage;
+        b->garageOpenMechanic           = &BusOpenMechanic;
+        b->garageOpenDealership         = &BusOpenDealership;
+        b->garageOpenInsurance          = &BusOpenInsurance;
+        b->garageOpenWorkshop           = &BusOpenWorkshop;
+        b->garageIsAnyMenuOpen          = &BusIsAnyGarageMenuOpen;
+        b->garageGetOwnedCount          = &BusGetOwnedCount;
+        b->garageGetWreckedCount        = &BusGetWreckedCount;
+        b->garageRenderVehicleStatsCard = &BusRenderVehicleStatsCard;
     }
     modbus::RegisterPanelClaim("UPGRADE", &BusIsWorkshopClaimed);
 }
@@ -106,49 +165,52 @@ bool __cdecl HookedGenericLoad(char* outFlag) {
 }
 
 void __cdecl HookedScriptsProcess() {
+    const bool enabled = gtasav_cfg::Modules().garage;
     const int gs = sa::GetGameState();
-    if (gs == 9) {
-        ui::SyncFromSharedBus();
+    if (enabled) {
+        if (gs == 9) {
+            ui::SyncFromSharedBus();
 
-        if (!g_saveTracker.initializedInWorld) {
-            g_saveTracker.initializedInWorld = true;
-            if (!g_saveTracker.loadedSaveThisBoot) {
-                if (integrations::sacoop::IsCoopClient(true)) {
-                    garage::OnGameLoad(0);
-                } else {
-                    garage::OnNewGame();
+            if (!g_saveTracker.initializedInWorld) {
+                g_saveTracker.initializedInWorld = true;
+                if (!g_saveTracker.loadedSaveThisBoot) {
+                    if (integrations::sacoop::IsCoopClient(true)) {
+                        garage::OnGameLoad(0);
+                    } else {
+                        garage::OnNewGame();
+                    }
                 }
             }
-        }
 
-        if (g_saveTracker.lastGameState != 9 && g_saveTracker.lastGameState != -1) {
+            if (g_saveTracker.lastGameState != 9 && g_saveTracker.lastGameState != -1) {
+                workshop::Reset();
+                delivery::Reset();
+                dealership::Reset();
+                audio::StopAll();
+            }
+
+            ui::Keys().Update();
+            workshop::PreScriptsTick();
+            dealership::PreScriptsTick();
+            delivery::PreScriptsTick();
+            if (!BusIsAnyGarageMenuOpen()) {
+                ui::UpdatePostCloseShield();
+            }
+        } else if (g_saveTracker.lastGameState == 9 && gs != 9) {
             workshop::Reset();
             delivery::Reset();
             dealership::Reset();
-            audio::StopAll();
+            tuning::ResetAll();
+            g_saveTracker.OnLeftWorld();
         }
-
-        ui::Keys().Update();
-        workshop::PreScriptsTick();
-        dealership::PreScriptsTick();
-        delivery::PreScriptsTick();
-        if (!BusIsAnyGarageMenuOpen()) {
-            ui::UpdatePostCloseShield();
-        }
-    } else if (g_saveTracker.lastGameState == 9 && gs != 9) {
-        workshop::Reset();
-        delivery::Reset();
-        dealership::Reset();
-        tuning::ResetAll();
-        g_saveTracker.OnLeftWorld();
+        g_saveTracker.lastGameState = gs;
     }
-    g_saveTracker.lastGameState = gs;
 
     if (g_origScriptsProcess) {
         g_origScriptsProcess();
     }
 
-    if (gs == 9) {
+    if (enabled && gs == 9) {
         workshop::PostScriptsTick();
         dealership::Tick();
         delivery::Tick();
@@ -161,7 +223,7 @@ void __cdecl HookedDrawAfterFade() {
     if (g_origDrawAfterFade) {
         g_origDrawAfterFade();
     }
-    if (sa::GetGameState() == 9) {
+    if (gtasav_cfg::Modules().garage && sa::GetGameState() == 9) {
         workshop::Render2D();
         dealership::Render2D();
         delivery::Render2D();
@@ -179,9 +241,29 @@ void __cdecl HookedIdleAfterFade() {
 
 } // namespace
 
+void ReloadConfig() {
+    mod::LoadConfig(nullptr);
+    const bool en = gtasav_cfg::Modules().garage;
+    if (!en) {
+        workshop::Reset();
+        delivery::Reset();
+        dealership::Reset();
+        tuning::ResetAll();
+        audio::StopAll();
+    }
+    if (auto* b = modbus::GetBus()) {
+        b->garageInstalled = en;
+    }
+    modlog::Info("[Garage] Config reloaded (Enabled=%d, Wear=%d, Dealership=%d, MaxVeh=%d).",
+                 en ? 1 : 0, mod::Config().enableWearSystem ? 1 : 0,
+                 mod::Config().enableDealership ? 1 : 0, mod::Config().maxVehicles);
+}
+
 void Init(HMODULE hModule) {
     mod::LoadConfig(hModule);
+#ifndef GTASAV_UNIFIED_BUILD
     modlog::Enabled() = mod::Config().enableLog;
+#endif
     modlog::Init(hModule, "GTA5GarageAndTuning");
     modlog::Info("GTA5GarageAndTuning attached.");
 
@@ -208,6 +290,7 @@ void Init(HMODULE hModule) {
     workshop::InstallHooks();
     garage::InstallSafehouseHooks();
     RegisterWithBus();
+    gtasav_cfg::RegisterReloadCallback(&ReloadConfig);
 
     modlog::Info("[Init] GTA5GarageAndTuning hooks and shared bus registered.");
 }
@@ -223,6 +306,7 @@ void Shutdown() {
 
 } // namespace garage_mod
 
+#ifndef GTASAV_UNIFIED_BUILD
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
@@ -232,3 +316,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
+#endif

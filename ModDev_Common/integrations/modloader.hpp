@@ -46,6 +46,12 @@ inline std::string GetModLoaderDir() {
     return GetGameExeDir() + "\\modloader";
 }
 
+inline bool HasModLoaderDir() {
+    std::string dir = GetModLoaderDir();
+    DWORD attr = GetFileAttributesA(dir.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
 namespace detail {
 
 inline std::string Trim(std::string s) {
@@ -320,50 +326,79 @@ inline bool SetModEnabled(const std::string& modName, bool enabled) {
     std::vector<std::string> lines;
     if (!detail::ReadAllLines(path, lines)) return false;
 
-    const std::string profHeader = "Profiles." + cfg.activeProfile + ".IgnoreMods";
-    const std::string secIgnore  = detail::ToLowerAscii(profHeader);
-    const std::string targetLow  = detail::ToLowerAscii(detail::Trim(modName));
+    const bool defaultDisabled = (cfg.ignoreAllMods || cfg.excludeAllMods);
+    const std::string profIgnoreHdr  = "Profiles." + cfg.activeProfile + ".IgnoreMods";
+    const std::string profIncludeHdr = "Profiles." + cfg.activeProfile + ".IncludeMods";
+    const std::string secIgnore      = detail::ToLowerAscii(profIgnoreHdr);
+    const std::string secInclude     = detail::ToLowerAscii(profIncludeHdr);
+    const std::string targetLow      = detail::ToLowerAscii(detail::Trim(modName));
 
-    std::string section;
-    int secStart = -1;
-    int secEnd   = static_cast<int>(lines.size());
-    std::vector<size_t> toRemove;
+    auto updateListSection = [&](const std::string& secHdr, const std::string& secLow, bool shouldBePresent) {
+        std::string section;
+        int secStart = -1;
+        int secEnd   = static_cast<int>(lines.size());
+        std::vector<size_t> toRemove;
 
-    for (size_t i = 0; i < lines.size(); ++i) {
-        std::string clean = detail::StripCommentAndTrim(lines[i]);
-        if (!clean.empty() && clean.front() == '[' && clean.back() == ']') {
-            if (secStart >= 0 && section == secIgnore) {
-                secEnd = static_cast<int>(i);
+        for (size_t i = 0; i < lines.size(); ++i) {
+            std::string clean = detail::StripCommentAndTrim(lines[i]);
+            if (!clean.empty() && clean.front() == '[' && clean.back() == ']') {
+                if (secStart >= 0 && section == secLow) {
+                    secEnd = static_cast<int>(i);
+                }
+                section = detail::ToLowerAscii(detail::Trim(clean.substr(1, clean.size() - 2)));
+                if (section == secLow) secStart = static_cast<int>(i);
+                continue;
             }
-            section = detail::ToLowerAscii(detail::Trim(clean.substr(1, clean.size() - 2)));
-            if (section == secIgnore) secStart = static_cast<int>(i);
-            continue;
-        }
-        if (section == secIgnore && !clean.empty()) {
-            if (detail::ToLowerAscii(clean) == targetLow) {
-                toRemove.push_back(i);
+            if (section == secLow && !clean.empty()) {
+                if (detail::ToLowerAscii(clean) == targetLow) {
+                    toRemove.push_back(i);
+                }
             }
         }
-    }
 
-    if (enabled) {
-        for (auto it = toRemove.rbegin(); it != toRemove.rend(); ++it) {
-            lines.erase(lines.begin() + static_cast<ptrdiff_t>(*it));
-        }
-    } else if (toRemove.empty()) {
-        if (secStart >= 0) {
-            int insertPos = secEnd;
-            while (insertPos > secStart + 1 && detail::Trim(lines[insertPos - 1]).empty()) {
-                --insertPos;
+        if (!shouldBePresent) {
+            for (auto it = toRemove.rbegin(); it != toRemove.rend(); ++it) {
+                lines.erase(lines.begin() + static_cast<ptrdiff_t>(*it));
             }
-            lines.insert(lines.begin() + insertPos, targetLow);
-        } else {
-            lines.push_back("");
-            lines.push_back("[" + profHeader + "]");
-            lines.push_back(targetLow);
+        } else if (toRemove.empty()) {
+            if (secStart >= 0) {
+                int insertPos = secEnd;
+                while (insertPos > secStart + 1 && detail::Trim(lines[insertPos - 1]).empty()) {
+                    --insertPos;
+                }
+                lines.insert(lines.begin() + insertPos, targetLow);
+            } else {
+                lines.push_back("");
+                lines.push_back("[" + secHdr + "]");
+                lines.push_back(targetLow);
+            }
         }
+    };
+
+    if (defaultDisabled) {
+        // When IgnoreAllMods/ExcludeAllMods is active, IncludeMods whitelists enabled mods
+        updateListSection(profIgnoreHdr,  secIgnore,  !enabled);
+        updateListSection(profIncludeHdr, secInclude, enabled);
+    } else {
+        updateListSection(profIgnoreHdr,  secIgnore,  !enabled);
+        updateListSection(profIncludeHdr, secInclude, false);
     }
     return detail::WriteAllLines(path, lines);
+}
+
+// Touches modloader.ini write timestamp so ModLoader's AutoRefresh watcher triggers a reload pass
+inline bool TriggerAutoRefreshPulse() {
+    if (!IsLoaded()) return false;
+    const std::string path = GetModLoaderDir() + "\\modloader.ini";
+    HANDLE h = CreateFileA(path.c_str(), FILE_WRITE_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    BOOL ok = SetFileTime(h, nullptr, nullptr, &ft);
+    CloseHandle(h);
+    return ok != FALSE;
 }
 
 inline bool SetModPriority(const std::string& modName, int priority) {

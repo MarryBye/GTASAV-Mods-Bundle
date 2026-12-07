@@ -58,37 +58,51 @@ bool __cdecl HookedGenericLoad(char* outFlag) {
 }
 
 void __cdecl HookedScriptsProcess() {
-    const int gs = sa::GetGameState();
-    if (gs == 9) {
-        if (!g_save.initializedInWorld) {
-            g_save.initializedInWorld = true;
-            OnWorldEntered(g_save.loadedSaveThisBoot);
+    if (gtasav_cfg::Modules().progression) {
+        const int gs = sa::GetGameState();
+        if (gs == 9) {
+            if (!g_save.initializedInWorld) {
+                g_save.initializedInWorld = true;
+                OnWorldEntered(g_save.loadedSaveThisBoot);
+            }
+            ui::SyncFromSharedBus();
+            ui::Keys().Update();
+            PreScriptsTick();
+        } else if (g_save.lastGameState == 9 && gs != 9) {
+            OnLeftWorld();
+            g_save.OnLeftWorld();
         }
-        ui::SyncFromSharedBus();
-        ui::Keys().Update();
-        PreScriptsTick();
-    } else if (g_save.lastGameState == 9 && gs != 9) {
-        OnLeftWorld();
-        g_save.OnLeftWorld();
+        g_save.lastGameState = gs;
     }
-    g_save.lastGameState = gs;
 
     if (g_origScriptsProcess) g_origScriptsProcess();
 }
 
 void __cdecl HookedDrawAfterFade() {
     if (g_origDrawAfterFade) g_origDrawAfterFade();
-    if (sa::GetGameState() == 9) {
+    if (gtasav_cfg::Modules().progression && sa::GetGameState() == 9) {
         Render2D();
     }
 }
 
 } // namespace
 
+void ReloadConfig() {
+    LoadConfig(nullptr);
+    if (!gtasav_cfg::Modules().progression) {
+        OnLeftWorld();
+    }
+    SyncBusState();
+    modlog::Info("[Prog] Config reloaded (Enabled=%d, XpMult=%.2f).",
+                 gtasav_cfg::Modules().progression ? 1 : 0, Cfg().xpMultiplier);
+}
+
 void Init(HMODULE hModule) {
     LoadConfig(hModule);
+#ifndef GTASAV_UNIFIED_BUILD
     ui::SetUseRussian(Cfg().useRussian);
     modlog::Enabled() = Cfg().enableLog;
+#endif
     modlog::Init(hModule, "GTA5Progression");
     if (!sa::IsSA10US()) {
         modlog::Info("[Prog] ERROR: Unsupported GTA SA exe! Requires 1.0 US (Hoodlum).");
@@ -110,11 +124,13 @@ void Init(HMODULE hModule) {
 
     InstallHooks();
     SyncBusState();
+    gtasav_cfg::RegisterReloadCallback(&ReloadConfig);
     modlog::Info("[Prog] GTA5Progression initialized and registered on shared bus.");
 }
 
 } // namespace progression
 
+#ifndef GTASAV_UNIFIED_BUILD
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
@@ -124,3 +140,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
+#endif

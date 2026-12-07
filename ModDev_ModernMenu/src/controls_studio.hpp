@@ -14,6 +14,21 @@
 
 namespace modern_menu::controls_studio {
 
+struct ControlsSnapshot {
+    bool                                               valid           = false;
+    std::vector<input::InputCode>                      modifiers;
+    std::vector<std::vector<input::ControlBinding>>    bindings;
+    int                                                deadzonePct     = 15;
+    int                                                holdThresholdMs = 380;
+    uint8_t                                            glyphOverride   = 0;
+    uint8_t                                            weaponWheelMode = 0;
+    uint8_t                                            radioWheelMode  = 0;
+    float                                              mouseSens       = 0.0025f;
+    bool                                               invertMouseY    = false;
+    bool                                               steerWithMouse  = false;
+    bool                                               flyWithMouse    = false;
+};
+
 struct StudioState {
     int  catIndex           = 1;     // Stage 2: Selected/previewed Left category (0..7) — Right displays dimmed preview of this!
     int  committedCat       = -1;    // Stage 3: Committed/entered Left category (0..6, or -1 if none yet — stays highlighted while previewing others!)
@@ -39,6 +54,12 @@ struct StudioState {
     uint32_t         captureStartMs    = 0u;
     uint32_t         captureHoldMs     = 0u;
 
+    // Pending-changes snapshot & exit confirmation modal
+    ControlsSnapshot snapshot{};
+    bool             confirmActive     = false;
+    int              confirmSel        = 0;
+    int              confirmHov        = -1;
+
     // Visual status flash (e.g. "Controls reset to defaults")
     std::string statusMsg;
     uint32_t    statusUntilMs = 0u;
@@ -47,6 +68,169 @@ struct StudioState {
 inline StudioState& State() {
     static StudioState s;
     return s;
+}
+
+inline bool IsConfirmModalActive() {
+    return State().confirmActive;
+}
+
+inline void CaptureSnapshot() {
+    auto& s     = State();
+    auto* inApi = modbus::GetInput();
+    auto* bus   = modbus::GetBus();
+    if (!inApi) return;
+
+    auto& sn = s.snapshot;
+    sn.modifiers.clear();
+    const int modCnt = inApi->getModifierCount();
+    sn.modifiers.reserve(static_cast<size_t>(std::max(0, modCnt)));
+    for (int i = 0; i < modCnt; ++i) {
+        input::InputCode ic{};
+        if (inApi->getModifier(i, &ic)) sn.modifiers.push_back(ic);
+    }
+
+    const size_t actCnt = static_cast<size_t>(input::GameAction::Count);
+    sn.bindings.assign(actCnt, {});
+    for (size_t a = 0; a < actCnt; ++a) {
+        const int bc = inApi->getBindingCount(static_cast<uint16_t>(a));
+        sn.bindings[a].reserve(static_cast<size_t>(std::max(0, bc)));
+        for (int i = 0; i < bc; ++i) {
+            input::ControlBinding b{};
+            if (inApi->getBinding(static_cast<uint16_t>(a), i, &b)) {
+                sn.bindings[a].push_back(b);
+            }
+        }
+    }
+
+    sn.deadzonePct     = inApi->getDeadzonePct();
+    sn.holdThresholdMs = inApi->getHoldThresholdMs();
+    sn.glyphOverride   = bus ? bus->glyphOverride : 0u;
+    sn.weaponWheelMode = bus ? bus->weaponWheelTriggerMode : 0u;
+    sn.radioWheelMode  = bus ? bus->radioWheelTriggerMode  : 0u;
+    sn.mouseSens       = sdk::MouseSens();
+    sn.invertMouseY    = sdk::InvertMouseY();
+    sn.steerWithMouse  = sdk::SteerWithMouse();
+    sn.flyWithMouse    = sdk::FlyWithMouse();
+    sn.valid           = true;
+}
+
+inline void EnsureSnapshot() {
+    if (!State().snapshot.valid) CaptureSnapshot();
+}
+
+inline bool HasPendingChanges() {
+    const auto& s = State();
+    if (!s.snapshot.valid) return false;
+    auto* inApi = modbus::GetInput();
+    auto* bus   = modbus::GetBus();
+    if (!inApi) return false;
+
+    const auto& sn = s.snapshot;
+    if (inApi->getDeadzonePct() != sn.deadzonePct) return true;
+    if (inApi->getHoldThresholdMs() != sn.holdThresholdMs) return true;
+    if (bus && bus->glyphOverride != sn.glyphOverride) return true;
+    if (bus && bus->weaponWheelTriggerMode != sn.weaponWheelMode) return true;
+    if (bus && bus->radioWheelTriggerMode  != sn.radioWheelMode)  return true;
+    if (std::fabs(sdk::MouseSens() - sn.mouseSens) > 0.00001f) return true;
+    if (sdk::InvertMouseY() != sn.invertMouseY) return true;
+    if (sdk::SteerWithMouse() != sn.steerWithMouse) return true;
+    if (sdk::FlyWithMouse() != sn.flyWithMouse) return true;
+
+    const int modCnt = inApi->getModifierCount();
+    if (modCnt != static_cast<int>(sn.modifiers.size())) return true;
+    for (int i = 0; i < modCnt; ++i) {
+        input::InputCode ic{};
+        if (!inApi->getModifier(i, &ic) || !(ic == sn.modifiers[static_cast<size_t>(i)])) return true;
+    }
+
+    const size_t actCnt = static_cast<size_t>(input::GameAction::Count);
+    if (sn.bindings.size() != actCnt) return true;
+    for (size_t a = 0; a < actCnt; ++a) {
+        const int bc = inApi->getBindingCount(static_cast<uint16_t>(a));
+        if (bc != static_cast<int>(sn.bindings[a].size())) return true;
+        for (int i = 0; i < bc; ++i) {
+            input::ControlBinding b{};
+            if (!inApi->getBinding(static_cast<uint16_t>(a), i, &b) || !(b == sn.bindings[a][static_cast<size_t>(i)])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+inline void SavePendingChanges(uint8_t* mm) {
+    auto& s     = State();
+    auto* inApi = modbus::GetInput();
+    auto* imApi = modbus::GetImGui();
+    auto* bus   = modbus::GetBus();
+    if (inApi) inApi->saveConfig();
+    if (bus && imApi && imApi->setGlyphOverride) {
+        imApi->setGlyphOverride(bus->glyphOverride, true);
+    }
+    if (mm) sdk::SaveSettingsNative(mm);
+    CaptureSnapshot();
+    s.statusMsg     = ui::Loc("Изменения сохранены", "Changes saved");
+    s.statusUntilMs = GetTickCount() + 2600u;
+}
+
+inline void DiscardPendingChanges(uint8_t* mm) {
+    auto& s     = State();
+    auto* inApi = modbus::GetInput();
+    auto* imApi = modbus::GetImGui();
+    auto* bus   = modbus::GetBus();
+    if (!s.snapshot.valid || !inApi) return;
+
+    const auto& sn = s.snapshot;
+    while (inApi->getModifierCount() > 0) {
+        inApi->removeModifier(0);
+    }
+    for (const auto& ic : sn.modifiers) {
+        inApi->addModifier(&ic);
+    }
+
+    const size_t actCnt = std::min(sn.bindings.size(), static_cast<size_t>(input::GameAction::Count));
+    for (size_t a = 0; a < actCnt; ++a) {
+        inApi->clearActionBindings(static_cast<uint16_t>(a));
+        for (const auto& b : sn.bindings[a]) {
+            inApi->addBinding(static_cast<uint16_t>(a), &b);
+        }
+    }
+
+    inApi->setDeadzonePct(sn.deadzonePct);
+    inApi->setHoldThresholdMs(sn.holdThresholdMs);
+    inApi->saveConfig();
+
+    if (bus && imApi && imApi->setGlyphOverride && bus->glyphOverride != sn.glyphOverride) {
+        imApi->setGlyphOverride(sn.glyphOverride, true);
+    }
+    if (bus && bus->weaponsSetWheelMode && bus->weaponWheelTriggerMode != sn.weaponWheelMode) {
+        bus->weaponsSetWheelMode(sn.weaponWheelMode);
+    }
+    if (bus && bus->uikitSetRadioWheelMode && bus->radioWheelTriggerMode != sn.radioWheelMode) {
+        bus->uikitSetRadioWheelMode(sn.radioWheelMode);
+    }
+    sdk::MouseSens()      = sn.mouseSens;
+    sdk::InvertMouseY()   = sn.invertMouseY;
+    sdk::SteerWithMouse() = sn.steerWithMouse;
+    sdk::FlyWithMouse()   = sn.flyWithMouse;
+    if (mm) sdk::SaveSettingsNative(mm);
+
+    s.statusMsg     = ui::Loc("Изменения сброшены", "Changes discarded");
+    s.statusUntilMs = GetTickCount() + 2600u;
+}
+
+inline ui::MenuConfirmModal BuildConfirmModal() {
+    const auto& s = State();
+    ui::MenuConfirmModal modal;
+    modal.SetTitle(ui::Loc("СОХРАНИТЬ ИЗМЕНЕНИЯ?", "SAVE CHANGES?"))
+         .SetPrompt(ui::Loc("Сохранить измененные настройки перед выходом?",
+                            "Save modified settings before leaving?"))
+         .AddButton(ui::Loc("Да", "Yes"), false)
+         .AddButton(ui::Loc("Нет", "No"), true)
+         .SetSelection(s.confirmSel, s.confirmHov)
+         .SetDimBackdrop(true)
+         .SetLayer(modbus::UiLayer::HintBar);
+    return modal;
 }
 
 inline void ResetOnExit() {
@@ -64,6 +248,8 @@ inline void ResetOnExit() {
     s.leftHov           = -1;
     s.rightHov          = -1;
     s.rightHovDel       = false;
+    s.confirmActive     = false;
+    s.snapshot.valid    = false;
 }
 
 inline bool IsPsGlyphsActive() {
@@ -396,7 +582,20 @@ inline void BuildRightPanel(uint8_t* mm, const ui::MenuShellMetrics& m, ui::Bind
             r.leftIcon   = modbus::VectorIcon::Weapon;
             panel.AddRow(r);
         }
-        // 8. Reset All Controls to Defaults
+        // 8. Radio Wheel Trigger Mode (TAB/R + Scroll / TAB/R Only / Scroll Only / Off)
+        {
+            static const char* kRadioRus[] = {"TAB/R и колесо", "Только TAB/R", "Только колесо", "Выкл."};
+            static const char* kRadioEng[] = {"TAB/R & Scroll", "TAB/R Only",   "Scroll Only",   "Off"};
+            uint8_t rm = (bus && bus->radioWheelTriggerMode < 4u) ? bus->radioWheelTriggerMode : 0u;
+            ui::BindingListRow r{};
+            r.labelUtf8  = ui::Loc("Колесо радио", "Radio Wheel");
+            r.valueUtf8  = ui::Loc(kRadioRus[rm], kRadioEng[rm]);
+            r.valueCol   = (rm == 3u) ? th.textDisabled : th.textSuccess;
+            r.isCyclable = true;
+            r.leftIcon   = modbus::VectorIcon::Audio;
+            panel.AddRow(r);
+        }
+        // 9. Reset All Controls to Defaults
         {
             ui::BindingListRow r{};
             r.labelUtf8 = ui::Loc("Сбросить всё управление", "Reset All Controls to Defaults");
@@ -438,6 +637,7 @@ inline int GetRightRowCount() {
 }
 
 inline void Render(uint8_t* mm, const ui::MenuShellMetrics& m) {
+    EnsureSnapshot();
     ui::MenuOptionList leftList;
     BuildCategoryLeftList(m, leftList);
     leftList.Render();
@@ -447,7 +647,14 @@ inline void Render(uint8_t* mm, const ui::MenuShellMetrics& m) {
     rightPanel.Render();
 
     const auto& s = State();
-    if (!s.capturing) {
+    if (s.confirmActive) {
+        BuildConfirmModal().Render();
+    }
+
+    if (!s.capturing && !s.confirmActive) {
+        if (HasPendingChanges()) {
+            ui::PushPendingChangesHints();
+        }
         ui::PushHint(modbus::HINT_PREV_TAB, modbus::VectorIcon::KeyPill, "Q", "Пред.", "Prev");
         ui::PushHint(modbus::HINT_NEXT_TAB, modbus::VectorIcon::KeyPill, "E", "След.", "Next");
         if (s.focusRight && s.committedCat == 6) {
@@ -458,12 +665,15 @@ inline void Render(uint8_t* mm, const ui::MenuShellMetrics& m) {
         }
         ui::PushHint(modbus::HINT_ACCEPT, modbus::VectorIcon::KeyEnter, "Enter / F", "Выбрать", "Select");
         ui::PushHint(modbus::HINT_BACK,   modbus::VectorIcon::KeyBack,  ui::Loc("Back / ПКМ", "Back / RMB").c_str(), "Назад", "Back");
+    } else if (s.confirmActive) {
+        ui::PushHint(modbus::HINT_ACCEPT, modbus::VectorIcon::KeyEnter, "Enter / F", "Выбрать", "Select");
+        ui::PushHint(modbus::HINT_BACK,   modbus::VectorIcon::KeyBack,  ui::Loc("Back / ПКМ", "Back / RMB").c_str(), "Отмена", "Cancel");
     } else {
         ui::PushHint(modbus::HINT_NONE, modbus::VectorIcon::KeyPill, "Esc", "Отмена", "Cancel");
     }
 }
 
-inline void AdjustGeneralSetting(uint8_t* mm, int rowIdx, int dir, float explicitFrac = -1.0f) {
+inline void AdjustGeneralSetting(uint8_t* /*mm*/, int rowIdx, int dir, float explicitFrac = -1.0f) {
     auto* inApi = modbus::GetInput();
     auto* imApi = modbus::GetImGui();
     auto* bus   = modbus::GetBus();
@@ -471,10 +681,10 @@ inline void AdjustGeneralSetting(uint8_t* mm, int rowIdx, int dir, float explici
     if (!inApi) return;
 
     switch (rowIdx) {
-        case 0: // Button Prompts
+        case 0: // Button Prompts (staged in memory until Save / Confirm Modal!)
             if (bus && imApi && imApi->setGlyphOverride) {
                 int next = (static_cast<int>(bus->glyphOverride) + (dir >= 0 ? 1 : 3)) % 4;
-                imApi->setGlyphOverride(static_cast<uint8_t>(next), true);
+                imApi->setGlyphOverride(static_cast<uint8_t>(next), false);
                 sa::PlayFrontendSound(sa::SFX_SCROLL);
             }
             break;
@@ -483,23 +693,19 @@ inline void AdjustGeneralSetting(uint8_t* mm, int rowIdx, int dir, float explici
                 ? explicitFrac
                 : std::clamp((sdk::MouseSens() - 0.0003125f) / (0.005f - 0.0003125f) + dir * 0.06f, 0.0f, 1.0f);
             sdk::MouseSens() = 0.0003125f + f * (0.005f - 0.0003125f);
-            sdk::SaveSettingsNative(mm);
             sa::PlayFrontendSound(sa::SFX_SCROLL);
             break;
         }
         case 2: // Invert Mouse Y
             sdk::InvertMouseY() = !sdk::InvertMouseY();
-            sdk::SaveSettingsNative(mm);
             sa::PlayFrontendSound(sa::SFX_SELECT);
             break;
         case 3: // Steer with Mouse
             sdk::SteerWithMouse() = !sdk::SteerWithMouse();
-            sdk::SaveSettingsNative(mm);
             sa::PlayFrontendSound(sa::SFX_SELECT);
             break;
         case 4: // Fly with Mouse
             sdk::FlyWithMouse() = !sdk::FlyWithMouse();
-            sdk::SaveSettingsNative(mm);
             sa::PlayFrontendSound(sa::SFX_SELECT);
             break;
         case 5: { // Gamepad Deadzone
@@ -525,7 +731,14 @@ inline void AdjustGeneralSetting(uint8_t* mm, int rowIdx, int dir, float explici
                 sa::PlayFrontendSound(sa::SFX_SCROLL);
             }
             break;
-        case 8: // Reset Defaults
+        case 8: // Radio Wheel Trigger Mode
+            if (bus && bus->uikitSetRadioWheelMode) {
+                uint8_t next = static_cast<uint8_t>((static_cast<int>(bus->radioWheelTriggerMode) + (dir >= 0 ? 1 : 3)) % 4);
+                bus->uikitSetRadioWheelMode(next);
+                sa::PlayFrontendSound(sa::SFX_SCROLL);
+            }
+            break;
+        case 9: // Reset Defaults
             inApi->resetDefaults();
             s.statusMsg     = ui::Loc("Управление сброшено по умолчанию.", "Controls reset to defaults.");
             s.statusUntilMs = GetTickCount() + 2600u;
@@ -548,7 +761,64 @@ inline bool HandleInput(uint8_t* mm, const ui::MenuShellMetrics& m,
     auto& s     = State();
     auto* inApi = modbus::GetInput();
     if (!inApi) return false;
+    EnsureSnapshot();
     const uint32_t nowMs = GetTickCount();
+
+    // ========================================================================
+    // 0. UNSAVED-CHANGES CONFIRMATION MODAL INPUT
+    // ========================================================================
+    if (s.confirmActive) {
+        auto modal = BuildConfirmModal();
+        s.confirmHov = modbus::IsGamepadPromptMode() ? -1 : modal.HitTestButton(mx, my);
+        if (repLeft || repRight || repUp || repDown) {
+            s.confirmSel = (s.confirmSel + 1) % 2;
+            sa::PlayFrontendSound(sa::SFX_SCROLL);
+        } else if (justAccept || (justLmb && s.confirmHov >= 0)) {
+            int chosen = (justLmb && s.confirmHov >= 0) ? s.confirmHov : s.confirmSel;
+            ui::MarkUiCommitFlash();
+            if (chosen == 0) {
+                SavePendingChanges(mm);
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+            } else {
+                DiscardPendingChanges(mm);
+                sa::PlayFrontendSound(sa::SFX_BACK);
+            }
+            ResetOnExit();
+            sdk::NavigateToPage(mm, 33);
+            return true;
+        } else if (justBack || justRmb || justEsc) {
+            s.confirmActive = false;
+            sa::PlayFrontendSound(sa::SFX_BACK);
+        }
+        return false;
+    }
+
+    // Quick Save (F5) / Discard (R) shortcuts & clickable HintBar pills when not capturing!
+    if (!s.capturing) {
+        const bool f5Down = ((GetAsyncKeyState(VK_F5) & 0x8000) != 0);
+        const bool rDown  = ((GetAsyncKeyState('R') & 0x8000) != 0);
+        static bool s_prevF5 = false, s_prevR = false;
+        auto* imApi = modbus::GetImGui();
+        const bool hintSave    = imApi && imApi->consumeHintClick(modbus::HINT_SAVE_SETTINGS);
+        const bool hintDiscard = imApi && imApi->consumeHintClick(modbus::HINT_DISCARD_SETTINGS);
+        const bool f5Edge = (f5Down && !s_prevF5) || hintSave;
+        const bool rEdge  = (rDown  && !s_prevR)  || hintDiscard;
+        s_prevF5 = f5Down;
+        s_prevR  = rDown;
+
+        if (HasPendingChanges()) {
+            if (f5Edge) {
+                SavePendingChanges(mm);
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+                return false;
+            }
+            if (rEdge) {
+                DiscardPendingChanges(mm);
+                sa::PlayFrontendSound(sa::SFX_BACK);
+                return false;
+            }
+        }
+    }
 
     // ========================================================================
     // 1. LIVE CAPTURE STATE MACHINE (ETS 2 Modifier Combo + 3-Second Hold Bar!)
@@ -650,6 +920,13 @@ inline bool HandleInput(uint8_t* mm, const ui::MenuShellMetrics& m,
         auto commitAndEnterRight = [&](int chosen) -> bool {
             ui::MarkUiCommitFlash();
             if (chosen == 7) {
+                if (HasPendingChanges()) {
+                    s.confirmActive = true;
+                    s.confirmSel    = 0;
+                    s.confirmHov    = -1;
+                    sa::PlayFrontendSound(sa::SFX_SELECT);
+                    return false;
+                }
                 ResetOnExit();
                 sa::PlayFrontendSound(sa::SFX_BACK);
                 sdk::NavigateToPage(mm, 33);
@@ -697,6 +974,13 @@ inline bool HandleInput(uint8_t* mm, const ui::MenuShellMetrics& m,
         } else if (justAccept) {
             return commitAndEnterRight(s.catIndex);
         } else if (justBack || justRmb || justEsc) {
+            if (HasPendingChanges()) {
+                s.confirmActive = true;
+                s.confirmSel    = 0;
+                s.confirmHov    = -1;
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+                return false;
+            }
             ResetOnExit();
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::NavigateToPage(mm, 33);

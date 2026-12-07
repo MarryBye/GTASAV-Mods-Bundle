@@ -287,8 +287,10 @@ void ProcessInput() {
 }
 
 void __cdecl HookedMenuProcess(int8_t menuId) {
-    if (g_shopActive || g_forwardExit) return;
-    if (GetFoodPanel() != nullptr) return;
+    if (gtasav_cfg::Modules().inventory) {
+        if (g_shopActive || g_forwardExit) return;
+        if (GetFoodPanel() != nullptr) return;
+    }
     if (g_origMenuProcess) g_origMenuProcess(menuId);
 }
 
@@ -301,6 +303,7 @@ void InstallHooks() {
 }
 
 bool ShouldClaimFoodPanel() {
+    if (!gtasav_cfg::Modules().inventory) return false;
     return g_shopActive || g_forwardExit || (GetFoodPanel() != nullptr);
 }
 
@@ -397,32 +400,32 @@ void Render2D() {
             sa::CRGBA col = (fullPlan.totalItems <= 0 || money >= fullPlan.totalCost)
                 ? ui::ColorSuccess()
                 : ui::ColorWarning();
-            menu.AddItem(ui::Loc("Заполнить карман", "Fill Food Pocket"), right, col, true);
+            menu.AddItem(ui::Loc("Заполнить карман", "Fill Food Pocket"), right, col, true, 0, false, modbus::VectorIcon::Package);
         } else if (r.type == 2) {
             char ab[32];
             std::snprintf(ab, sizeof(ab), "%d/%d", usedArmor, cfg.maxArmorCapacity);
-            menu.AddItem(ui::Loc("Запасные бронежилеты", "Spare Body Armor"), ab, ui::ColorWarning(), true);
+            menu.AddItem(ui::Loc("Запасные бронежилеты", "Spare Body Armor"), ab, ui::ColorWarning(), true, 0, false, modbus::VectorIcon::Shield);
         } else if (r.type == 0) {
             const auto& d = inv::kFoodDefs[r.index];
             int reqRank = prog_rules::FoodItemRank(r.index);
             if (!modbus::IsRankUnlocked(reqRank)) {
-                menu.AddItem(ui::Loc(d.rus, d.eng), ui::FormatRankLock(reqRank), ui::ColorDisabled(), false);
+                menu.AddItem(ui::Loc(d.rus, d.eng), ui::FormatRankLock(reqRank), ui::ColorDisabled(), false, 0, false, modbus::VectorIcon::Lock);
             } else {
                 std::string rb;
                 sa::CRGBA col = ui::ColorNormal();
                 FormatStockRow(st.food[r.index], cfg.foodPrice[r.index], cfg.foodWeight[r.index] <= freeFood, money, rb, col);
-                menu.AddItem(ui::Loc(d.rus, d.eng), rb, col, true);
+                menu.AddItem(ui::Loc(d.rus, d.eng), rb, col, true, 0, false, modbus::VectorIcon::Utensils);
             }
         } else if (r.type == 3) {
             const auto& d = inv::kArmorDefs[r.index];
             int reqRank = prog_rules::SpareArmorRank(r.index);
             if (!modbus::IsRankUnlocked(reqRank)) {
-                menu.AddItem(ui::Loc(d.rus, d.eng), ui::FormatRankLock(reqRank), ui::ColorDisabled(), false);
+                menu.AddItem(ui::Loc(d.rus, d.eng), ui::FormatRankLock(reqRank), ui::ColorDisabled(), false, 0, false, modbus::VectorIcon::Lock);
             } else {
                 std::string rb;
                 sa::CRGBA col = ui::ColorNormal();
                 FormatStockRow(st.armor[r.index], cfg.armorPrice[r.index], cfg.armorWeight[r.index] <= freeArmor, money, rb, col);
-                menu.AddItem(ui::Loc(d.rus, d.eng), rb, col, true);
+                menu.AddItem(ui::Loc(d.rus, d.eng), rb, col, true, 0, false, modbus::VectorIcon::Shield);
             }
         }
     }

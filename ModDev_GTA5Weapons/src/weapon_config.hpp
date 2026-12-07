@@ -3,6 +3,7 @@
 #include <string>
 #include <windows.h>
 #include "common_utils.hpp"
+#include "gtasav_config.hpp"
 #include "ui_kit.hpp"
 
 namespace wcfg {
@@ -44,19 +45,22 @@ inline ConfigData& Get() {
 inline void Load(HMODULE selfModule) {
     auto& c   = Get();
     c.gameDir = common::GetExeDir();
-    c.modDir  = common::GetModuleDir(selfModule);
-    c.iniPath = c.modDir + "\\GTA5AmmuNation.ini";
+    if (selfModule) c.modDir = common::GetModuleDir(selfModule);
+    c.iniPath = gtasav_cfg::ResolveIniPath("GTA5AmmuNation.ini");
 
-    const char* p = c.iniPath.c_str();
+    const char* p       = c.iniPath.c_str();
+    const char* featSec = gtasav_cfg::ResolveSection("Weapons",      "Features");
+    const char* prcSec  = gtasav_cfg::ResolveSection("WeaponPrices", "Prices");
+
     std::string lang = common::IniReadString(p, "General", "Language", "rus");
     c.useRussian = (_stricmp(lang.c_str(), "eng") != 0);
     c.enableLog  = common::IniReadBool(p, "General", "EnableLog", true);
 
-    c.enable3DAttachments = common::IniReadBool(p, "Features", "Enable3DAttachments", false);
-    c.enableLaserSight    = common::IniReadBool(p, "Features", "EnableLaserSight", true);
-    c.enableScopeZoom     = common::IniReadBool(p, "Features", "EnableScopeZoom", true);
-    c.enableWeaponAudio   = common::IniReadBool(p, "Features", "EnableWeaponAudio", true);
-    c.audioVolume         = std::clamp(common::IniReadFloat(p, "Features", "AudioVolume", 0.65f), 0.1f, 1.0f);
+    c.enable3DAttachments = common::IniReadBool(p, featSec, "Enable3DAttachments", false);
+    c.enableLaserSight    = common::IniReadBool(p, featSec, "EnableLaserSight", true);
+    c.enableScopeZoom     = common::IniReadBool(p, featSec, "EnableScopeZoom", true);
+    c.enableWeaponAudio   = common::IniReadBool(p, featSec, "EnableWeaponAudio", true);
+    c.audioVolume         = std::clamp(common::IniReadFloat(p, featSec, "AudioVolume", 0.65f), 0.1f, 1.0f);
 
     c.enableWeaponWheel = common::IniReadBool(p, "WeaponWheel", "EnableWeaponWheel", true);
     c.wheelKey          = common::IniReadInt(p, "WeaponWheel", "WheelKey", VK_TAB);
@@ -74,18 +78,20 @@ inline void Load(HMODULE selfModule) {
         c.enableWeaponWheel = (c.wheelTriggerMode != 3);
     }
 
-    c.priceSuppressor    = common::IniReadInt(p, "Prices", "Suppressor",    2200);
-    c.priceCompensator   = common::IniReadInt(p, "Prices", "Compensator",   1800);
-    c.priceExtendedMag   = common::IniReadInt(p, "Prices", "ExtendedMag",   1600);
-    c.priceDrumMag       = common::IniReadInt(p, "Prices", "DrumMag",       3200);
-    c.priceReflexSight   = common::IniReadInt(p, "Prices", "ReflexSight",   1900);
-    c.priceTacticalScope = common::IniReadInt(p, "Prices", "TacticalScope", 3400);
-    c.priceVerticalGrip  = common::IniReadInt(p, "Prices", "VerticalGrip",  1500);
-    c.priceHeavyBarrel   = common::IniReadInt(p, "Prices", "HeavyBarrel",   2800);
-    c.priceLaserRed      = common::IniReadInt(p, "Prices", "LaserRed",      1400);
-    c.priceLaserGreen    = common::IniReadInt(p, "Prices", "LaserGreen",    1800);
+    c.priceSuppressor    = common::IniReadInt(p, prcSec, "Suppressor",    2200);
+    c.priceCompensator   = common::IniReadInt(p, prcSec, "Compensator",   1800);
+    c.priceExtendedMag   = common::IniReadInt(p, prcSec, "ExtendedMag",   1600);
+    c.priceDrumMag       = common::IniReadInt(p, prcSec, "DrumMag",       3200);
+    c.priceReflexSight   = common::IniReadInt(p, prcSec, "ReflexSight",   1900);
+    c.priceTacticalScope = common::IniReadInt(p, prcSec, "TacticalScope", 3400);
+    c.priceVerticalGrip  = common::IniReadInt(p, prcSec, "VerticalGrip",  1500);
+    c.priceHeavyBarrel   = common::IniReadInt(p, prcSec, "HeavyBarrel",   2800);
+    c.priceLaserRed      = common::IniReadInt(p, prcSec, "LaserRed",      1400);
+    c.priceLaserGreen    = common::IniReadInt(p, prcSec, "LaserGreen",    1800);
 
+#ifndef GTASAV_UNIFIED_BUILD
     ui::SetUseRussian(c.useRussian);
+#endif
 }
 
 inline void SetWheelTriggerMode(uint8_t mode, bool persistIni = true) {

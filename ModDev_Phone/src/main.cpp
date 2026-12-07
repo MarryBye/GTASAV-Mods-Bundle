@@ -36,7 +36,7 @@ bool __cdecl BusIsClothesClaimed() { return clothesshop::ShouldClaimShopPanel();
 
 void RegisterWithBus() {
     if (auto* b = modbus::GetBus()) {
-        b->phoneInstalled    = true;
+        b->phoneInstalled    = gtasav_cfg::Modules().phone;
         b->phoneKey          = pcfg::Get().phoneKey;
         b->phoneIsOpen       = &BusIsPhoneOpen;
         b->phoneClose        = &BusClosePhone;
@@ -83,41 +83,44 @@ bool __cdecl HookedGenericLoad(char* outFlag) {
 }
 
 void __cdecl HookedScriptsProcess() {
+    const bool enabled = gtasav_cfg::Modules().phone;
     const int gs = sa::GetGameState();
-    if (gs == 9) {
-        if (!g_save.initializedInWorld) {
-            g_save.initializedInWorld = true;
-            wardrobe::EnsureCatalogLoaded();
-            if (!g_save.loadedSaveThisBoot) {
-                if (integrations::sacoop::IsCoopClient(true)) {
-                    wardrobe::OnGameLoad(0);
-                    phoneui::OnGameLoad(0);
-                } else {
-                    wardrobe::OnNewGame();
-                    phoneui::OnNewGame();
+    if (enabled) {
+        if (gs == 9) {
+            if (!g_save.initializedInWorld) {
+                g_save.initializedInWorld = true;
+                wardrobe::EnsureCatalogLoaded();
+                if (!g_save.loadedSaveThisBoot) {
+                    if (integrations::sacoop::IsCoopClient(true)) {
+                        wardrobe::OnGameLoad(0);
+                        phoneui::OnGameLoad(0);
+                    } else {
+                        wardrobe::OnNewGame();
+                        phoneui::OnNewGame();
+                    }
                 }
             }
-        }
-        if (g_save.lastGameState != 9 && g_save.lastGameState != -1) {
+            if (g_save.lastGameState != 9 && g_save.lastGameState != -1) {
+                clothesshop::Reset();
+                phoneui::Reset();
+                wardrobe::Reset();
+            }
+            ui::SyncFromSharedBus();
+            ui::Keys().Update();
+            clothesshop::PreScriptsTick();
+            phoneui::PreScriptsTick();
+        } else if (g_save.lastGameState == 9 && gs != 9) {
             clothesshop::Reset();
             phoneui::Reset();
             wardrobe::Reset();
+            g_save.OnLeftWorld();
         }
-        ui::SyncFromSharedBus();
-        ui::Keys().Update();
-        clothesshop::PreScriptsTick();
-        phoneui::PreScriptsTick();
-    } else if (g_save.lastGameState == 9 && gs != 9) {
-        clothesshop::Reset();
-        phoneui::Reset();
-        wardrobe::Reset();
-        g_save.OnLeftWorld();
+        g_save.lastGameState = gs;
     }
-    g_save.lastGameState = gs;
 
     if (g_origScriptsProcess) g_origScriptsProcess();
 
-    if (gs == 9) {
+    if (enabled && gs == 9) {
         clothesshop::PostScriptsTick();
         wardrobe::Tick();
         phoneui::PostScriptsTick();
@@ -126,7 +129,7 @@ void __cdecl HookedScriptsProcess() {
 
 void __cdecl HookedDrawAfterFade() {
     if (g_origDrawAfterFade) g_origDrawAfterFade();
-    if (sa::GetGameState() == 9) {
+    if (gtasav_cfg::Modules().phone && sa::GetGameState() == 9) {
         clothesshop::Render2D();
         phoneui::Render2D();
     }
@@ -134,10 +137,28 @@ void __cdecl HookedDrawAfterFade() {
 
 } // namespace
 
+void ReloadConfig() {
+    pcfg::Load(nullptr);
+    const bool en = gtasav_cfg::Modules().phone;
+    if (!en) {
+        clothesshop::Reset();
+        phoneui::Reset();
+        wardrobe::Reset();
+    }
+    if (auto* b = modbus::GetBus()) {
+        b->phoneInstalled = en;
+        b->phoneKey       = pcfg::Get().phoneKey;
+    }
+    modlog::Info("[Phone] Config reloaded (Enabled=%d, ClothesUI=%d, Theme=%d).",
+                 en ? 1 : 0, pcfg::Get().enableClothesShopUI ? 1 : 0, pcfg::Get().phoneTheme);
+}
+
 void Init(HMODULE hModule) {
     pcfg::Load(hModule);
+#ifndef GTASAV_UNIFIED_BUILD
     ui::SetUseRussian(pcfg::Get().useRussian);
     modlog::Enabled() = pcfg::Get().enableLog;
+#endif
     modlog::Init(hModule, "GTA5Phone");
     if (!sa::IsSA10US()) {
         modlog::Info("[Phone] ERROR: Unsupported GTA SA exe! Requires 1.0 US (Hoodlum).");
@@ -160,6 +181,7 @@ void Init(HMODULE hModule) {
     clothesshop::InstallHooks();
     phoneui::InstallHooks();
     RegisterWithBus();
+    gtasav_cfg::RegisterReloadCallback(&ReloadConfig);
     modlog::Info("[Phone] GTA5Phone hooks & Addon Hub Bus registered.");
 }
 
@@ -171,6 +193,7 @@ void Shutdown() {
 
 } // namespace phone
 
+#ifndef GTASAV_UNIFIED_BUILD
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
@@ -180,3 +203,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
+#endif

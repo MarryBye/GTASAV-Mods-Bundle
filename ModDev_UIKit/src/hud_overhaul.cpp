@@ -15,6 +15,7 @@
 #include "log.hpp"
 #include "memory.hpp"
 #include "mod_bus.hpp"
+#include "radar_enhancements.hpp"
 #include "sa_sdk.hpp"
 #include "ui_kit.hpp"
 
@@ -27,6 +28,7 @@ using FnLimitRadar       = float(__cdecl*)(float*);
 using FnPrintString      = void(__cdecl*)(float, float, const char*);
 using FnDrawSprite       = void(__thiscall*)(void*, const sa::CRect&, const sa::CRGBA&);
 using FnProcessAimWeapon = void(__thiscall*)(void*, sa::CVector*, float, float, float);
+using FnProcessRocket    = void(__thiscall*)(void*, sa::CVector*, float, float, float, int);
 using FnFind3rdCamTarget = void(__thiscall*)(void*, float, sa::CVector, sa::CVector*, sa::CVector*);
 using FnPadBool          = bool(__thiscall*)(void*);
 using FnTryDrawRect      = bool(__cdecl*)(const sa::CRect&, const sa::CRGBA&);
@@ -34,9 +36,12 @@ using FnDrawRect4        = void(__cdecl*)(const sa::CRect&, const sa::CRGBA&, co
 
 // Hooked originals
 FnVoid             g_origDrawPlayerInfo   = nullptr;
+FnVoid             g_origDrawRadar        = nullptr;
 FnVoid             g_origDrawWanted       = nullptr;
 FnVoid             g_origDrawCrossHairs   = nullptr;
 FnProcessAimWeapon g_origProcessAimWeapon = nullptr;
+FnProcessRocket    g_origProcessRocket    = nullptr;
+FnProcessRocket    g_origProcessRocketHs  = nullptr;
 FnFind3rdCamTarget g_origFireAimRay       = nullptr;
 FnVoid             g_origScriptsProcess   = nullptr;
 FnPrintString      g_origPrintRadioName   = nullptr;
@@ -161,6 +166,15 @@ bool ShouldUseOtsAimCam() {
     return bus && bus->overTheShoulderCam;
 }
 
+// True while viewing a genuine 1st-person scope/camera viewfinder (Sniper, Photo Camera, M16/Heli 1st-person).
+// Temporarily suppresses custom ImGui HUD overlays & DrawRect interception so black scope pillarboxes render cleanly!
+inline bool IsFirstPersonScopeOrCameraActive() {
+    const uint16_t mode = sa::camera::GetActiveCamMode();
+    if (mode == 7 || mode == 34 || mode == 45 || mode == 46 || mode == 50) return true;
+    if ((mode == 8 || mode == 51) && !ShouldUseOtsAimCam()) return true;
+    return false;
+}
+
 // ============================================================================
 // 0. GTA 5/6 Over-The-Shoulder Aiming Camera + GTA 6 Dynamic ImGui Crosshair
 // ============================================================================
@@ -197,26 +211,29 @@ inline bool IsShotgunWeapon(uint32_t wid) {
 }
 
 // Single source of truth for BOTH real random bullet scatter AND ImGui crosshair circle radius!
-// Tight GTA 5/6 gunplay: steady first shot is practically laser-accurate on the center dot,
-// sustained firing blooms modestly inside a compact circle tightened by Weapon Skill, Mods & Crouch.
+// Stock weapons have a realistic spray cone under sustained fire; Weapon Mods & Weapon Skill raise m_fAccuracy
+// to substantially tighten the real bullet cone AND bloom speed (clearly felt difference between stock & modded M4!).
 float ComputeTightSpreadRad(const sa::CPed* ped, uint32_t wid, float bloom01) {
-    float minTap = 0.0018f; // ~0.10 deg (practically pinpoint on single slow shots)
-    float maxSpr = 0.0155f; // ~0.89 deg (compact GTA 5/6 spray cone)
+    float minTap = 0.0022f; // ~0.13 deg steady first tap
+    float maxSpr = 0.0290f; // ~1.66 deg stock sustained spray cone
     if (wid == 22 || wid == 23 || wid == 24) {
-        minTap = 0.0016f;
-        maxSpr = 0.0145f;
+        minTap = 0.0020f;
+        maxSpr = 0.0250f;
     } else if (wid == 28 || wid == 29 || wid == 32) {
+        minTap = 0.0032f;
+        maxSpr = 0.0360f;
+    } else if (wid == 30) {
         minTap = 0.0024f;
-        maxSpr = 0.0195f;
-    } else if (wid == 30 || wid == 31) {
-        minTap = 0.0015f;
-        maxSpr = 0.0145f;
+        maxSpr = 0.0330f;
+    } else if (wid == 31) {
+        minTap = 0.0020f;
+        maxSpr = 0.0280f;
     } else if (wid == 33) {
-        minTap = 0.0008f;
-        maxSpr = 0.0075f;
+        minTap = 0.0010f;
+        maxSpr = 0.0110f;
     } else if (wid == 38) {
-        minTap = 0.0065f;
-        maxSpr = 0.0190f;
+        minTap = 0.0070f;
+        maxSpr = 0.0280f;
     }
 
     const float b = std::clamp(bloom01, 0.0f, 1.0f);
@@ -225,14 +242,14 @@ float ComputeTightSpreadRad(const sa::CPed* ped, uint32_t wid, float bloom01) {
     if (sa::IsPedValid(ped)) {
         const int8_t tier = (wid >= 22 && wid <= 32) ? std::clamp<int8_t>(ped->GetWeaponSkill(wid), 0, 2) : 1;
         if (const sa::CWeaponInfo* wi = sa::GetWeaponInfo(wid, tier); wi && wi->m_fAccuracy > 0.05f) {
-            // Higher skill & weapon mods raise m_fAccuracy -> smoothly tightens real cone & reticle circle!
-            const float accScale = std::clamp(1.0f / std::sqrt(std::max(0.25f, wi->m_fAccuracy)), 0.42f, 1.25f);
+            // Higher weapon mods & skill raise m_fAccuracy -> strongly tightens real bullet cone & reticle circle!
+            const float accScale = std::clamp(1.0f / std::pow(std::max(0.25f, wi->m_fAccuracy), 0.78f), 0.24f, 1.35f);
             rad *= accScale;
         }
         const bool crouched = ((*reinterpret_cast<const uint32_t*>(ped->Raw() + 0x46C)) & 0x04000000u) != 0;
         if (crouched) rad *= 0.65f;
     }
-    return std::clamp(rad, 0.0006f, 0.028f);
+    return std::clamp(rad, 0.0006f, 0.046f);
 }
 
 // Verified at 0x007403BE inside CWeapon::FireInstantHit -> CCamera::Find3rdPersonCamTargetVector (ret 0x18):
@@ -404,9 +421,105 @@ void __fastcall HookedProcessAimWeapon(void* cam, void*, sa::CVector* target, fl
     *pZOff     = saveZ;
 }
 
+// Verified at 0x00527A2D (MODE_ROCKETLAUNCHER=8) & 0x00527A51 (MODE_ROCKETLAUNCHER_HS=51) -> CCam::Process_Rocket (0x00511B50, ret 0x14):
+// Converts BOTH RPG (35) and Heat-Seeking RPG (36) into true Over-The-Shoulder aiming while preserving 100% native
+// mouse/gamepad turning, CJ heading sync, CWeapon::FireProjectile rocket launch along Cam.Front, AND native HS lock-on!
+void ProcessRocketOtsImpl(FnProcessRocket origFn, void* cam, sa::CVector* target,
+                          float targetOrient, float f1, float f2, int bHeatSeeking)
+{
+    if (!origFn) return;
+    origFn(cam, target, targetOrient, f1, f2, bHeatSeeking);
+
+    if (!ShouldUseOtsAimCam() || !cam || !target) return;
+    auto* camRaw        = reinterpret_cast<uint8_t*>(cam);
+    void* targetEnt     = *reinterpret_cast<void* const*>(camRaw + 0x21C);
+    sa::CPed* playerPed = sa::FindPlayerPed(0);
+    if (!sa::IsPedValid(playerPed) || targetEnt != playerPed ||
+        playerPed->IsInVehicle() || sa::IsCutsceneRunning() ||
+        sa::IsPauseMenuActive() || modbus::IsAnyModalMenuOpen())
+    {
+        return;
+    }
+
+    const sa::CWeapon* aw = playerPed->GetActiveWeapon();
+    if (!aw || (aw->m_nType != 35u && aw->m_nType != 36u)) return;
+
+    // Read normalized Cam.Front (+0x190) computed by vanilla Process_Rocket
+    sa::CVector front = *reinterpret_cast<const sa::CVector*>(camRaw + 0x190);
+    const float fLen = front.Length();
+    if (fLen < 0.001f) return;
+    front.x /= fLen; front.y /= fLen; front.z /= fLen;
+
+    // Horizontal right vector perpendicular to Front (world Z-up): Right = normalize(Front x (0,0,1)) = (fy, -fx, 0)
+    const float horizLen = std::hypot(front.x, front.y);
+    float rx = 0.0f, ry = 1.0f;
+    if (horizLen > 0.01f) {
+        rx =  front.y / horizLen;
+        ry = -front.x / horizLen;
+    } else {
+        const float alpha = *reinterpret_cast<const float*>(camRaw + 0xBC);
+        rx = -std::sin(alpha);
+        ry =  std::cos(alpha);
+    }
+
+    const bool crouched = ((*reinterpret_cast<const uint32_t*>(playerPed->Raw() + 0x46C)) & 0x04000000u) != 0;
+    const sa::CVector anchor{target->x, target->y, target->z + (crouched ? 0.24f : 0.62f)};
+
+    // Tight over-the-right-shoulder framing aligned closely with the RPG tube so parallax is minimal
+    constexpr float kBackDist = 1.62f;
+    constexpr float kRightOff = 0.38f;
+    constexpr float kUpOff    = 0.24f;
+
+    sa::CVector desired{
+        anchor.x - front.x * kBackDist + rx * kRightOff,
+        anchor.y - front.y * kBackDist + ry * kRightOff,
+        anchor.z - front.z * kBackDist + kUpOff
+    };
+
+    // Wall/vehicle collision raycast so camera smoothly pulls forward instead of clipping geometry
+    sa::CColPoint cp{};
+    sa::CEntity* hitEnt = nullptr;
+    if (sa::ProcessLineOfSight(anchor, desired, cp, hitEnt, true, true, false, true, false, false, false, false)) {
+        sa::CVector d = desired - anchor;
+        const float fullD = d.Length();
+        if (fullD > 0.05f) {
+            sa::CVector hitD = cp.m_vecPoint - anchor;
+            const float safeD = std::clamp(hitD.Length() - 0.22f, 0.35f, fullD);
+            const float ratio = safeD / fullD;
+            desired = {anchor.x + d.x * ratio, anchor.y + d.y * ratio, anchor.z + d.z * ratio};
+        }
+    }
+
+    // Smoothly align CJ's heading with Cam.Front (already set by Process_Rocket — zero raycast edge-snapping stutter!)
+    // Suppress vanilla CWeaponEffects gCrossHair[0] (0x00C8A838) stretched 3D HS-RPG crosshair
+    // so ONLY our crisp ImGui OTS rocket sight & lock-on target brackets render!
+    *reinterpret_cast<uint8_t*>(0x00C8A838) = 0u;
+
+    // Apply OTS camera position & tactical 54-deg FOV, then rebuild RW Up/Right vectors cleanly
+    *reinterpret_cast<sa::CVector*>(camRaw + 0x19C) = desired;
+    *reinterpret_cast<float*>(camRaw + 0xB4)        = 54.0f;
+    using FnReadyRW = void(__thiscall*)(void*);
+    reinterpret_cast<FnReadyRW>(0x00509CE0)(cam);
+
+    // Guarantee CJ & his rocket launcher stay fully visible in 3rd-person OTS view
+    playerPed->Raw()[0x1C]  |= 0x80u;                  // bIsVisible
+    playerPed->Raw()[0x474] &= static_cast<uint8_t>(~0x02u); // !bDontRender
+    if (uint8_t* playerData = *reinterpret_cast<uint8_t**>(playerPed->Raw() + 0x480)) {
+        *reinterpret_cast<uint32_t*>(playerData + 0x34) |= 0x1000u; // m_bRenderWeapon
+    }
+}
+
+void __fastcall HookedProcessRocket(void* cam, void*, sa::CVector* target, float targetOrient, float f1, float f2, int bHeatSeeking) {
+    ProcessRocketOtsImpl(g_origProcessRocket, cam, target, targetOrient, f1, f2, bHeatSeeking);
+}
+
+void __fastcall HookedProcessRocketHs(void* cam, void*, sa::CVector* target, float targetOrient, float f1, float f2, int bHeatSeeking) {
+    ProcessRocketOtsImpl(g_origProcessRocketHs, cam, target, targetOrient, f1, f2, bHeatSeeking);
+}
+
 // Verified at 0x0058FBBF -> CHud::DrawCrossHairs (0x0058E020):
-// Replaces 3rd-person firearm crosshairs with our dumb Dear ImGui GTA 6 Crosshair component while
-// passing Sniper/RPG/Camera/Vehicle-turret/Gamepad-lockon cleanly through to vanilla!
+// Replaces 3rd-person firearm & OTS RPG/HS-RPG crosshairs with our dumb Dear ImGui Crosshair component while
+// passing Sniper/Camera/Vehicle-turret/Gamepad-lockon cleanly through to vanilla!
 void __cdecl HookedDrawCrossHairs() {
     uikit_imgui::EnsureAttached();
     const uint16_t camMode = sa::camera::GetActiveCamMode();
@@ -414,12 +527,66 @@ void __cdecl HookedDrawCrossHairs() {
         RestoreVanillaCHairOffsets();
     }
 
+    // Over-The-Shoulder RPG (mode 8) & Heat-Seeking RPG (mode 51): suppress vanilla fullscreen rocket overlay
+    // and draw crisp tactical ImGui rocket sight at exact screen center (+ projected HS target lock-on brackets)!
+    if ((camMode == 8 || camMode == 51) && ShouldUseOtsAimCam() && modbus::GetImGui() != nullptr) {
+        if (!sa::hud_raw::IsHudVisible() || sa::IsPauseMenuActive() || sa::IsCutsceneRunning() ||
+            sa::camera::GetFadeAlpha() >= 140.0f || modbus::IsAnyModalMenuOpen())
+        {
+            return;
+        }
+        const float sw       = static_cast<float>(std::max(640, sa::GetScreenWidth()));
+        const float sh       = static_cast<float>(std::max(448, sa::GetScreenHeight()));
+        const float uiScale  = modbus::GetBus() ? modbus::GetBus()->uiScale : 1.0f;
+        const float dpiScale = std::clamp((sh / 1080.0f) * uiScale, 0.80f, 1.85f);
+
+        ui::CrosshairProps props{};
+        props.cx    = sw * 0.5f;
+        props.cy    = sh * 0.5f;
+        props.style = ui::CrosshairStyle::Rocket;
+        props.tone  = ui::CrosshairTone::Neutral;
+        props.scale = dpiScale;
+        props.alpha = 1.0f;
+
+        // Heat-Seeking RPG lock-on telemetry (verified in CCam::Process_Rocket @ 0x00511EC8..0x005120E1):
+        // playerData+0x94 = lockStartMs, playerData+0x98 = targetEntity, locked after > 1500ms (0x5DC)
+        if (camMode == 51) {
+            sa::CPed* ped = sa::FindPlayerPed(0);
+            if (sa::IsPedValid(ped)) {
+                const uint8_t* playerData = *reinterpret_cast<const uint8_t* const*>(ped->Raw() + 0x480);
+                if (playerData) {
+                    const sa::CEntity* tgt = *reinterpret_cast<const sa::CEntity* const*>(playerData + 0x98);
+                    if (tgt != nullptr && !IsBadReadPtr(tgt, sizeof(sa::CEntity))) {
+                        const uint32_t lockStartMs = *reinterpret_cast<const uint32_t*>(playerData + 0x94);
+                        const uint32_t nowGameMs   = *reinterpret_cast<const uint32_t*>(0x00B7CB84);
+                        const uint32_t elapsed     = (nowGameMs >= lockStartMs) ? (nowGameMs - lockStartMs) : 0u;
+                        const bool     locked      = (elapsed > 1500u);
+                        const float    prog01      = std::clamp(static_cast<float>(elapsed) / 1500.0f, 0.0f, 1.0f);
+
+                        props.tone           = locked ? ui::CrosshairTone::Locked : ui::CrosshairTone::Locking;
+                        props.lockProgress01 = prog01;
+                        props.lockedOn       = locked;
+
+                        float lx = 0.0f, ly = 0.0f;
+                        if (sa::WorldToScreen(tgt->GetPosition(), lx, ly)) {
+                            props.hasLockTarget = true;
+                            props.lockX         = lx;
+                            props.lockY         = ly;
+                        }
+                    }
+                }
+            }
+        }
+        ui::RenderCrosshair(props);
+        return;
+    }
+
     if (!ShouldUseImGuiCrosshair()) {
         if (g_origDrawCrossHairs) g_origDrawCrossHairs();
         return;
     }
 
-    // Pass first-person sniper/rocket/camera/turret modes straight through to vanilla scope/viewfinder!
+    // Pass first-person sniper/camera/turret modes straight through to vanilla scope/viewfinder!
     if (camMode != 53 && camMode != 55 && camMode != 65) {
         if (g_origDrawCrossHairs) g_origDrawCrossHairs();
         return;
@@ -493,17 +660,22 @@ void __cdecl HookedDrawCrossHairs() {
     g_lastCrossTotal  = totalAmmo;
     g_lastCrossState  = wstate;
 
+    const int8_t bloomSkillTier = (wid >= 22 && wid <= 32) ? std::clamp<int8_t>(ped->GetWeaponSkill(wid), 0, 2) : 1;
+    const sa::CWeaponInfo* bloomWi = sa::GetWeaponInfo(wid, bloomSkillTier);
+    const float liveAcc = (bloomWi && bloomWi->m_fAccuracy > 0.05f) ? bloomWi->m_fAccuracy : 1.0f;
+
     if (firedShot) {
         if (isShotgun) {
             g_crossBloom01 = 1.0f;
-        } else if (wid == 22 || wid == 23 || wid == 24 || wid == 33) {
-            // Single slow pistol taps produce only a light, crisp bloom pulse; rapid tapping builds smoothly
-            g_crossBloom01 = std::min(1.0f, g_crossBloom01 + 0.28f);
         } else {
-            g_crossBloom01 = std::min(1.0f, g_crossBloom01 + 0.20f);
+            // Accuracy upgrades (compensator, grip, scope, laser) noticeably reduce per-shot recoil bloom!
+            const float bloomAccMult = std::clamp(1.0f / std::pow(std::max(0.25f, liveAcc), 0.45f), 0.48f, 1.25f);
+            const float baseStep = (wid == 22 || wid == 23 || wid == 24 || wid == 33) ? 0.30f : 0.24f;
+            g_crossBloom01 = std::min(1.0f, g_crossBloom01 + baseStep * bloomAccMult);
         }
     } else {
-        const float decayRate = isShotgun ? 6.0f : 8.5f;
+        const float recMult   = std::clamp(std::pow(std::max(0.25f, liveAcc), 0.35f), 0.85f, 1.65f);
+        const float decayRate = (isShotgun ? 6.0f : 8.0f) * recMult;
         g_crossBloom01 *= std::exp(-dt * decayRate);
         if (g_crossBloom01 < 0.008f) g_crossBloom01 = 0.0f;
     }
@@ -542,12 +714,12 @@ void __cdecl HookedDrawCrossHairs() {
         if (isShotgun) {
             const int8_t skillTier = std::clamp<int8_t>(ped->GetWeaponSkill(wid), 0, 2);
             const sa::CWeaponInfo* wi = sa::GetWeaponInfo(wid, skillTier);
-            const float invAcc = (wi && wi->m_fAccuracy > 0.05f) ? (1.0f / std::sqrt(wi->m_fAccuracy)) : 1.0f;
-            targetSpreadPx = std::clamp(13.0f * dpiScale * invAcc, 9.0f * dpiScale, 26.0f * dpiScale);
+            const float invAcc = (wi && wi->m_fAccuracy > 0.05f) ? (1.0f / std::pow(std::max(0.25f, wi->m_fAccuracy), 0.65f)) : 1.0f;
+            targetSpreadPx = std::clamp(14.0f * dpiScale * invAcc, 8.5f * dpiScale, 30.0f * dpiScale);
         } else if (g_crossBloom01 > 0.015f) {
             const float spreadRad = ComputeTightSpreadRad(ped, wid, g_crossBloom01);
             const float rawPx     = (std::tan(spreadRad) / halfTanY) * (sh * 0.5f);
-            targetSpreadPx        = std::clamp(rawPx + 2.5f * dpiScale, 5.5f * dpiScale, 32.0f * dpiScale);
+            targetSpreadPx        = std::clamp(rawPx + 2.5f * dpiScale, 5.5f * dpiScale, 48.0f * dpiScale);
         }
     }
     if (g_smoothSpreadPx <= 0.1f || targetSpreadPx > g_smoothSpreadPx) {
@@ -622,7 +794,8 @@ uint32_t       g_radioBannerUntilMs = 0;
 
 bool ShouldUseRadioWheel() {
     auto* bus = modbus::GetBus();
-    return bus && bus->enableRadioWheel && bus->imguiApi && bus->imguiApi->isReady;
+    return bus && bus->enableRadioWheel && (bus->radioWheelTriggerMode < 3u) &&
+           bus->imguiApi && bus->imguiApi->isReady;
 }
 
 int8_t GetCurrentRadioStationId() {
@@ -737,10 +910,19 @@ void TickRadioWheelInput() {
 
     const uint32_t nowMs = GetTickCount();
     auto* inApi = modbus::GetInput();
+    const uint8_t rMode   = (bus->radioWheelTriggerMode < 4u) ? bus->radioWheelTriggerMode : 0u;
+    const bool allowHold  = (rMode == 0u || rMode == 1u);
+    const bool allowScroll= (rMode == 0u || rMode == 2u);
+
     const int vk = (bus->radioWheelKey > 0 && bus->radioWheelKey < 255) ? bus->radioWheelKey : 'R';
-    const bool keyDown  = (inApi && inApi->isReady)
+    const bool rKeyDown = (inApi && inApi->isReady)
         ? inApi->isDown(static_cast<uint16_t>(input::GameAction::Veh_RadioWheel))
         : ((GetAsyncKeyState(vk) & 0x8000) != 0);
+    const bool tabDown = !bus->storyPhonePriority &&
+        ((inApi && inApi->isReady)
+            ? (inApi->isDown(static_cast<uint16_t>(input::GameAction::Mod_WeaponWheel)) || ((GetAsyncKeyState(VK_TAB) & 0x8000) != 0))
+            : ((GetAsyncKeyState(VK_TAB) & 0x8000) != 0));
+    const bool keyDown  = allowHold && (rKeyDown || tabDown);
     const bool keyJust  = keyDown && !g_radioKeyWasDown;
     const bool keyRel   = !keyDown && g_radioKeyWasDown;
     const bool f5Down   = (inApi && inApi->isReady)
@@ -749,6 +931,13 @@ void TickRadioWheelInput() {
     const bool f5Just   = f5Down && !g_radioF5WasDown;
     g_radioKeyWasDown   = keyDown;
     g_radioF5WasDown    = f5Down;
+
+    // Suppress vanilla GTA SA TAB stats overlay while holding TAB in vehicle for our Radio Wheel + Stats Cards!
+    if (tabDown && allowHold) {
+        uint8_t* pad = sa::GetPad0();
+        *reinterpret_cast<int16_t*>(pad + 0x16) = 0; // NewState.Select / ShowStats
+        *reinterpret_cast<int16_t*>(pad + 0x24) = 0; // NewState.ButtonL2 / Secondary stats trigger
+    }
 
     auto* ms = sa::GetNewMouseState();
     const bool wheelUp   = ms && (ms->wheelUp != 0);
@@ -845,11 +1034,11 @@ void TickRadioWheelInput() {
     }
 
     // Quick Tap R / F5 / Mouse Wheel in vehicle -> pop up GTA 5 Radio Wheel in QuickScroll mode!
-    if (keyRel && (nowMs - g_radioKeyDownMs) < 220u) {
+    if (allowHold && keyRel && (nowMs - g_radioKeyDownMs) < 220u) {
         openQuickStep(+1);
-    } else if (f5Just) {
+    } else if (allowHold && f5Just) {
         openQuickStep(-1);
-    } else if (wheelUp || wheelDown) {
+    } else if (allowScroll && (wheelUp || wheelDown)) {
         openQuickStep(wheelUp ? -1 : +1);
         if (ms) {
             // Prevent GTA SA's native mouse-wheel radio handler from double-skipping 2 stations!
@@ -905,6 +1094,43 @@ void RenderRadioWheelHud(sa::CPed* ped, float sw, float sh, float xScale, float 
         rw.SetCenter(ui::Loc(hov.nameRus, hov.nameEng), ui::Loc(hov.genreRus, hov.genreEng),
                      (hov.stationId == activeId) ? ui::ColorSuccess() : ui::ColorNormal());
         rw.Render();
+
+        // While holding TAB/R in a vehicle, display full GTA V tactical overview cards:
+        //   - Top-Right:    Character Stats (CJ)
+        //   - Bottom-Right: Current Vehicle Stats (with ETS 2 red wear bars & wear breakdown note)
+        //   - Top-Left:     Equipped Weapon Stats
+        if (g_radioMode == RadioWheelMode::HoldKey && sa::IsPedValid(ped)) {
+            auto statPct = [](uint16_t sid) -> int {
+                return std::clamp(static_cast<int>(std::round(sa::stats::Get(sid) * 0.1f)), 0, 100);
+            };
+            const int maxHp   = std::max(100, static_cast<int>(std::round(ped->GetMaxHealth())));
+            const int hp      = std::clamp(static_cast<int>(std::round(ped->GetHealth())), 0, maxHp);
+            const int armor   = std::clamp(static_cast<int>(std::round(ped->GetArmor())), 0, 100);
+            const int respect = statPct(sa::stats::STAT_RESPECT);
+            const int stamina = statPct(sa::stats::STAT_STAMINA);
+            const int muscle  = statPct(sa::stats::STAT_MUSCLE);
+            const int fat     = statPct(sa::stats::STAT_FAT);
+
+            ui::StatsCard cjCard;
+            cjCard.SetTitle(ui::Loc("КАРЛ ДЖОНСОН", "CARL JOHNSON"), ui::Loc("СТАТУС", "STATS"))
+                  .SetAnchor(false, 152.0f, 18.0f, 18.0f)
+                  .AddBar(ui::Loc("Здоровье",     "Health"),  hp,      hp,      maxHp, "")
+                  .AddBar(ui::Loc("Броня",        "Armor"),   armor,   armor,   100,   "%")
+                  .AddBar(ui::Loc("Уважение",     "Respect"), respect, respect, 100,   "%")
+                  .AddBar(ui::Loc("Выносливость", "Stamina"), stamina, stamina, 100,   "%")
+                  .AddBar(ui::Loc("Мускулатура",  "Muscle"),  muscle,  muscle,  100,   "%")
+                  .AddBar(ui::Loc("Жир",          "Fat"),     fat,     fat,     100,   "%");
+            cjCard.Render();
+
+            if (auto* bus = modbus::GetBus()) {
+                if (bus->garageRenderVehicleStatsCard) {
+                    bus->garageRenderVehicleStatsCard(true);
+                }
+                if (bus->weaponsRenderActiveWeaponStatsCard) {
+                    bus->weaponsRenderActiveWeaponStatsCard(true);
+                }
+            }
+        }
     } else if (g_radioBannerStation >= 1 && static_cast<int32_t>(g_radioBannerUntilMs - nowMs) > 0) {
         EnsureRadioIconsLoaded();
         const int idx = FindRadioSectorById(g_radioBannerStation);
@@ -1026,6 +1252,7 @@ void RenderRadarFramePreBlips() {
     if (modbus::GetImGui() != nullptr) return;
     if (!sa::hud_raw::IsHudVisible() || sa::hud_raw::IsRadarDisabled() ||
         sa::IsPauseMenuActive() || sa::IsCutsceneRunning() ||
+        IsFirstPersonScopeOrCameraActive() ||
         sa::camera::GetFadeAlpha() >= 140.0f)
     {
         return;
@@ -1147,7 +1374,7 @@ inline bool IsVanillaStatBoxActive() {
 }
 
 void RenderStatUpdateToast(float sw, float sh, float xScale, float sy) {
-    if (!IsVanillaStatBoxActive()) return;
+    if (!IsVanillaStatBoxActive() || IsFirstPersonScopeOrCameraActive()) return;
     const uint32_t nowMs = GetTickCount();
     if (g_statToast.labelUtf8.empty() || (nowMs - g_statToast.lastSeenMs) > 300u) return;
 
@@ -1237,7 +1464,11 @@ void RenderStatUpdateToast(float sw, float sh, float xScale, float sy) {
 void RenderModernPlayerHud() {
     auto* api = modbus::GetImGui();
     if (!api) return;
-    if (!sa::hud_raw::IsHudVisible() || sa::IsPauseMenuActive() || sa::IsCutsceneRunning()) return;
+    if (!sa::hud_raw::IsHudVisible() || sa::IsPauseMenuActive() || sa::IsCutsceneRunning() ||
+        IsFirstPersonScopeOrCameraActive())
+    {
+        return;
+    }
     // Never draw ImGui HUD over black screen fades (loading save, interior/mission transitions)!
     if (sa::camera::GetFadeAlpha() >= 140.0f) return;
 
@@ -1269,7 +1500,10 @@ void RenderModernPlayerHud() {
     const uint8_t pulse = lowHp ? static_cast<uint8_t>(185 + 65 * std::sin(static_cast<float>(GetTickCount()) * 0.014f)) : 255;
 
     // 0. Dear ImGui Radar Frame, Distinct Theme Decorations & Detached Vitals Strip
-    if (!sa::hud_raw::IsRadarDisabled()) {
+    // Vanilla CHud skips CRadar::Draw during modes 8/51 (RPG/HS-RPG) -> never draw an empty radar border box!
+    const uint16_t activeCamMode = sa::camera::GetActiveCamMode();
+    const bool vanillaSkipsRadar = (activeCamMode == 8 || activeCamMode == 51);
+    if (!sa::hud_raw::IsRadarDisabled() && !vanillaSkipsRadar) {
         float rl = 0, rt = 0, rr = 0, rb = 0;
         GetRadarScreenRect(rl, rt, rr, rb);
         const float rw = rr - rl;
@@ -1277,6 +1511,8 @@ void RenderModernPlayerHud() {
         if (rw >= 32.0f && rh >= 32.0f) {
             const bool isCircle        = (th.radarShape != 0);
             const bool hideRadarVitals = vitalsTop || isClassic;
+            // Procedural Interior Blueprint Radar + Dynamic Hostile (Red) & Police (Blue) Blips
+            uikit_radar::RenderRadarOverlays(ped, rl, rt, rr, rb, isCircle);
             ui::widget::RadarOverlayImGui(rl, rt, rw, rh, isCircle,
                                           hpF, armF, brF, showBreath,
                                           !hideRadarVitals, lowHp, pulse, sy);
@@ -1575,6 +1811,41 @@ void __cdecl HookedDrawWanted() {
         return; // Drawn inside RenderModernPlayerHud
     }
     if (g_origDrawWanted) g_origDrawWanted();
+}
+
+// Verified at 0x0058FC53 inside CHud::Draw -> call CHud::DrawRadar (0x0058A330):
+// When ImGui Vector Radar (or Procedural Interior Radar) owns the radar surface, keep CRadar's
+// cached sin/cos, origin, and speed-adaptive range updated and skip vanilla RW radar rendering!
+void __cdecl HookedDrawRadar() {
+    const auto* bus = modbus::GetBus();
+    const bool ownsVector   = ShouldUseImGuiHud() && (!bus || bus->enableVectorRadar);
+    const bool ownsInterior = ShouldUseImGuiHud() && (!bus || bus->enableInteriorRadar) && (sa::GetActiveInterior() != 0);
+    if (ownsVector || ownsInterior) {
+        reinterpret_cast<void(__cdecl*)()>(0x00583420)(); // CRadar::CalculateCachedSinCos
+        if (const sa::CPed* ped = sa::FindPlayerPed(0); sa::IsPedValid(ped)) {
+            const sa::CVector pos = ped->GetPosition();
+            *reinterpret_cast<float*>(0x00BAA248) = pos.x;
+            *reinterpret_cast<float*>(0x00BAA24C) = pos.y;
+            float targetRange = 108.0f;
+            if (ped->IsInVehicle()) {
+                if (const void* vehPtr = ped->GetVehiclePtr()) {
+                    const auto* vRaw = reinterpret_cast<const uint8_t*>(vehPtr);
+                    const float vx = *reinterpret_cast<const float*>(vRaw + 0x44);
+                    const float vy = *reinterpret_cast<const float*>(vRaw + 0x48);
+                    const float spd = std::hypot(vx, vy); // GTA units/frame (~0..1.5)
+                    targetRange = std::clamp(118.0f + spd * 78.0f, 118.0f, 205.0f);
+                }
+            }
+            float& curRange = *reinterpret_cast<float*>(0x00BA8314);
+            if (!std::isfinite(curRange) || curRange < 45.0f || curRange > 320.0f) {
+                curRange = targetRange;
+            } else {
+                curRange += (targetRange - curRange) * 0.08f;
+            }
+        }
+        return;
+    }
+    if (g_origDrawRadar) g_origDrawRadar();
 }
 
 // ============================================================================
@@ -2051,7 +2322,7 @@ void __cdecl HookedGlobalPrintString(float x, float y, const char* text) {
     auto* bus = modbus::GetBus();
     auto* api = modbus::GetImGui();
     if (!bus || !bus->interceptAllVanillaText || !api || !api->isReady ||
-        !text || !text[0] || sa::GetGameState() < 7)
+        !text || !text[0] || sa::GetGameState() < 7 || IsFirstPersonScopeOrCameraActive())
     {
         if (g_trampPrintString) g_trampPrintString(x, y, text);
         return;
@@ -2166,7 +2437,8 @@ bool __cdecl TryInterceptDrawRect(const sa::CRect& rect, const sa::CRGBA& color)
     auto* bus = modbus::GetBus();
     auto* api = modbus::GetImGui();
     if (!bus || !bus->interceptVanillaRects || !api || !api->isReady ||
-        sa::GetGameState() != 9 || sa::IsPauseMenuActive() || sa::IsCutsceneRunning())
+        sa::GetGameState() != 9 || sa::IsPauseMenuActive() || sa::IsCutsceneRunning() ||
+        IsFirstPersonScopeOrCameraActive())
     {
         return false;
     }
@@ -2182,11 +2454,12 @@ bool __cdecl TryInterceptDrawRect(const sa::CRect& rect, const sa::CRGBA& color)
 
     if (!std::isfinite(x) || !std::isfinite(y) || w < 1.0f || h < 1.0f) return true;
 
-    // Never intercept fullscreen fades, cutscene/widescreen letterbox bars, or radar drawing!
+    // Never intercept fullscreen fades, cutscene/widescreen letterbox bars, scope pillarbox bars, or radar drawing!
     const bool isFullScreenFade = (w >= sw * 0.90f && h >= sh * 0.88f);
     const bool isLetterboxBar   = (w >= sw * 0.90f && (y <= 6.0f || (y + h) >= sh - 6.0f));
+    const bool isPillarboxBar   = (h >= sh * 0.85f && (x <= 8.0f || (x + w) >= sw - 8.0f));
     const bool isRadarBox       = IsRectInsideRadarArea(x, y, w, h);
-    if (isFullScreenFade || isLetterboxBar || isRadarBox) {
+    if (isFullScreenFade || isLetterboxBar || isPillarboxBar || isRadarBox) {
         return false;
     }
 
@@ -2223,7 +2496,8 @@ bool TryInterceptDrawRect4(const sa::CRect& rect,
     auto* bus = modbus::GetBus();
     auto* api = modbus::GetImGui();
     if (!bus || !bus->interceptVanillaRects || !api || !api->isReady ||
-        sa::GetGameState() != 9 || sa::IsPauseMenuActive() || sa::IsCutsceneRunning())
+        sa::GetGameState() != 9 || sa::IsPauseMenuActive() || sa::IsCutsceneRunning() ||
+        IsFirstPersonScopeOrCameraActive())
     {
         return false;
     }
@@ -2241,8 +2515,9 @@ bool TryInterceptDrawRect4(const sa::CRect& rect,
 
     const bool isFullScreenFade = (w >= sw * 0.90f && h >= sh * 0.88f);
     const bool isLetterboxBar   = (w >= sw * 0.90f && (y <= 6.0f || (y + h) >= sh - 6.0f));
+    const bool isPillarboxBar   = (h >= sh * 0.85f && (x <= 8.0f || (x + w) >= sw - 8.0f));
     const bool isRadarBox       = IsRectInsideRadarArea(x, y, w, h);
-    if (isFullScreenFade || isLetterboxBar || isRadarBox) {
+    if (isFullScreenFade || isLetterboxBar || isPillarboxBar || isRadarBox) {
         return false;
     }
 
@@ -2436,6 +2711,10 @@ void InstallHooks() {
     VirtualProtect(reinterpret_cast<void*>(0x008CC4C0), 0x18, PAGE_EXECUTE_READWRITE, &oldProt);
     g_origProcessAimWeapon = reinterpret_cast<FnProcessAimWeapon>(
         mem::HookCall(0x00527A95, reinterpret_cast<uintptr_t>(&HookedProcessAimWeapon)));
+    g_origProcessRocket = reinterpret_cast<FnProcessRocket>(
+        mem::HookCall(0x00527A2D, reinterpret_cast<uintptr_t>(&HookedProcessRocket)));
+    g_origProcessRocketHs = reinterpret_cast<FnProcessRocket>(
+        mem::HookCall(0x00527A51, reinterpret_cast<uintptr_t>(&HookedProcessRocketHs)));
     g_origFireAimRay = reinterpret_cast<FnFind3rdCamTarget>(
         mem::HookCall(0x007403BE, reinterpret_cast<uintptr_t>(&HookedFireInstantHitAimRay)));
     g_origDrawCrossHairs = reinterpret_cast<FnVoid>(
@@ -2451,6 +2730,7 @@ void InstallHooks() {
 
     // 1. Player HUD & Wanted & Rectangular Radar Mask + Circular Disc Suppression
     g_origDrawPlayerInfo   = reinterpret_cast<FnVoid>(mem::HookCall(0x0058FBD6, reinterpret_cast<uintptr_t>(&HookedDrawPlayerInfo)));
+    g_origDrawRadar        = reinterpret_cast<FnVoid>(mem::HookCall(0x0058FC53, reinterpret_cast<uintptr_t>(&HookedDrawRadar)));
     g_origDrawWanted       = reinterpret_cast<FnVoid>(mem::HookCall(0x0058FBDB, reinterpret_cast<uintptr_t>(&HookedDrawWanted)));
     g_origDrawMissionTimer = reinterpret_cast<FnVoid>(mem::HookCall(0x0058FBEE, reinterpret_cast<uintptr_t>(&HookedDrawMissionTimers)));
     g_origDrawRadarMask    = reinterpret_cast<FnVoid>(mem::HookCall(0x00586887, reinterpret_cast<uintptr_t>(&HookedDrawRadarMask)));
@@ -2490,6 +2770,7 @@ void InstallHooks() {
 
 void Shutdown() {
     RestoreVanillaCHairOffsets();
+    uikit_radar::Reset();
 }
 
 } // namespace uikit_hud

@@ -1,4 +1,5 @@
 #include <windows.h>
+#include "gtasav_config.hpp"
 #include "log.hpp"
 #include "memory.hpp"
 #include "ped_physics.hpp"
@@ -11,9 +12,10 @@ namespace {
 
 using FnVoid = void(__cdecl*)();
 
-FnVoid g_origScriptsProcess = nullptr;
-FnVoid g_origReInitGame     = nullptr;
-int    g_lastGameState      = -1;
+HMODULE g_selfModule         = nullptr;
+FnVoid  g_origScriptsProcess = nullptr;
+FnVoid  g_origReInitGame     = nullptr;
+int     g_lastGameState      = -1;
 
 void __cdecl HookedReInitGame() {
     ped::OnWorldReset();
@@ -21,22 +23,40 @@ void __cdecl HookedReInitGame() {
 }
 
 void __cdecl HookedScriptsProcess() {
-    const int gs = sa::GetGameState();
-    if (gs == 9) {
-        ped::TickPreScripts();
-    } else if (g_lastGameState == 9 && gs != 9) {
-        ped::OnWorldReset();
+    if (gtasav_cfg::Modules().physics) {
+        const int gs = sa::GetGameState();
+        if (gs == 9) {
+            ped::TickPreScripts();
+        } else if (g_lastGameState == 9 && gs != 9) {
+            ped::OnWorldReset();
+        }
+        g_lastGameState = gs;
     }
-    g_lastGameState = gs;
 
     if (g_origScriptsProcess) g_origScriptsProcess();
 }
 
 } // namespace
 
+void ReloadConfig() {
+    LoadConfig(g_selfModule);
+    if (!gtasav_cfg::Modules().physics) {
+        ped::Shutdown();
+    }
+    modlog::Info("[GTA5Physics] Config reloaded (Enabled=%d, Momentum=%d, FootIK=%d, WallStop=%d, DoorPush=%d).",
+                 gtasav_cfg::Modules().physics ? 1 : 0,
+                 Cfg().enableHumanMomentum ? 1 : 0,
+                 Cfg().enableFootIK ? 1 : 0,
+                 Cfg().enableWallStop ? 1 : 0,
+                 Cfg().enableDoorPush ? 1 : 0);
+}
+
 void Init(HMODULE hModule) {
+    g_selfModule = hModule;
     LoadConfig(hModule);
+#ifndef GTASAV_UNIFIED_BUILD
     modlog::Enabled() = Cfg().enableLog;
+#endif
     modlog::Init(hModule, "GTA5Physics");
 
     if (!sa::IsSA10US()) {
@@ -50,8 +70,10 @@ void Init(HMODULE hModule) {
         mem::HookCall(0x0053C6DB, reinterpret_cast<uintptr_t>(&HookedReInitGame)));
 
     ped::InstallHooks();
+    gtasav_cfg::RegisterReloadCallback(&ReloadConfig);
 
-    modlog::Info("[GTA5Physics] Initialized Ped Kinematics (Momentum=%d, Procedural=%d, FootIK=%d, NpcIK=%d, WallStop=%d, DoorPush=%d, StepOver=%d).",
+    modlog::Info("[GTA5Physics] Initialized Ped Kinematics (Enabled=%d, Momentum=%d, Procedural=%d, FootIK=%d, NpcIK=%d, WallStop=%d, DoorPush=%d, StepOver=%d).",
+                 gtasav_cfg::Modules().physics ? 1 : 0,
                  Cfg().enableHumanMomentum ? 1 : 0,
                  Cfg().enableProceduralMotion ? 1 : 0,
                  Cfg().enableFootIK ? 1 : 0,
@@ -67,6 +89,7 @@ void Shutdown() {
 
 } // namespace gta5phys
 
+#ifndef GTASAV_UNIFIED_BUILD
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
@@ -76,3 +99,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
+#endif

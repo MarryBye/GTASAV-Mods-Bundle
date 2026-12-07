@@ -12,7 +12,7 @@
 namespace modbus {
 
 constexpr uint32_t BUS_MAGIC        = 0x47544135u; // 'GTA5'
-constexpr uint32_t BUS_VERSION      = 16;
+constexpr uint32_t BUS_VERSION      = 17;
 constexpr int      MAX_PANEL_CLAIMS = 16;
 constexpr int      MAX_PHONE_ADDONS = 24;
 
@@ -223,6 +223,22 @@ enum class VectorIcon : uint8_t {
     LayoutGrid,
     Settings,
     Command,
+    Cog,
+    Gauge,
+    Disc,
+    Zap,
+    Flame,
+    Palette,
+    Audio,
+    Utensils,
+    Shirt,
+    Trophy,
+    Eye,
+    Users,
+    Package,
+    Tag,
+    Sparkles,
+    Store,
     // Xbox Controller Prompts (PromptFont)
     XboxA,
     XboxB,
@@ -270,6 +286,8 @@ enum HintAction : int32_t {
     HINT_RESET_CAM= 10,
     HINT_ZOOM_IN  = 11,
     HINT_ZOOM_OUT = 12,
+    HINT_SAVE_SETTINGS    = 13,
+    HINT_DISCARD_SETTINGS = 14,
     HINT_CUSTOM_1 = 100,
     HINT_CUSTOM_2 = 101,
     HINT_CUSTOM_3 = 102
@@ -363,6 +381,8 @@ using FnIntNoArgs   = int(__cdecl*)();
 using FnIntInt      = int(__cdecl*)(int);
 using FnBoolIntInt  = bool(__cdecl*)(int, int);
 using FnVoidCharInt = void(__cdecl*)(char*, int);
+using FnVoidCStr    = void(__cdecl*)(const char*);
+using FnVoidCStrBool = void(__cdecl*)(const char*, bool);
 
 struct PanelClaim {
     char         titlePrefix[16];
@@ -404,6 +424,9 @@ struct SharedBus {
     bool     restyleCrosshair;
     bool     overTheShoulderCam;
     bool     enableRadioWheel;
+    bool     enableInteriorRadar;
+    bool     enableDynamicRadarBlips;
+    bool     enableVectorRadar;
     int      radioWheelKey;
     bool     interceptAllVanillaText;
     bool     interceptVanillaRects;
@@ -441,6 +464,11 @@ struct SharedBus {
     FnBoolNoArgs garageIsAnyMenuOpen;
     FnIntNoArgs  garageGetOwnedCount;
     FnIntNoArgs  garageGetWreckedCount;
+    bool         hasPersonalVehicle;
+    int32_t      personalVehHandle;
+    float        personalVehX;
+    float        personalVehY;
+    float        personalVehZ;
 
     // --- 5. Food & Spare Armor Inventory Registration ---
     bool          inventoryInstalled;
@@ -459,12 +487,16 @@ struct SharedBus {
     // --- 6. Weapons / Ammu-Nation Registration ---
     bool          weaponsInstalled;
     uint8_t       weaponWheelTriggerMode; // 0 = TAB + Scroll, 1 = TAB Only, 2 = Scroll Only, 3 = Off
-    uint8_t       _padWeapons[2];
+    uint8_t       radioWheelTriggerMode;  // 0 = TAB/R + Scroll, 1 = TAB/R Only, 2 = Scroll Only, 3 = Off
+    uint8_t       _padWeapons[1];
     void          (__cdecl* weaponsSetWheelMode)(uint8_t mode);
+    void          (__cdecl* uikitSetRadioWheelMode)(uint8_t mode);
     FnVoidNoArgs  weaponsOpenAmmu;
     FnBoolNoArgs  weaponsIsAnyMenuOpen;
     FnIntNoArgs   weaponsGetOwnedCount;
     FnVoidCharInt weaponsGetSummary;
+    FnVoidBool    weaponsRenderActiveWeaponStatsCard;
+    FnVoidBool    garageRenderVehicleStatsCard;
 
     // --- 7. Progression / Rank System Registration ---
     bool          progressionInstalled;
@@ -480,6 +512,11 @@ struct SharedBus {
     // --- 8. Generic Third-Party Phone Addons ---
     int             phoneAddonCount;
     PhoneAddonEntry phoneAddons[MAX_PHONE_ADDONS];
+
+    // --- 9. Unified Suite Live Config Reload & Cheat/CLEO Reload Bridge (v17) ---
+    FnVoidNoArgs    suiteReloadConfig;
+    FnVoidCStr      queueReloadCheat;
+    FnVoidCStrBool  queueCleoReload;
 };
 
 inline void InitBusDefaults(SharedBus* bus) {
@@ -498,7 +535,11 @@ inline void InitBusDefaults(SharedBus* bus) {
     bus->restyleLoadingScreen = true;
     bus->restyleCrosshair     = true;
     bus->overTheShoulderCam   = true;
-    bus->enableRadioWheel     = true;
+    bus->enableRadioWheel        = true;
+    bus->enableInteriorRadar     = true;
+    bus->enableDynamicRadarBlips = true;
+    bus->enableVectorRadar       = true;
+    bus->radioWheelTriggerMode= 0;
     bus->radioWheelKey        = 'R';
     bus->interceptAllVanillaText = true;
     bus->interceptVanillaRects   = true;
@@ -679,7 +720,35 @@ inline int GetPlayerRank() {
 }
 
 inline bool IsRankUnlocked(int requiredRank) {
+    SharedBus* b = GetBus();
+    if (!b || !b->progressionInstalled) return true;
     return requiredRank <= 1 || GetPlayerRank() >= requiredRank;
+}
+
+inline bool TriggerSuiteConfigReload() {
+    if (SharedBus* b = GetBus(); b && b->suiteReloadConfig) {
+        b->suiteReloadConfig();
+        return true;
+    }
+    return false;
+}
+
+inline bool QueueReloadCheat(const char* cheatCode) {
+    if (!cheatCode || !cheatCode[0]) return false;
+    if (SharedBus* b = GetBus(); b && b->queueReloadCheat) {
+        b->queueReloadCheat(cheatCode);
+        return true;
+    }
+    return false;
+}
+
+inline bool QueueCleoReload(const char* folderPath, bool restartAfterStop) {
+    if (!folderPath || !folderPath[0]) return false;
+    if (SharedBus* b = GetBus(); b && b->queueCleoReload) {
+        b->queueCleoReload(folderPath, restartAfterStop);
+        return true;
+    }
+    return false;
 }
 
 inline void PulseProgressionHud() {

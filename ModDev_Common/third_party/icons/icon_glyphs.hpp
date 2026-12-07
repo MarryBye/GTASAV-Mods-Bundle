@@ -42,6 +42,22 @@ namespace lucide {
     constexpr const char* kLayoutGrid  = "\xEE\x83\xBF"; // U+E0FF layout-grid
     constexpr const char* kSettings    = "\xEE\x85\x94"; // U+E154 settings
     constexpr const char* kCommand     = "\xEE\x82\x9A"; // U+E09A command
+    constexpr const char* kCog         = "\xEE\x8C\x8B"; // U+E30B cog (transmission / gear)
+    constexpr const char* kGauge       = "\xEE\x86\xBF"; // U+E1BF gauge (engine / speed)
+    constexpr const char* kDisc        = "\xEE\x82\xAF"; // U+E0AF disc (brakes / wheels / tires)
+    constexpr const char* kZap         = "\xEE\x86\xB4"; // U+E1B4 zap (turbo / boost)
+    constexpr const char* kFlame       = "\xEE\x83\x92"; // U+E0D2 flame (exhaust / nitro)
+    constexpr const char* kPalette     = "\xEE\x87\x9D"; // U+E1DD palette (paint / theme)
+    constexpr const char* kVolume      = "\xEE\x86\xAB"; // U+E1AB volume-2 (audio / horn / radio)
+    constexpr const char* kUtensils    = "\xEE\x8B\xB6"; // U+E2F6 utensils (food / restaurant)
+    constexpr const char* kShirt       = "\xEE\x87\x8A"; // U+E1CA shirt (wardrobe / clothes)
+    constexpr const char* kTrophy      = "\xEE\x8D\xB3"; // U+E373 trophy (rank / unlocks)
+    constexpr const char* kEye         = "\xEE\x82\xBA"; // U+E0BA eye (optics / display)
+    constexpr const char* kUsers       = "\xEE\x86\xA4"; // U+E1A4 users (contacts / coop)
+    constexpr const char* kPackage     = "\xEE\x84\xA9"; // U+E129 package (bodykits / mag / inventory)
+    constexpr const char* kTag         = "\xEE\x85\xBF"; // U+E17F tag (plate / price)
+    constexpr const char* kSparkles    = "\xEE\x90\x92"; // U+E412 sparkles (decorations / visuals)
+    constexpr const char* kStore       = "\xEE\x8F\xA4"; // U+E3E4 store (dealership / shop)
 } // namespace lucide
 
 // --- PromptFont Input Prompts (promptfont.ttf, by Shinmera) ---

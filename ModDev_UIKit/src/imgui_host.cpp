@@ -18,6 +18,7 @@
 #include "imgui_impl_win32.h"
 
 #include "common_utils.hpp"
+#include "gtasav_config.hpp"
 #include "integrations/gamepad.hpp"
 #include "integrations/mskl_rus.hpp"
 #include "integrations/sacoop.hpp"
@@ -1069,6 +1070,22 @@ ResolvedIconGlyph ResolveIconGlyph(uint8_t iconId) {
         case V::LayoutGrid:     return {g_fontLucide,  icons::lucide::kLayoutGrid,  1.04f, false};
         case V::Settings:       return {g_fontLucide,  icons::lucide::kSettings,    1.04f, false};
         case V::Command:        return {g_fontLucide,  icons::lucide::kCommand,     1.04f, false};
+        case V::Cog:            return {g_fontLucide,  icons::lucide::kCog,         1.04f, false};
+        case V::Gauge:          return {g_fontLucide,  icons::lucide::kGauge,       1.04f, false};
+        case V::Disc:           return {g_fontLucide,  icons::lucide::kDisc,        1.04f, false};
+        case V::Zap:            return {g_fontLucide,  icons::lucide::kZap,         1.04f, false};
+        case V::Flame:          return {g_fontLucide,  icons::lucide::kFlame,       1.04f, false};
+        case V::Palette:        return {g_fontLucide,  icons::lucide::kPalette,     1.04f, false};
+        case V::Audio:          return {g_fontLucide,  icons::lucide::kVolume,      1.04f, false};
+        case V::Utensils:       return {g_fontLucide,  icons::lucide::kUtensils,    1.04f, false};
+        case V::Shirt:          return {g_fontLucide,  icons::lucide::kShirt,       1.04f, false};
+        case V::Trophy:         return {g_fontLucide,  icons::lucide::kTrophy,      1.04f, false};
+        case V::Eye:            return {g_fontLucide,  icons::lucide::kEye,         1.04f, false};
+        case V::Users:          return {g_fontLucide,  icons::lucide::kUsers,       1.04f, false};
+        case V::Package:        return {g_fontLucide,  icons::lucide::kPackage,     1.04f, false};
+        case V::Tag:            return {g_fontLucide,  icons::lucide::kTag,         1.04f, false};
+        case V::Sparkles:       return {g_fontLucide,  icons::lucide::kSparkles,    1.04f, false};
+        case V::Store:          return {g_fontLucide,  icons::lucide::kStore,       1.04f, false};
         default:                return {};
     }
 }
@@ -2876,7 +2893,11 @@ void LoadUnicodeFonts() {
                 icons::lucide::kArrowLR, icons::lucide::kGamepad, icons::lucide::kKeyboard, icons::lucide::kMouse,
                 icons::lucide::kPlus, icons::lucide::kTrash, icons::lucide::kCloseX, icons::lucide::kPlane,
                 icons::lucide::kBike, icons::lucide::kUser, icons::lucide::kLayoutGrid, icons::lucide::kSettings,
-                icons::lucide::kCommand
+                icons::lucide::kCommand, icons::lucide::kCog, icons::lucide::kGauge, icons::lucide::kDisc,
+                icons::lucide::kZap, icons::lucide::kFlame, icons::lucide::kPalette, icons::lucide::kVolume,
+                icons::lucide::kUtensils, icons::lucide::kShirt, icons::lucide::kTrophy, icons::lucide::kEye,
+                icons::lucide::kUsers, icons::lucide::kPackage, icons::lucide::kTag, icons::lucide::kSparkles,
+                icons::lucide::kStore
             };
             for (const char* g : kLucideList) b.AddText(g);
             b.BuildRanges(&s_lucideRanges);
@@ -3234,7 +3255,7 @@ bool PatchVtableSlot(void** vt, size_t index, void* hookFn, void** outOrig) {
 
 void Init(HMODULE hModule, const char* configuredLangCode, const char* configuredFontId, const char* configuredGameGxt) {
     g_moduleDir      = common::GetModuleDir(hModule);
-    g_iniPath        = g_moduleDir + "\\GTA5UIKit.ini";
+    g_iniPath        = gtasav_cfg::ResolveIniPath("GTA5UIKit.ini");
     g_configuredLang = NormalizeLangCode(configuredLangCode);
     g_selectedFontId = NormalizeFontId(configuredFontId);
 
@@ -3274,6 +3295,25 @@ void Init(HMODULE hModule, const char* configuredLangCode, const char* configure
         bus->imguiApi = &g_api;
     }
     EnsureAttached();
+}
+
+void ReloadFromIni(const char* configuredLangCode, const char* configuredFontId, const char* configuredGameGxt) {
+    g_iniPath = gtasav_cfg::ResolveIniPath("GTA5UIKit.ini");
+    std::string normLang = NormalizeLangCode(configuredLangCode);
+    if (normLang != g_configuredLang) {
+        ApiSetLanguageCode(normLang.c_str(), false);
+    }
+    std::string normFont = NormalizeFontId(configuredFontId);
+    if (normFont != g_selectedFontId) {
+        ApiSetFontId(normFont.c_str(), false);
+    }
+    if (configuredGameGxt && configuredGameGxt[0]) {
+        std::string normGxt = ToLowerAscii(TrimStr(configuredGameGxt));
+        if (normGxt != g_activeGxtFile && normGxt != g_overrideGxtFile) {
+            ApiSetGameGxt(normGxt.c_str(), false);
+        }
+    }
+    LoadThemeFromIni();
 }
 
 void EnsureAttached() {

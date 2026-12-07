@@ -342,8 +342,10 @@ void ProcessInput() {
 }
 
 void __cdecl HookedMenuProcess(int8_t menuId) {
-    if (g_shopActive || g_forwardExit) return;
-    if (GetInterceptedPanel() != nullptr) return;
+    if (gtasav_cfg::Modules().phone) {
+        if (g_shopActive || g_forwardExit) return;
+        if (GetInterceptedPanel() != nullptr) return;
+    }
     if (g_origMenuProcess) g_origMenuProcess(menuId);
 }
 
@@ -356,6 +358,7 @@ void InstallHooks() {
 }
 
 bool ShouldClaimShopPanel() {
+    if (!gtasav_cfg::Modules().phone) return false;
     return g_shopActive || g_forwardExit || (GetInterceptedPanel() != nullptr);
 }
 

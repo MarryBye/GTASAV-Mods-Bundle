@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <windows.h>
+#include "gtasav_config.hpp"
 #include "integrations/limit_adjusters.hpp"
 #include "integrations/sacoop.hpp"
 #include "log.hpp"
@@ -157,8 +158,33 @@ InteriorReturnState g_returnState     = InteriorReturnState::Idle;
 uint32_t            g_returnTimerMs   = 0;
 sa::CVector         g_returnGrovePos{2492.0f, -1673.0f, 13.34f};
 float               g_returnGroveHdg  = 0.0f;
+struct SandboxConfig {
+    bool grantTestingFunds = true;
+    bool grantMaxRank      = true;
+    bool spawnWeapons      = true;
+    bool spawnTestShops    = true;
+};
+
+SandboxConfig       g_sbCfg{};
 bool                g_devGrantsApplied = false;
 uint32_t            g_worldEnterMs     = 0;
+
+void LoadSandboxConfig() {
+    const std::string ini = gtasav_cfg::ResolveIniPath("GTA5DevSandbox.ini");
+    const char* p = ini.c_str();
+    g_sbCfg.grantTestingFunds = common::IniReadBool(p, "DevSandbox", "GrantTestingFunds", true);
+    g_sbCfg.grantMaxRank      = common::IniReadBool(p, "DevSandbox", "GrantMaxRank",      true);
+    g_sbCfg.spawnWeapons      = common::IniReadBool(p, "DevSandbox", "SpawnWeapons",      true);
+    g_sbCfg.spawnTestShops    = common::IniReadBool(p, "DevSandbox", "SpawnTestShops",    true);
+}
+
+bool IsSandboxEnabled() {
+#ifdef GTASAV_UNIFIED_BUILD
+    return gtasav_cfg::Modules().devSandbox;
+#else
+    return !gtasav_cfg::IsUnifiedIniActive() || gtasav_cfg::Modules().devSandbox;
+#endif
+}
 
 float QueryGroundZ(float x, float y, float fallbackZ) {
     float gz = fallbackZ;
@@ -270,12 +296,15 @@ void SpawnAllOnGroveStreet() {
     g_spawned = true;
 
     // 1. Spawn ALL 43 vanilla GTA SA weapon pickups in 3 neat rows down Grove Street (NO map blips!)
-    SpawnWeaponRow(kRow1Melee,   sizeof(kRow1Melee)   / sizeof(kRow1Melee[0]),   2476.0f, -1664.0f, -2.55f);
-    SpawnWeaponRow(kRow2Guns,    sizeof(kRow2Guns)    / sizeof(kRow2Guns[0]),    2476.0f, -1669.0f, -2.55f);
-    SpawnWeaponRow(kRow3Special, sizeof(kRow3Special) / sizeof(kRow3Special[0]), 2476.0f, -1674.0f, -2.55f);
-    SpawnAddonWeaponsRow(2476.0f, -1679.0f, -2.55f);
+    if (g_sbCfg.spawnWeapons) {
+        SpawnWeaponRow(kRow1Melee,   sizeof(kRow1Melee)   / sizeof(kRow1Melee[0]),   2476.0f, -1664.0f, -2.55f);
+        SpawnWeaponRow(kRow2Guns,    sizeof(kRow2Guns)    / sizeof(kRow2Guns[0]),    2476.0f, -1669.0f, -2.55f);
+        SpawnWeaponRow(kRow3Special, sizeof(kRow3Special) / sizeof(kRow3Special[0]), 2476.0f, -1674.0f, -2.55f);
+        SpawnAddonWeaponsRow(2476.0f, -1679.0f, -2.55f);
+    }
 
     // 2. Spawn 5 visually distinct spinning 3D shop props in the Grove Street cul-de-sac (NO map blips!)
+    if (!g_sbCfg.spawnTestShops) return;
     for (auto& s : g_shops) {
         float gz = QueryGroundZ(s.basePos.x, s.basePos.y, s.basePos.z);
         s.placedPos = {s.basePos.x, s.basePos.y, gz + 0.92f};
@@ -411,21 +440,24 @@ void ApplyDevSandboxGrants() {
     if (g_worldEnterMs == 0) g_worldEnterMs = nowMs;
     if (nowMs - g_worldEnterMs < 900u) return;
 
-    // 1. Grant $5,000,000 testing funds
-    const int32_t targetCash = 5000000;
-    const int32_t curCash    = sa::GetPlayerMoney();
-    if (curCash < targetCash) {
-        sa::AddPlayerMoney(targetCash - curCash);
+    // 1. Grant $5,000,000 testing funds (optional)
+    if (g_sbCfg.grantTestingFunds) {
+        const int32_t targetCash = 5000000;
+        const int32_t curCash    = sa::GetPlayerMoney();
+        if (curCash < targetCash) {
+            sa::AddPlayerMoney(targetCash - curCash);
+        }
     }
 
-    // 2. Grant Max Rank in GTA5Progression so all rank-locked shops, mods & weapons can be tested immediately!
+    // 2. Grant Max Rank in Progression so all rank-locked shops, mods & weapons can be tested immediately!
     auto* bus = modbus::GetBus();
-    if (bus && bus->progressionInstalled && bus->progressionSetMaxRank) {
+    if (g_sbCfg.grantMaxRank && bus && bus->progressionInstalled && bus->progressionSetMaxRank) {
         bus->progressionSetMaxRank();
     }
 
     g_devGrantsApplied = true;
-    modlog::Info("[DevSandbox] Granted testing funds ($5,000,000) and Max Rank (rank=%d).",
+    modlog::Info("[DevSandbox] Applied sandbox grants (funds=%d, maxRank=%d, rank=%d).",
+                 g_sbCfg.grantTestingFunds ? 1 : 0, g_sbCfg.grantMaxRank ? 1 : 0,
                  bus ? bus->playerRank : 0);
 }
 
@@ -435,26 +467,26 @@ void TriggerTestShop(const TestShopSpot& s) {
 
     switch (s.type) {
         case TestShopType::Workshop:
-            if (bus && bus->garageOpenWorkshop) {
+            if (bus && bus->garageInstalled && bus->garageOpenWorkshop) {
                 bus->garageOpenWorkshop();
             } else {
-                ui::ShowHelp("~r~GTA5GarageAndTuning.asi не загружен.", "~r~GTA5GarageAndTuning.asi is not loaded.");
+                ui::ShowHelp("~r~Модуль гаража отключён.", "~r~Garage module is disabled.");
             }
             break;
 
         case TestShopType::AmmuNation:
-            if (bus && bus->weaponsOpenAmmu) {
+            if (bus && bus->weaponsInstalled && bus->weaponsOpenAmmu) {
                 bus->weaponsOpenAmmu();
             } else {
-                ui::ShowHelp("~r~GTA5AmmuNation.asi не загружен.", "~r~GTA5AmmuNation.asi is not loaded.");
+                ui::ShowHelp("~r~Модуль оружия отключён.", "~r~Weapons module is disabled.");
             }
             break;
 
         case TestShopType::Restaurant:
-            if (bus && bus->inventoryOpenFoodShop) {
+            if (bus && bus->inventoryInstalled && bus->inventoryOpenFoodShop) {
                 bus->inventoryOpenFoodShop();
             } else {
-                ui::ShowHelp("~r~GTA5Inventory.asi не загружен.", "~r~GTA5Inventory.asi is not loaded.");
+                ui::ShowHelp("~r~Модуль инвентаря отключён.", "~r~Inventory module is disabled.");
             }
             break;
 
@@ -490,6 +522,7 @@ void TickSandbox() {
     if (!g_spawned || distGrove > 160.0f) return;
 
     AccelerateWeaponPickupRespawns();
+    if (!g_sbCfg.spawnTestShops) return;
 
     // Animate spinning 3D shop props & glowing distinct color coronas!
     const float dt = std::clamp(sa::GetTimeStep() / 50.0f, 0.001f, 0.05f);
@@ -592,9 +625,11 @@ void Render2D() {
     if (ped->GetPosition().Dist2D(kGroveCenter) > 80.0f) return;
 
     // 1. Crisp distinct floating badges over the 5 test shop spots (visible up to 48m!)
-    for (const auto& s : g_shops) {
-        sa::CVector lp{s.placedPos.x, s.placedPos.y, s.placedPos.z + 1.05f};
-        DrawFloatingBadge(lp, ui::Loc(s.titleRus, s.titleEng), {s.r, s.g, s.b, 255}, 48.0f, 1.0f, true);
+    if (g_sbCfg.spawnTestShops) {
+        for (const auto& s : g_shops) {
+            sa::CVector lp{s.placedPos.x, s.placedPos.y, s.placedPos.z + 1.05f};
+            DrawFloatingBadge(lp, ui::Loc(s.titleRus, s.titleEng), {s.r, s.g, s.b, 255}, 48.0f, 1.0f, true);
+        }
     }
 
     // 2. Subtle weapon names above nearby weapon pickups (only within 11m so screen stays tidy!)
@@ -626,37 +661,60 @@ bool __cdecl HookedGenericLoad(char* outFlag) {
 }
 
 void __cdecl HookedScriptsProcess() {
+    const bool enabled = IsSandboxEnabled();
     const int gs = sa::GetGameState();
-    if (gs == 9) {
-        ui::SyncFromSharedBus();
-        if (g_lastGameState != 9 && g_lastGameState != -1) {
+    if (enabled) {
+        if (gs == 9) {
+            ui::SyncFromSharedBus();
+            if (g_lastGameState != 9 && g_lastGameState != -1) {
+                ResetAll();
+            }
+        } else if (g_lastGameState == 9 && gs != 9) {
             ResetAll();
         }
-    } else if (g_lastGameState == 9 && gs != 9) {
+        g_lastGameState = gs;
+    } else if (g_spawned) {
         ResetAll();
     }
-    g_lastGameState = gs;
 
     if (g_origScriptsProcess) g_origScriptsProcess();
 
-    if (gs == 9) {
+    if (enabled && gs == 9) {
         TickSandbox();
     }
 }
 
 void __cdecl HookedDrawAfterFade() {
     if (g_origDrawAfterFade) g_origDrawAfterFade();
-    if (sa::GetGameState() == 9) {
+    if (IsSandboxEnabled() && sa::GetGameState() == 9) {
         Render2D();
     }
 }
 
 } // namespace
 
+void ReloadConfig() {
+    const bool wasEnabled = g_spawned;
+    LoadSandboxConfig();
+    if (!IsSandboxEnabled()) {
+        ResetAll();
+    } else if (wasEnabled) {
+        // Re-apply spawn flags cleanly if user toggled SpawnWeapons / SpawnTestShops
+        CleanupSpawned();
+    }
+    modlog::Info("[DevSandbox] Config reloaded (Enabled=%d, Funds=%d, MaxRank=%d, Weapons=%d, Shops=%d).",
+                 IsSandboxEnabled() ? 1 : 0,
+                 g_sbCfg.grantTestingFunds ? 1 : 0, g_sbCfg.grantMaxRank ? 1 : 0,
+                 g_sbCfg.spawnWeapons ? 1 : 0, g_sbCfg.spawnTestShops ? 1 : 0);
+}
+
 void Init(HMODULE hModule) {
+    LoadSandboxConfig();
+#ifndef GTASAV_UNIFIED_BUILD
     modlog::Enabled() = true;
+#endif
     modlog::Init(hModule, "GTA5DevSandbox");
-    modlog::Info("GTA5DevSandbox attached (DEV testing plugin — Grove Street weapon & shop sandbox).");
+    modlog::Info("GTA5DevSandbox initialized (Enabled=%d).", IsSandboxEnabled() ? 1 : 0);
 
     if (!sa::IsSA10US()) {
         modlog::Info("[DevSandbox] Unsupported GTA SA exe! Requires 1.0 US (Hoodlum).");
@@ -671,6 +729,7 @@ void Init(HMODULE hModule) {
         mem::HookCall(0x0053C70B, reinterpret_cast<uintptr_t>(&HookedGenericLoad)));
     g_origReInitGame = reinterpret_cast<FnVoid>(
         mem::HookCall(0x0053C6DB, reinterpret_cast<uintptr_t>(&HookedReInitGame)));
+    gtasav_cfg::RegisterReloadCallback(&ReloadConfig);
 }
 
 void Shutdown() {
@@ -680,6 +739,7 @@ void Shutdown() {
 
 } // namespace dev_sandbox
 
+#ifndef GTASAV_UNIFIED_BUILD
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
@@ -689,3 +749,4 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
+#endif

@@ -6,6 +6,7 @@
 #include <string>
 #include <windows.h>
 #include "common_utils.hpp"
+#include "gtasav_config.hpp"
 #include "integrations/sacoop.hpp"
 #include "log.hpp"
 #include "mod_bus.hpp"
@@ -81,26 +82,31 @@ inline InvConfig& Cfg() {
 
 inline void LoadConfig(HMODULE hModule) {
     auto& c = Cfg();
-    c.modDir = common::GetModuleDir(hModule);
-    const std::string ini = c.modDir + "\\GTA5Inventory.ini";
-    const char* p = ini.c_str();
+    if (hModule) c.modDir = common::GetModuleDir(hModule);
+    const std::string ini = gtasav_cfg::ResolveIniPath("GTA5Inventory.ini");
+    const char* p      = ini.c_str();
+    const char* sec    = gtasav_cfg::ResolveSection("Inventory",             "General");
+    const char* fwSec  = gtasav_cfg::ResolveSection("InventoryFoodWeights",  "FoodWeights");
+    const char* fpSec  = gtasav_cfg::ResolveSection("InventoryFoodPrices",   "FoodPrices");
+    const char* awSec  = gtasav_cfg::ResolveSection("InventoryArmorWeights", "ArmorWeights");
+    const char* apSec  = gtasav_cfg::ResolveSection("InventoryArmorPrices",  "ArmorPrices");
 
     std::string lang = common::IniReadString(p, "General", "Language", "rus");
     c.useRussian            = (_stricmp(lang.c_str(), "eng") != 0);
-    c.openKey               = common::IniReadInt(p,  "General", "OpenKey",               VK_F7);
-    c.allowArmorInFoodShops = common::IniReadBool(p, "General", "AllowArmorInFoodShops", false);
-    c.enableLog             = common::IniReadBool(p, "General", "EnableLog",             true);
-    c.fatGainMultiplier     = std::clamp<float>(common::IniReadFloat(p, "General", "FatGainMultiplier", 1.0f), 0.0f, 5.0f);
-    c.maxFoodCapacity       = std::clamp<int>(common::IniReadInt(p, "General", "MaxFoodCapacity",  20), 5, 200);
-    c.maxArmorCapacity      = std::clamp<int>(common::IniReadInt(p, "General", "MaxArmorCapacity", 10), 4, 100);
+    c.openKey               = common::IniReadInt(p,  sec, "OpenKey",               VK_F7);
+    c.allowArmorInFoodShops = common::IniReadBool(p, sec, "AllowArmorInFoodShops", false);
+    c.enableLog             = common::IniReadBool(p, "General", "EnableLog",       true);
+    c.fatGainMultiplier     = std::clamp<float>(common::IniReadFloat(p, sec, "FatGainMultiplier", 1.0f), 0.0f, 5.0f);
+    c.maxFoodCapacity       = std::clamp<int>(common::IniReadInt(p, sec, "MaxFoodCapacity",  20), 5, 200);
+    c.maxArmorCapacity      = std::clamp<int>(common::IniReadInt(p, sec, "MaxArmorCapacity", 10), 4, 100);
 
     for (int i = 0; i < FOOD_COUNT; ++i) {
-        c.foodWeight[i] = std::clamp<int>(common::IniReadInt(p, "FoodWeights", kFoodDefs[i].key, kFoodDefs[i].defaultWeight), 1, c.maxFoodCapacity);
-        c.foodPrice[i]  = std::max<int>(1, common::IniReadInt(p, "FoodPrices", kFoodDefs[i].key, kFoodDefs[i].defaultPrice));
+        c.foodWeight[i] = std::clamp<int>(common::IniReadInt(p, fwSec, kFoodDefs[i].key, kFoodDefs[i].defaultWeight), 1, c.maxFoodCapacity);
+        c.foodPrice[i]  = std::max<int>(1, common::IniReadInt(p, fpSec, kFoodDefs[i].key, kFoodDefs[i].defaultPrice));
     }
     for (int i = 0; i < ARMOR_COUNT; ++i) {
-        c.armorWeight[i] = std::clamp<int>(common::IniReadInt(p, "ArmorWeights", kArmorDefs[i].key, kArmorDefs[i].defaultWeight), 1, c.maxArmorCapacity);
-        c.armorPrice[i]  = std::max<int>(50, common::IniReadInt(p, "ArmorPrices", kArmorDefs[i].key, kArmorDefs[i].defaultPrice));
+        c.armorWeight[i] = std::clamp<int>(common::IniReadInt(p, awSec, kArmorDefs[i].key, kArmorDefs[i].defaultWeight), 1, c.maxArmorCapacity);
+        c.armorPrice[i]  = std::max<int>(50, common::IniReadInt(p, apSec, kArmorDefs[i].key, kArmorDefs[i].defaultPrice));
     }
 }
 

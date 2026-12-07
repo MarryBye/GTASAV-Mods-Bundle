@@ -1,5 +1,7 @@
 #include "menu_ui.hpp"
 #include "controls_studio.hpp"
+#include "mod_configurator.hpp"
+#include "vector_pause_map.hpp"
 #include "menu_config.hpp"
 #include "menu_sdk.hpp"
 #include "ui_kit.hpp"
@@ -33,7 +35,6 @@ struct TopTabDef {
 };
 
 std::vector<TopTabDef> BuildActiveTabs(bool inGame) {
-    const bool hasMods = integrations::modloader::IsLoaded();
     std::vector<TopTabDef> tabs;
     if (inGame) {
         tabs.push_back({41, "Пауза",      "Pause"});
@@ -41,9 +42,7 @@ std::vector<TopTabDef> BuildActiveTabs(bool inGame) {
         tabs.push_back({1,  "Игра",       "Game"});
         tabs.push_back({0,  "Статистика", "Stats"});
         tabs.push_back({2,  "Сводка",     "Brief"});
-        if (hasMods) {
-            tabs.push_back({kPageMods, "Моды", "Mods"});
-        }
+        tabs.push_back({kPageMods, "Моды", "Mods"});
         tabs.push_back({33, "Настройки",  "Options"});
         tabs.push_back({35, "Выход",      "Quit"});
         return tabs;
@@ -54,9 +53,7 @@ std::vector<TopTabDef> BuildActiveTabs(bool inGame) {
     if (integrations::sacoop::IsLoaded()) {
         tabs.push_back({kPageMultiplayer, "Мультиплеер", "Multiplayer"});
     }
-    if (hasMods) {
-        tabs.push_back({kPageMods, "Моды", "Mods"});
-    }
+    tabs.push_back({kPageMods, "Моды", "Mods"});
     tabs.push_back({33, "Настройки",    "Options"});
     tabs.push_back({35, "Выход",        "Quit"});
     return tabs;
@@ -120,7 +117,7 @@ int GetActiveTopTabIndex(bool inGame, int8_t effectivePage) {
         return 0;
     };
 
-    if (effectivePage == kPageMods && integrations::modloader::IsLoaded()) {
+    if (effectivePage == kPageMods) {
         return findTab(kPageMods);
     }
 
@@ -154,8 +151,7 @@ int GetActiveTopTabIndex(bool inGame, int8_t effectivePage) {
 std::string GetPageBreadcrumb(bool inGame, int8_t effectivePage, uint8_t* mm) {
     const std::string sep = " / ";
     if (effectivePage == kPageMods) {
-        return (inGame ? ui::Loc("ПАУЗА", "PAUSE") : ui::Loc("ГЛАВНОЕ МЕНЮ", "MAIN MENU")) +
-               sep + ui::Loc("МОДЫ", "MODS");
+        return mod_cfg::GetBreadcrumb(inGame);
     }
     if (effectivePage == kPageTheme) {
         return ui::Loc("НАСТРОЙКИ", "OPTIONS") + sep + ui::Loc("ТЕМА И ИНТЕРФЕЙС", "THEME & UI");
@@ -189,7 +185,7 @@ std::string NormalizeMenuLabelCase(const std::string& utf8);
 
 std::string GetPageHeaderTitle(int8_t effectivePage, uint8_t* mm = nullptr) {
     if (effectivePage == kPageMods) {
-        return NormalizeMenuLabelCase(ui::Loc("МЕНЕДЖЕР МОДОВ", "MODLOADER MANAGER"));
+        return NormalizeMenuLabelCase(ui::Loc("МЕНЕДЖЕР МОДОВ", "MOD MANAGER"));
     }
     if (effectivePage == kPageTheme) {
         return NormalizeMenuLabelCase(ui::Loc("ТЕМА И ИНТЕРФЕЙС", "THEME & UI"));
@@ -744,6 +740,52 @@ enum class MpRowId : int {
     Count
 };
 
+bool IsGameOptionsPage(int8_t page) {
+    return page == 3 || page == 4 || page == 26 || page == 27 || page == 28 || page == 39 || page == 40;
+}
+
+enum class PendingExitAction : uint8_t {
+    None = 0,
+    ActivateTab,
+    ExitThemeToOptions,
+    NativeBack,
+    NavigatePage
+};
+
+struct GameOptionsSnapshot {
+    bool        valid          = false;
+    uint8_t     sfxVol         = 0;
+    uint8_t     radioVol       = 0;
+    uint8_t     radioEq        = 0;
+    uint8_t     radioAuto      = 0;
+    uint8_t     radioStation   = 0;
+    int8_t      radioMode      = 0;
+    uint8_t     radioAutoScan  = 0;
+    int32_t     brightness     = 0;
+    float       drawDist       = 1.0f;
+    uint8_t     showLegend     = 0;
+    int32_t     radarMode      = 0;
+    uint8_t     hudOn          = 1;
+    uint8_t     showSubtitles  = 0;
+    uint8_t     frameLimiter   = 0;
+    uint8_t     widescreen     = 0;
+    uint8_t     mipMapping     = 0;
+    int32_t     prefsAA        = 1;
+    int32_t     prefsVideoMode = 0;
+    uint8_t     savePhotos     = 0;
+    int8_t      prefsLang      = 0;
+    float       mouseSens      = 0.0025f;
+    bool        invertMouseY   = false;
+    bool        steerWithMouse = false;
+    bool        flyWithMouse   = false;
+    uint8_t     controlMethod  = 0;
+    uint8_t     joypadFlags[6] = {};
+    uint8_t     glyphOverride  = 0;
+    std::string uiFontId;
+    std::string modLangCode;
+    std::string activeGxt;
+};
+
 struct MenuRuntimeState {
     bool     wasMenuActive    = false;
     bool     coopInitDone     = false;
@@ -773,14 +815,6 @@ struct MenuRuntimeState {
     std::string mpStatusMsg;
     bool     mpStatusIsError  = false;
 
-    // Virtual ModLoader manager state
-    int      modsSelected     = 0;
-    int      modsScroll       = 0;
-    bool     modsLoaded       = false;
-    integrations::modloader::ConfigSnapshot modsCfg{};
-    std::vector<integrations::modloader::ModFolderItem> modsList;
-    std::string modsStatusMsg;
-
     // Inline text-input modal for SA-COOP nickname / host / port / password
     bool        textEditActive = false;
     MpRowId     textEditField  = MpRowId::PlayerName;
@@ -788,6 +822,18 @@ struct MenuRuntimeState {
     int         textEditMaxLen = 24;
     bool        textEditNumeric = false;
     bool        prevKeyState[256] = {};
+
+    // Pending-changes snapshots & unified Save/Discard confirmation modal
+    GameOptionsSnapshot optSnap{};
+    bool                themeSnapValid    = false;
+    modbus::UiThemeState themeSnap{};
+    bool                rawCtrlSnapValid  = false;
+    uint8_t             rawCtrlSnap[59 * 32]{};
+    bool                confirmActive     = false;
+    int                 confirmSel        = 0; // 0 = Yes (Save), 1 = No (Discard)
+    int                 confirmHov        = -1;
+    PendingExitAction   confirmAction     = PendingExitAction::None;
+    int                 confirmTargetInt  = 0;
 
     bool     draggingSlider   = false;
     int      dragRawItem      = -1;
@@ -807,6 +853,8 @@ struct MenuRuntimeState {
     bool     prevRight        = false;
     bool     prevQ            = false;
     bool     prevE            = false;
+    bool     prevF5           = false;
+    bool     prevR            = false;
     bool     prevPgUp         = false;
     bool     prevPgDn         = false;
     uint32_t holdDirStartMs   = 0;
@@ -816,6 +864,261 @@ struct MenuRuntimeState {
 };
 
 MenuRuntimeState g_st{};
+
+void CaptureThemeSnapshot() {
+    if (auto* bus = modbus::GetBus()) {
+        g_st.themeSnap      = bus->theme;
+        g_st.themeSnapValid = true;
+    }
+}
+
+bool IsThemeDirty() {
+    if (!g_st.themeSnapValid) return false;
+    const auto* bus = modbus::GetBus();
+    if (!bus) return false;
+    const auto& a = bus->theme;
+    const auto& b = g_st.themeSnap;
+    return a.presetId != b.presetId || a.hudStyle != b.hudStyle || a.decorationId != b.decorationId ||
+           a.radarShape != b.radarShape || a.vitalsLayout != b.vitalsLayout ||
+           a.showBorders != b.showBorders || a.borderWidthIdx != b.borderWidthIdx ||
+           a.headerGradient != b.headerGradient || a.glassStyle != b.glassStyle ||
+           a.roundingIdx != b.roundingIdx || a.opacityPct != b.opacityPct ||
+           a.headerColorIdx != b.headerColorIdx || a.bgColorIdx != b.bgColorIdx ||
+           a.accentColorIdx != b.accentColorIdx || a.textColorIdx != b.textColorIdx ||
+           a.greenColorIdx != b.greenColorIdx || a.yellowColorIdx != b.yellowColorIdx ||
+           a.redColorIdx != b.redColorIdx || a.blueColorIdx != b.blueColorIdx;
+}
+
+void SaveThemeChanges() {
+    auto* bus = modbus::GetBus();
+    auto* api = modbus::GetImGui();
+    if (bus && api && api->setThemeField) {
+        api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HudStyle), bus->theme.hudStyle ? 1 : 0, true);
+        ui::SyncFromSharedBus();
+    }
+    CaptureThemeSnapshot();
+}
+
+void DiscardThemeChanges() {
+    if (!g_st.themeSnapValid) return;
+    auto* bus = modbus::GetBus();
+    auto* api = modbus::GetImGui();
+    if (bus && api && api->setThemeField) {
+        bus->theme = g_st.themeSnap;
+        api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HudStyle), g_st.themeSnap.hudStyle ? 1 : 0, false);
+        ui::SyncFromSharedBus();
+    }
+}
+
+void CaptureGameOptionsSnapshot(uint8_t* mm) {
+    if (!mm) return;
+    auto& s = g_st.optSnap;
+    s.sfxVol         = sdk::SfxVolume(mm);
+    s.radioVol       = sdk::RadioVolume(mm);
+    s.radioEq        = sdk::RadioEq(mm);
+    s.radioAuto      = sdk::RadioAutoSelect(mm);
+    s.radioStation   = sdk::RadioStation(mm);
+    s.radioMode      = sdk::RadioMode(mm);
+    s.radioAutoScan  = sdk::RadioAutoScan(mm);
+    s.brightness     = sdk::Brightness(mm);
+    s.drawDist       = sdk::DrawDistance(mm);
+    s.showLegend     = sdk::ShowLegend(mm);
+    s.radarMode      = sdk::RadarMode(mm);
+    s.hudOn          = sdk::HudOn(mm);
+    s.showSubtitles  = sdk::ShowSubtitles(mm);
+    s.frameLimiter   = sdk::FrameLimiter(mm);
+    s.widescreen     = sdk::Widescreen(mm);
+    s.mipMapping     = sdk::MipMapping(mm);
+    s.prefsAA        = sdk::PrefsAntialiasing(mm);
+    s.prefsVideoMode = sdk::PrefsVideoMode(mm);
+    s.savePhotos     = sdk::SavePhotos(mm);
+    s.prefsLang      = sdk::Language(mm);
+    s.mouseSens      = sdk::MouseSens();
+    s.invertMouseY   = sdk::InvertMouseY();
+    s.steerWithMouse = sdk::SteerWithMouse();
+    s.flyWithMouse   = sdk::FlyWithMouse();
+    s.controlMethod  = sdk::ControlMethod(mm);
+    for (int i = 0; i < 6; ++i) s.joypadFlags[i] = sdk::JoypadFlag(mm, i);
+    const auto* bus = modbus::GetBus();
+    s.glyphOverride  = bus ? bus->glyphOverride : 0u;
+    auto* api = modbus::GetImGui();
+    s.uiFontId    = (api && api->getActiveFontId && api->getActiveFontId()) ? api->getActiveFontId() : "";
+    s.modLangCode = (api && api->getConfiguredLanguageCode && api->getConfiguredLanguageCode()) ? api->getConfiguredLanguageCode() : "";
+    s.activeGxt   = (api && api->getActiveGameGxt && api->getActiveGameGxt()) ? api->getActiveGameGxt() : "";
+    s.valid       = true;
+}
+
+bool IsGameOptionsDirty(uint8_t* mm) {
+    if (!mm || !g_st.optSnap.valid) return false;
+    const auto& s = g_st.optSnap;
+    if (sdk::SfxVolume(mm) != s.sfxVol || sdk::RadioVolume(mm) != s.radioVol ||
+        sdk::RadioEq(mm) != s.radioEq || sdk::RadioAutoSelect(mm) != s.radioAuto ||
+        sdk::RadioStation(mm) != s.radioStation || sdk::RadioMode(mm) != s.radioMode ||
+        sdk::RadioAutoScan(mm) != s.radioAutoScan || sdk::Brightness(mm) != s.brightness ||
+        std::fabs(sdk::DrawDistance(mm) - s.drawDist) > 0.001f ||
+        sdk::ShowLegend(mm) != s.showLegend || sdk::RadarMode(mm) != s.radarMode ||
+        sdk::HudOn(mm) != s.hudOn || sdk::ShowSubtitles(mm) != s.showSubtitles ||
+        sdk::FrameLimiter(mm) != s.frameLimiter || sdk::Widescreen(mm) != s.widescreen ||
+        sdk::MipMapping(mm) != s.mipMapping || sdk::PrefsAntialiasing(mm) != s.prefsAA ||
+        sdk::PrefsVideoMode(mm) != s.prefsVideoMode || sdk::SavePhotos(mm) != s.savePhotos ||
+        sdk::Language(mm) != s.prefsLang || std::fabs(sdk::MouseSens() - s.mouseSens) > 0.00001f ||
+        sdk::InvertMouseY() != s.invertMouseY || sdk::SteerWithMouse() != s.steerWithMouse ||
+        sdk::FlyWithMouse() != s.flyWithMouse || sdk::ControlMethod(mm) != s.controlMethod) {
+        return true;
+    }
+    for (int i = 0; i < 6; ++i) {
+        if (sdk::JoypadFlag(mm, i) != s.joypadFlags[i]) return true;
+    }
+    if (const auto* bus = modbus::GetBus(); bus && bus->glyphOverride != s.glyphOverride) return true;
+    if (auto* api = modbus::GetImGui()) {
+        std::string curFont = (api->getActiveFontId && api->getActiveFontId()) ? api->getActiveFontId() : "";
+        std::string curLang = (api->getConfiguredLanguageCode && api->getConfiguredLanguageCode()) ? api->getConfiguredLanguageCode() : "";
+        std::string curGxt  = (api->getActiveGameGxt && api->getActiveGameGxt()) ? api->getActiveGameGxt() : "";
+        if (curFont != s.uiFontId || curLang != s.modLangCode || curGxt != s.activeGxt) return true;
+    }
+    return false;
+}
+
+void SaveGameOptionsChanges(uint8_t* mm) {
+    if (!mm) return;
+    sdk::SaveSettingsNative(mm);
+    if (auto* api = modbus::GetImGui()) {
+        if (const auto* bus = modbus::GetBus(); bus && api->setGlyphOverride) {
+            api->setGlyphOverride(bus->glyphOverride, true);
+        }
+        if (api->getActiveFontId && api->setFontId) {
+            const char* cur = api->getActiveFontId();
+            if (cur && cur[0] && g_st.optSnap.uiFontId != cur) api->setFontId(cur, true);
+        }
+        if (api->getConfiguredLanguageCode && api->setLanguageCode) {
+            const char* cur = api->getConfiguredLanguageCode();
+            if (cur && cur[0] && g_st.optSnap.modLangCode != cur) api->setLanguageCode(cur, true);
+        }
+        if (api->getActiveGameGxt && api->setGameGxt) {
+            const char* cur = api->getActiveGameGxt();
+            if (cur && cur[0] && g_st.optSnap.activeGxt != cur) api->setGameGxt(cur, true);
+        }
+    }
+    CaptureGameOptionsSnapshot(mm);
+}
+
+void DiscardGameOptionsChanges(uint8_t* mm) {
+    if (!mm || !g_st.optSnap.valid) return;
+    const auto& s = g_st.optSnap;
+    sdk::SfxVolume(mm)         = s.sfxVol;
+    sdk::RadioVolume(mm)       = s.radioVol;
+    sdk::RadioEq(mm)           = s.radioEq;
+    sdk::RadioAutoSelect(mm)   = s.radioAuto;
+    sdk::RadioStation(mm)      = s.radioStation;
+    sdk::RadioMode(mm)         = s.radioMode;
+    sdk::RadioAutoScan(mm)     = s.radioAutoScan;
+    sdk::Brightness(mm)        = s.brightness;
+    sdk::DrawDistance(mm)      = s.drawDist;
+    sdk::ShowLegend(mm)        = s.showLegend;
+    sdk::RadarMode(mm)         = s.radarMode;
+    sdk::HudOn(mm)             = s.hudOn;
+    sdk::ShowSubtitles(mm)     = s.showSubtitles;
+    sdk::FrameLimiter(mm)      = s.frameLimiter;
+    sdk::Widescreen(mm)        = s.widescreen;
+    sdk::MipMapping(mm)        = s.mipMapping;
+    sdk::PrefsAntialiasing(mm) = s.prefsAA;
+    sdk::PrefsVideoMode(mm)    = s.prefsVideoMode;
+    sdk::SavePhotos(mm)        = s.savePhotos;
+    sdk::Language(mm)          = s.prefsLang;
+    sdk::MouseSens()           = s.mouseSens;
+    sdk::InvertMouseY()        = s.invertMouseY;
+    sdk::SteerWithMouse()      = s.steerWithMouse;
+    sdk::FlyWithMouse()        = s.flyWithMouse;
+    sdk::ControlMethod(mm)     = s.controlMethod;
+    for (int i = 0; i < 6; ++i) sdk::JoypadFlag(mm, i) = s.joypadFlags[i];
+
+    if (auto* api = modbus::GetImGui()) {
+        if (const auto* bus = modbus::GetBus(); bus && api->setGlyphOverride && bus->glyphOverride != s.glyphOverride) {
+            api->setGlyphOverride(s.glyphOverride, true);
+        }
+        if (api->getActiveFontId && api->setFontId && !s.uiFontId.empty()) {
+            const char* cur = api->getActiveFontId();
+            if (!cur || s.uiFontId != cur) api->setFontId(s.uiFontId.c_str(), true);
+        }
+        if (api->getConfiguredLanguageCode && api->setLanguageCode && !s.modLangCode.empty()) {
+            const char* cur = api->getConfiguredLanguageCode();
+            if (!cur || s.modLangCode != cur) api->setLanguageCode(s.modLangCode.c_str(), true);
+        }
+        if (api->getActiveGameGxt && api->setGameGxt && !s.activeGxt.empty()) {
+            const char* cur = api->getActiveGameGxt();
+            if (!cur || s.activeGxt != cur) api->setGameGxt(s.activeGxt.c_str(), true);
+        }
+    }
+    sdk::SaveSettingsNative(mm);
+    ui::SyncFromSharedBus();
+}
+
+void CaptureRawControlsSnapshot() {
+    std::memcpy(g_st.rawCtrlSnap, reinterpret_cast<const void*>(0x00B70198u + 0xB74u), sizeof(g_st.rawCtrlSnap));
+    g_st.rawCtrlSnapValid = true;
+}
+
+bool IsRawControlsDirty() {
+    if (!g_st.rawCtrlSnapValid) return false;
+    return std::memcmp(g_st.rawCtrlSnap, reinterpret_cast<const void*>(0x00B70198u + 0xB74u), sizeof(g_st.rawCtrlSnap)) != 0;
+}
+
+void SaveRawControlsChanges(uint8_t* mm) {
+    sdk::SaveSettingsNative(mm);
+    CaptureRawControlsSnapshot();
+}
+
+void DiscardRawControlsChanges(uint8_t* mm) {
+    if (!g_st.rawCtrlSnapValid) return;
+    std::memcpy(reinterpret_cast<void*>(0x00B70198u + 0xB74u), g_st.rawCtrlSnap, sizeof(g_st.rawCtrlSnap));
+    sdk::SaveSettingsNative(mm);
+}
+
+bool IsCurrentPageDirty(uint8_t* mm, int8_t page) {
+    if (page == kPageMods)  return mod_cfg::HasPendingChanges();
+    if (page == kPageTheme) return IsThemeDirty();
+    if (page == 36 && modbus::GetInput()) return controls_studio::HasPendingChanges();
+    if (page == 38) return IsRawControlsDirty();
+    if (IsGameOptionsPage(page)) return IsGameOptionsDirty(mm);
+    return false;
+}
+
+void SaveCurrentPageChanges(uint8_t* mm, int8_t page) {
+    if (page == kPageMods)                mod_cfg::SavePendingChanges();
+    else if (page == kPageTheme)          SaveThemeChanges();
+    else if (page == 36 && modbus::GetInput()) controls_studio::SavePendingChanges(mm);
+    else if (page == 38)                  SaveRawControlsChanges(mm);
+    else if (IsGameOptionsPage(page))     SaveGameOptionsChanges(mm);
+}
+
+void DiscardCurrentPageChanges(uint8_t* mm, int8_t page) {
+    if (page == kPageMods)                mod_cfg::DiscardPendingChanges();
+    else if (page == kPageTheme)          DiscardThemeChanges();
+    else if (page == 36 && modbus::GetInput()) controls_studio::DiscardPendingChanges(mm);
+    else if (page == 38)                  DiscardRawControlsChanges(mm);
+    else if (IsGameOptionsPage(page))     DiscardGameOptionsChanges(mm);
+}
+
+ui::MenuConfirmModal BuildUnsavedConfirmModal() {
+    ui::MenuConfirmModal modal;
+    modal.SetTitle(ui::Loc("СОХРАНИТЬ ИЗМЕНЕНИЯ?", "SAVE CHANGES?"))
+         .SetPrompt(ui::Loc("Сохранить измененные настройки перед выходом?",
+                            "Save modified settings before leaving?"))
+         .AddButton(ui::Loc("Да", "Yes"), false)
+         .AddButton(ui::Loc("Нет", "No"), true)
+         .SetSelection(g_st.confirmSel, g_st.confirmHov)
+         .SetDimBackdrop(true)
+         .SetLayer(modbus::UiLayer::HintBar);
+    return modal;
+}
+
+void OpenUnsavedConfirmModal(PendingExitAction action, int targetInt = 0) {
+    g_st.confirmActive    = true;
+    g_st.confirmSel       = 0;
+    g_st.confirmHov       = -1;
+    g_st.confirmAction    = action;
+    g_st.confirmTargetInt = targetInt;
+}
 
 void EnsureCoopHookedOnce() {
     if (g_st.coopInitDone) return;
@@ -851,7 +1154,7 @@ int8_t SanitizeAndGetEffectivePage(uint8_t* mm) {
                 sdk::CurrentPage(mm) = 1;
             }
         }
-        if (g_st.inModsTab && integrations::modloader::IsLoaded()) {
+        if (g_st.inModsTab) {
             return kPageMods;
         }
         if (g_st.inThemePage) {
@@ -867,7 +1170,7 @@ int8_t SanitizeAndGetEffectivePage(uint8_t* mm) {
         sdk::SelectedItem(mm) = 0;
         p = 34;
     }
-    if (g_st.inModsTab && integrations::modloader::IsLoaded()) {
+    if (g_st.inModsTab) {
         return kPageMods;
     }
     if (g_st.inThemePage) {
@@ -923,179 +1226,6 @@ bool IsSaCoopOverlayBlockingInput() {
         }
     }
     return false;
-}
-
-// ============================================================================
-// Virtual Page: MODLOADER MANAGER (Main Menu + Pause Menu!)
-// ============================================================================
-constexpr int kModsFixedRows = 4; // 0=AutoRefresh, 1=EnableLog, 2=ImmediateFlush, 3=Rescan
-
-void EnsureModsLoaded(bool forceReload = false) {
-    if (!g_st.modsLoaded || forceReload) {
-        g_st.modsList   = integrations::modloader::ListInstalledMods(&g_st.modsCfg);
-        g_st.modsLoaded = true;
-    }
-}
-
-std::vector<ui::MenuOptionItem> BuildModsItems() {
-    EnsureModsLoaded();
-    const auto& th = ui::Theme();
-    std::vector<ui::MenuOptionItem> out;
-    out.reserve(static_cast<size_t>(kModsFixedRows) + g_st.modsList.size());
-
-    auto addRow = [&](const std::string& lbl, const std::string& val, sa::CRGBA col) {
-        ui::MenuOptionItem it{};
-        it.labelGame  = lbl;
-        it.valueGame  = val;
-        it.valueColor = col;
-        it.enabled    = true;
-        out.push_back(std::move(it));
-    };
-
-    sa::CRGBA c{};
-    std::string v;
-    v = FormatBoolValue(g_st.modsCfg.autoRefresh, c);    addRow(ui::Loc("Автообновление модов", "Auto-Refresh Mods"), v, c);
-    v = FormatBoolValue(g_st.modsCfg.enableLog, c);      addRow(ui::Loc("Ведение журнала", "Enable Logging"), v, c);
-    v = FormatBoolValue(g_st.modsCfg.immediateFlush, c); addRow(ui::Loc("Мгновенная запись", "Immediate Log Flush"), v, c);
-    addRow(ui::Loc("Обновить список папок", "Rescan Mod Folders"), ui::Loc("ОБНОВИТЬ", "RESCAN"), th.textSelected);
-
-    for (const auto& m : g_st.modsList) {
-        std::string val;
-        sa::CRGBA vCol = th.textSuccess;
-        if (!m.enabled) {
-            val  = ui::Loc("ВЫКЛ", "OFF");
-            vCol = th.textDanger;
-        } else if (m.priority != 50) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), "%s  %d", ui::Loc("ВКЛ", "ON").c_str(), m.priority);
-            val  = buf;
-            vCol = th.textSuccess;
-        } else {
-            val  = ui::Loc("ВКЛ", "ON");
-            vCol = th.textSuccess;
-        }
-        addRow(m.name, val, vCol);
-    }
-    return out;
-}
-
-void PopulateModsRightCard(int selIdx, ui::MenuInfoCard& card) {
-    EnsureModsLoaded();
-    const auto& th = ui::Theme();
-    int activeCount = 0;
-    for (const auto& m : g_st.modsList) {
-        if (m.enabled) ++activeCount;
-    }
-
-    if (selIdx < kModsFixedRows) {
-        card.SetHeader(ui::Loc("MODLOADER", "MODLOADER"), g_st.modsCfg.activeProfile);
-        if (selIdx == 0) {
-            card.SetDescription(ui::Loc("Автоматически применять изменения в папке modloader и modloader.ini без перезапуска игры.",
-                                        "Automatically apply changes in modloader folder and modloader.ini without restarting."));
-        } else if (selIdx == 1) {
-            card.SetDescription(ui::Loc("Записывать журнал загрузки модов в файл modloader.log.",
-                                        "Record mod loading activity into modloader.log."));
-        } else if (selIdx == 2) {
-            card.SetDescription(ui::Loc("Сразу сбрасывать записи журнала на диск при каждом событии.",
-                                        "Flush every log line immediately to disk."));
-        } else {
-            card.SetDescription(ui::Loc("Перечитать папки внутри modloader и обновить статусы модов из modloader.ini.",
-                                        "Rescan folders inside modloader and reload states from modloader.ini."));
-        }
-        char cntBuf[32];
-        std::snprintf(cntBuf, sizeof(cntBuf), "%d / %d", activeCount, static_cast<int>(g_st.modsList.size()));
-        card.AddRow(ui::Loc("Активные моды", "Active Mods"), cntBuf, th.textSuccess);
-        card.AddRow(ui::Loc("Профиль", "Profile"), g_st.modsCfg.activeProfile, th.textSelected);
-        card.AddRow(ui::Loc("Лимит приоритета", "Priority Limit"), std::to_string(g_st.modsCfg.priorityLimit), th.textNormal);
-        card.AddRow(ui::Loc("Макс. размер журнала", "Max Log Size"),
-                    integrations::modloader::FormatBytesShort(g_st.modsCfg.maxLogSize), th.textNormal);
-        if (!g_st.modsStatusMsg.empty()) {
-            card.AddRow(ui::Loc("Статус", "Status"), g_st.modsStatusMsg, th.textSuccess);
-        }
-        card.SetFooterNote(ui::Loc("ЛКМ/Enter - изменить параметр", "LMB/Enter - toggle option"));
-        return;
-    }
-
-    const int modIdx = selIdx - kModsFixedRows;
-    if (modIdx >= 0 && modIdx < static_cast<int>(g_st.modsList.size())) {
-        const auto& mod = g_st.modsList[modIdx];
-        card.SetHeader(mod.name, mod.enabled ? ui::Loc("ВКЛ", "ON") : ui::Loc("ВЫКЛ", "OFF"));
-        card.SetDescription(ui::Loc("Включайте или отключайте модификацию и настраивайте приоритет загрузки. Более высокий приоритет перекрывает файлы других модов.",
-                                    "Toggle this modification on or off and adjust its load priority. Higher priority overrides files from lower priority mods."));
-        card.AddRow(ui::Loc("Статус", "Status"),
-                    mod.enabled ? ui::Loc("ВКЛ", "ON") : ui::Loc("ВЫКЛ", "OFF"),
-                    mod.enabled ? th.textSuccess : th.textDanger);
-        card.AddRow(ui::Loc("Приоритет", "Priority"), std::to_string(mod.priority),
-                    mod.priority != 50 ? th.textSelected : th.textNormal);
-        card.AddRow(ui::Loc("Элементов в папке", "Folder Items"), std::to_string(mod.itemCount), th.textNormal);
-        card.AddRow(ui::Loc("Профиль", "Profile"), g_st.modsCfg.activeProfile, th.textCol);
-        if (!g_st.modsStatusMsg.empty()) {
-            card.AddRow(ui::Loc("Статус", "Status"), g_st.modsStatusMsg, th.textSuccess);
-        }
-        card.SetFooterNote(ui::Loc("ЛКМ/Enter - вкл/выкл   A/D - приоритет",
-                                   "LMB/Enter - toggle   A/D - priority"));
-    }
-}
-
-void AdjustModsRow(int idx, int dir, bool activate) {
-    EnsureModsLoaded();
-    if (idx == 0) {
-        bool nv = !g_st.modsCfg.autoRefresh;
-        if (integrations::modloader::SetConfigBool("AutoRefresh", nv)) {
-            g_st.modsCfg.autoRefresh = nv;
-            g_st.modsStatusMsg = ui::Loc("Сохранено в config.ini", "Saved to config.ini");
-            sa::PlayFrontendSound(sa::SFX_SELECT);
-        }
-        return;
-    }
-    if (idx == 1) {
-        bool nv = !g_st.modsCfg.enableLog;
-        if (integrations::modloader::SetConfigBool("EnableLog", nv)) {
-            g_st.modsCfg.enableLog = nv;
-            g_st.modsStatusMsg = ui::Loc("Сохранено в config.ini", "Saved to config.ini");
-            sa::PlayFrontendSound(sa::SFX_SELECT);
-        }
-        return;
-    }
-    if (idx == 2) {
-        bool nv = !g_st.modsCfg.immediateFlush;
-        if (integrations::modloader::SetConfigBool("ImmediateFlushLog", nv)) {
-            g_st.modsCfg.immediateFlush = nv;
-            g_st.modsStatusMsg = ui::Loc("Сохранено в config.ini", "Saved to config.ini");
-            sa::PlayFrontendSound(sa::SFX_SELECT);
-        }
-        return;
-    }
-    if (idx == 3) {
-        if (activate) {
-            EnsureModsLoaded(true);
-            g_st.modsStatusMsg = ui::Loc("Список обновлен", "List refreshed");
-            sa::PlayFrontendSound(sa::SFX_SELECT);
-        }
-        return;
-    }
-
-    const int modIdx = idx - kModsFixedRows;
-    if (modIdx < 0 || modIdx >= static_cast<int>(g_st.modsList.size())) return;
-    auto& mod = g_st.modsList[modIdx];
-
-    if (activate) {
-        bool nv = !mod.enabled;
-        if (integrations::modloader::SetModEnabled(mod.name, nv)) {
-            mod.enabled = nv;
-            g_st.modsStatusMsg = nv ? ui::Loc("Мод включен", "Mod enabled")
-                                    : ui::Loc("Мод отключен", "Mod disabled");
-            sa::PlayFrontendSound(sa::SFX_SELECT);
-        }
-    } else if (dir != 0) {
-        int maxP = std::max(100, g_st.modsCfg.priorityLimit);
-        int np   = std::clamp(mod.priority + dir, 0, maxP);
-        if (np != mod.priority && integrations::modloader::SetModPriority(mod.name, np)) {
-            mod.priority = np;
-            g_st.modsStatusMsg = ui::Loc("Приоритет сохранен", "Priority saved");
-            sa::PlayFrontendSound(sa::SFX_SCROLL);
-        }
-    }
 }
 
 // ============================================================================
@@ -1185,72 +1315,72 @@ void AdjustThemeRow(int rowIdx, int dir, bool isActivate) {
             const int cnt = static_cast<int>(modbus::ThemePreset::PresetCount);
             int cur = (bt.presetId < cnt) ? static_cast<int>(bt.presetId) : 0;
             int nxt = (cur + step + cnt) % cnt;
-            api->applyThemePreset(static_cast<uint8_t>(nxt), true);
+            api->applyThemePreset(static_cast<uint8_t>(nxt), false);
             break;
         }
         case ThemeRow::HudStyle:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HudStyle), bt.hudStyle ? 0 : 1, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HudStyle), bt.hudStyle ? 0 : 1, false);
             break;
         case ThemeRow::Decoration:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::Decoration), static_cast<int>(bt.decorationId) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::Decoration), static_cast<int>(bt.decorationId) + step, false);
             break;
         case ThemeRow::RadarShape:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::RadarShape), bt.radarShape ? 0 : 1, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::RadarShape), bt.radarShape ? 0 : 1, false);
             break;
         case ThemeRow::VitalsLayout:
             if (!bt.hudStyle) {
-                api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::VitalsLayout), bt.vitalsLayout ? 0 : 1, true);
+                api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::VitalsLayout), bt.vitalsLayout ? 0 : 1, false);
             }
             break;
         case ThemeRow::ShowBorders:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::ShowBorders), bt.showBorders ? 0 : 1, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::ShowBorders), bt.showBorders ? 0 : 1, false);
             break;
         case ThemeRow::BorderWidth:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::BorderWidth), static_cast<int>(bt.borderWidthIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::BorderWidth), static_cast<int>(bt.borderWidthIdx) + step, false);
             break;
         case ThemeRow::HeaderGradient:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HeaderGradient), static_cast<int>(bt.headerGradient) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HeaderGradient), static_cast<int>(bt.headerGradient) + step, false);
             break;
         case ThemeRow::GlassStyle:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::GlassStyle), static_cast<int>(bt.glassStyle) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::GlassStyle), static_cast<int>(bt.glassStyle) + step, false);
             break;
         case ThemeRow::Rounding:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::Rounding), static_cast<int>(bt.roundingIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::Rounding), static_cast<int>(bt.roundingIdx) + step, false);
             break;
         case ThemeRow::Opacity: {
             int nv = static_cast<int>(bt.opacityPct) + step * 5;
             if (isActivate && nv > 100) nv = 60;
             nv = std::clamp(nv, 55, 100);
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::OpacityPct), nv, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::OpacityPct), nv, false);
             break;
         }
         case ThemeRow::HeaderColor:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HeaderColor), static_cast<int>(bt.headerColorIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::HeaderColor), static_cast<int>(bt.headerColorIdx) + step, false);
             break;
         case ThemeRow::BgColor:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::BgColor), static_cast<int>(bt.bgColorIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::BgColor), static_cast<int>(bt.bgColorIdx) + step, false);
             break;
         case ThemeRow::AccentColor:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::AccentColor), static_cast<int>(bt.accentColorIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::AccentColor), static_cast<int>(bt.accentColorIdx) + step, false);
             break;
         case ThemeRow::TextColor:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::TextColor), static_cast<int>(bt.textColorIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::TextColor), static_cast<int>(bt.textColorIdx) + step, false);
             break;
         case ThemeRow::GreenColor:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::GreenColor), static_cast<int>(bt.greenColorIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::GreenColor), static_cast<int>(bt.greenColorIdx) + step, false);
             break;
         case ThemeRow::YellowColor:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::YellowColor), static_cast<int>(bt.yellowColorIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::YellowColor), static_cast<int>(bt.yellowColorIdx) + step, false);
             break;
         case ThemeRow::RedColor:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::RedColor), static_cast<int>(bt.redColorIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::RedColor), static_cast<int>(bt.redColorIdx) + step, false);
             break;
         case ThemeRow::BlueColor:
-            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::BlueColor), static_cast<int>(bt.blueColorIdx) + step, true);
+            api->setThemeField(static_cast<uint8_t>(modbus::ThemeField::BlueColor), static_cast<int>(bt.blueColorIdx) + step, false);
             break;
         case ThemeRow::ResetDefault:
             if (isActivate) {
-                api->resetThemeDefaults(true);
+                api->resetThemeDefaults(false);
             }
             break;
         default:
@@ -1305,8 +1435,8 @@ void PopulateThemeRightCard(int selIdx, ui::MenuInfoCard& card) {
     card.AddRow(ui::Loc("Информация (~b~)",    "Info (~b~)"),     ui::Loc("~b~Радио / Навигация",  "~b~Radio / Info"),        th.textInfo);
     card.AddRow(ui::Loc("Обычный текст",       "Body Text"),      ui::Loc("Чистый Unicode шрифт",  "Crisp Unicode Font"),     th.textNormal);
 
-    card.SetFooterNote(ui::Loc("Все изменения сохраняются в GTA5UIKit.ini автоматически",
-                               "All theme changes save automatically to GTA5UIKit.ini"));
+    card.SetFooterNote(ui::Loc("F5 - сохранить   R - сбросить изменения",
+                               "F5 - save   R - discard changes"));
 }
 
 void BuildPageEntries(uint8_t* mm, int8_t page, std::vector<ResolvedEntry>& outEntries, std::string& outStaticPrompt) {
@@ -1558,7 +1688,7 @@ void CycleUiFont(int dir) {
     int nextIdx = (curIdx + (dir >= 0 ? 1 : -1) + cnt) % cnt;
     char nextId[96] = {};
     if (api->getFontInfo(nextIdx, nextId, sizeof(nextId), nullptr, 0)) {
-        api->setFontId(nextId, true);
+        api->setFontId(nextId, false);
         sa::PlayFrontendSound(sa::SFX_SELECT);
     }
 }
@@ -1566,7 +1696,7 @@ void CycleUiFont(int dir) {
 void ActivateGameGxtEntry(const std::string& gxtFile) {
     auto* api = modbus::GetImGui();
     if (!api || !api->setGameGxt || gxtFile.empty()) return;
-    api->setGameGxt(gxtFile.c_str(), true);
+    api->setGameGxt(gxtFile.c_str(), false);
     ui::SyncFromSharedBus();
     sa::PlayFrontendSound(sa::SFX_SELECT);
 }
@@ -1588,7 +1718,7 @@ void CycleModLocalization(int dir) {
     int nextIdx = (curIdx + (dir >= 0 ? 1 : -1) + cnt) % cnt;
     char nextCode[32] = {};
     if (api->getLanguageInfo(nextIdx, nextCode, sizeof(nextCode), nullptr, 0)) {
-        api->setLanguageCode(nextCode, true);
+        api->setLanguageCode(nextCode, false);
         ui::SyncFromSharedBus();
         sa::PlayFrontendSound(sa::SFX_SELECT);
     }
@@ -2359,10 +2489,15 @@ void BuildModalDialog(int8_t page, const std::vector<ResolvedEntry>& entries,
     modal.SetSelection(selVisIdx, g_st.hoveredModalBtn);
 }
 
-void ActivateTopTab(uint8_t* mm, int tabIdx) {
+void ActivateTopTabImmediate(uint8_t* mm, int tabIdx) {
     const bool inGame = sdk::IsInGame(mm);
     auto tabs = BuildActiveTabs(inGame);
     if (tabIdx < 0 || tabIdx >= static_cast<int>(tabs.size())) return;
+
+    g_st.optSnap.valid     = false;
+    g_st.themeSnapValid    = false;
+    g_st.rawCtrlSnapValid  = false;
+    controls_studio::ResetOnExit();
 
     const int8_t target = tabs[tabIdx].targetPage;
     if (target == kPageMultiplayer) {
@@ -2379,15 +2514,13 @@ void ActivateTopTab(uint8_t* mm, int tabIdx) {
         return;
     }
     if (target == kPageMods) {
-        if (!integrations::modloader::IsLoaded()) return;
         g_st.inMultiplayerTab = false;
         g_st.inThemePage      = false;
         g_st.textEditActive   = false;
         if (sdk::CurrentPage(mm) == 38) sdk::CancelKeybindCapture(mm);
         if (!g_st.inModsTab) {
-            g_st.inModsTab  = true;
-            g_st.modsLoaded = false;
-            g_st.modsStatusMsg.clear();
+            g_st.inModsTab = true;
+            mod_cfg::ResetToBrowser(true);
             sa::PlayFrontendSound(sa::SFX_SELECT);
         }
         return;
@@ -2405,6 +2538,44 @@ void ActivateTopTab(uint8_t* mm, int tabIdx) {
     }
     sa::PlayFrontendSound(sa::SFX_SELECT);
     sdk::NavigateToPage(mm, target);
+}
+
+void ActivateTopTab(uint8_t* mm, int tabIdx) {
+    const bool inGame = sdk::IsInGame(mm);
+    const int8_t eff  = SanitizeAndGetEffectivePage(mm);
+    const int curIdx  = GetActiveTopTabIndex(inGame, eff);
+    if (tabIdx == curIdx && !mod_cfg::IsInSubView() && eff != kPageTheme && !IsGameOptionsPage(eff) && eff != 36 && eff != 38) {
+        return;
+    }
+    if (IsCurrentPageDirty(mm, eff)) {
+        OpenUnsavedConfirmModal(PendingExitAction::ActivateTab, tabIdx);
+        sa::PlayFrontendSound(sa::SFX_SELECT);
+        return;
+    }
+    ActivateTopTabImmediate(mm, tabIdx);
+}
+
+void ExecutePendingExitAction(uint8_t* mm) {
+    const PendingExitAction act = g_st.confirmAction;
+    const int tgt               = g_st.confirmTargetInt;
+    g_st.confirmActive          = false;
+    g_st.confirmAction          = PendingExitAction::None;
+
+    if (act == PendingExitAction::ActivateTab) {
+        ActivateTopTabImmediate(mm, tgt);
+    } else if (act == PendingExitAction::ExitThemeToOptions) {
+        g_st.inThemePage    = false;
+        g_st.themeSnapValid = false;
+        sdk::NavigateToPage(mm, 33);
+    } else if (act == PendingExitAction::NavigatePage) {
+        g_st.optSnap.valid    = false;
+        g_st.rawCtrlSnapValid = false;
+        sdk::CancelKeybindCapture(mm);
+        sdk::NavigateToPage(mm, static_cast<int8_t>(tgt));
+    } else if (act == PendingExitAction::NativeBack) {
+        g_st.optSnap.valid = false;
+        sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
+    }
 }
 
 void CycleTopTab(uint8_t* mm, int delta) {
@@ -2426,7 +2597,7 @@ void CycleTopTab(uint8_t* mm, int delta) {
 bool ShouldPassThrough(uint8_t* mm) {
     if (!mm || !g_cfg.enableModernMenu) return true;
     if (sdk::LoadingScreenFlag(mm) != 0) return true;
-    if (g_st.inModsTab && integrations::modloader::IsLoaded()) return false;
+    if (g_st.inModsTab) return false;
     if (g_st.inThemePage) return false;
     int8_t page = sdk::CurrentPage(mm);
     // CRITICAL: Pages 13 (LOAD_FIRST_SAVE), 14 (DELETE_FIRST_SAVE), and 18 (SAVE_WRITE)
@@ -2441,6 +2612,7 @@ bool ShouldPassThrough(uint8_t* mm) {
 
 void ResetMenuUiState() {
     g_st = {};
+    mod_cfg::ResetToBrowser(false);
 }
 
 void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
@@ -2468,8 +2640,15 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
 
     // 1. INTERACTIVE MAP PAGE (page == 5, strictly in-game only!)
     if (page == 5 && inGame) {
-        sdk::DrawMapNative(mm);
-        ui::RenderMenuBackdrop(0, true);
+        const auto* bus = modbus::GetBus();
+        const bool useVectorMap = !bus || bus->enableVectorRadar;
+        if (useVectorMap) {
+            ui::RenderMenuBackdrop(g_cfg.backdropOpacity, true);
+            vector_map::RenderMap(m, mx, my);
+        } else {
+            sdk::DrawMapNative(mm);
+            ui::RenderMenuBackdrop(0, true);
+        }
 
         ui::MenuTopBar topBar;
         BuildTopBar(mm, page, true, "", topBar);
@@ -2477,8 +2656,8 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
 
         ui::MenuFooterBar footer;
         footer.SetHints(
-            ui::Loc("ЛКМ - ПЕРЕМЕЩЕНИЕ   ПКМ/T - МЕТКА   КОЛЕСО - МАСШТАБ   L - ЛЕГЕНДА",
-                    "LMB - PAN   RMB/T - WAYPOINT   WHEEL - ZOOM   L - LEGEND"),
+            ui::Loc("ЛКМ - ПЕРЕМЕЩЕНИЕ   ПКМ/T - МЕТКА   КОЛЕСО - МАСШТАБ   C - ЦЕНТР   L - ЛЕГЕНДА",
+                    "LMB - PAN   RMB/T - WAYPOINT   WHEEL - ZOOM   C - CENTER   L - LEGEND"),
             ui::Loc("Q/E - ВКЛАДКИ   BACKSPACE - НАЗАД", "Q/E - TABS   BACKSPACE - BACK"));
         footer.Render();
 
@@ -2540,46 +2719,17 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
         return;
     }
 
-    // 4B. DEDICATED MODLOADER MANAGER TAB (Main Menu + Pause Menu!)
-    if (page == kPageMods && integrations::modloader::IsLoaded()) {
-        auto modItems = BuildModsItems();
-        int count = static_cast<int>(modItems.size());
-        g_st.modsSelected = std::clamp(g_st.modsSelected, 0, std::max(0, count - 1));
-
-        ui::MenuOptionList leftList;
-        leftList.SetBounds(m.frameX, m.contentY, m.leftColW, m.contentH);
-        int maxVis = leftList.GetMaxVisibleRows();
-        if (g_st.modsSelected < g_st.modsScroll) g_st.modsScroll = g_st.modsSelected;
-        if (g_st.modsSelected >= g_st.modsScroll + maxVis) g_st.modsScroll = g_st.modsSelected - maxVis + 1;
-        g_st.modsScroll = std::clamp(g_st.modsScroll, 0, std::max(0, count - maxVis));
-
-        char badge[24];
-        std::snprintf(badge, sizeof(badge), "%d / %d", g_st.modsSelected + 1, count);
-        leftList.SetHeader(GetPageHeaderTitle(kPageMods), badge)
-                .SetSelection(g_st.modsSelected, g_st.hoveredRow)
-                .SetScrollOffset(g_st.modsScroll)
-                .ClearItems();
-        for (const auto& it : modItems) leftList.AddItem(it);
-        leftList.Render();
-
-        ui::MenuInfoCard rightCard;
-        rightCard.SetBounds(m.rightColX, m.contentY, m.rightColW, m.contentH);
-        PopulateModsRightCard(g_st.modsSelected, rightCard);
-        rightCard.Render();
-
-        ui::MenuFooterBar footer;
-        footer.SetHints(
-            ui::Loc("W/S/КОЛЕСО - СПИСОК   ЛКМ/F/ENTER - ВКЛ/ВЫКЛ   A/D - ПРИОРИТЕТ",
-                    "W/S/WHEEL - LIST   LMB/F/ENTER - TOGGLE   A/D - PRIORITY"),
-            ui::Loc("Q/E - ВКЛАДКИ   ПКМ/BACKSPACE - НАЗАД", "Q/E - TABS   RMB/BACKSPACE - BACK"));
-        footer.Render();
-
+    // 4B. DEDICATED MOD MANAGER & UNIVERSAL INI CONFIGURATOR TAB (Main Menu + Pause Menu!)
+    if (page == kPageMods) {
+        mod_cfg::Render(mm, m);
+        if (g_st.confirmActive) BuildUnsavedConfirmModal().Render();
         if (!coopOverlay) ui::RenderMenuCursor(mx, my);
         return;
     }
 
     // 4C. DEDICATED THEME & UI CUSTOMIZATION PAGE (Options -> Theme & UI!)
     if (page == kPageTheme) {
+        if (!g_st.themeSnapValid) CaptureThemeSnapshot();
         auto themeItems = BuildThemeItems();
         int count = static_cast<int>(themeItems.size());
         g_st.themeSelected = std::clamp(g_st.themeSelected, 0, std::max(0, count - 1));
@@ -2605,8 +2755,11 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
         PopulateThemeRightCard(g_st.themeSelected, rightCard);
         rightCard.Render();
 
+        if (g_st.confirmActive) BuildUnsavedConfirmModal().Render();
+
         ui::MenuFooterBar footer;
-        footer.SetHints(
+        footer.SetPendingChanges(IsThemeDirty() && !g_st.confirmActive)
+              .SetHints(
             ui::Loc("W/S/КОЛЕСО - СПИСОК   A/D/ENTER/ЛКМ - ИЗМЕНИТЬ",
                     "W/S/WHEEL - LIST   A/D/ENTER/LMB - CHANGE"),
             ui::Loc("Q/E - ВКЛАДКИ   ПКМ/BACKSPACE - НАЗАД", "Q/E - TABS   RMB/BACKSPACE - BACK"));
@@ -2619,12 +2772,14 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
     // 4B. UNIFIED GTA V + ETS 2 CONTROLS STUDIO (Options -> Controls, page == 36)
     if (page == 36 && modbus::GetInput()) {
         controls_studio::Render(mm, m);
+        if (g_st.confirmActive) BuildUnsavedConfirmModal().Render();
         if (!coopOverlay) ui::RenderMenuCursor(mx, my);
         return;
     }
 
     // 5. MODERNIZED REDEFINE CONTROLS (page == 38)
     if (page == 38) {
+        if (!g_st.rawCtrlSnapValid) CaptureRawControlsSnapshot();
         const bool isVeh     = (sdk::ControlSubMode(mm) != 0);
         const bool isJoy     = (sdk::ControlMethod(mm) != 0);
         const bool capturing = sdk::IsWaitingForKeybind(mm);
@@ -2670,13 +2825,16 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
         PopulateControlsRightCard(mm, rows, sel, rightCard);
         rightCard.Render();
 
+        if (g_st.confirmActive) BuildUnsavedConfirmModal().Render();
+
         ui::MenuFooterBar footer;
         if (capturing) {
             footer.SetHints(
                 ui::Loc("НАЖМИТЕ НОВУЮ КЛАВИШУ ИЛИ КНОПКУ МЫШИ", "PRESS NEW KEY OR MOUSE BUTTON"),
                 ui::Loc("BACKSPACE - ОЧИСТИТЬ   ESC - ОТМЕНА", "BACKSPACE - CLEAR   ESC - CANCEL"));
         } else {
-            footer.SetHints(
+            footer.SetPendingChanges(IsRawControlsDirty() && !g_st.confirmActive)
+                  .SetHints(
                 ui::Loc("ЛКМ/ENTER - ОСНОВНАЯ   SPACE - ДОП.   DEL - СБРОС   TAB - РЕЖИМ",
                         "LMB/ENTER - PRIMARY   SPACE - SECONDARY   DEL - CLEAR   TAB - MODE"),
                 ui::Loc("ПКМ/BACKSPACE - НАЗАД", "RMB/BACKSPACE - BACK"));
@@ -2758,15 +2916,21 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
     }
     leftList.Render();
 
+    if (IsGameOptionsPage(page) && !g_st.optSnap.valid) {
+        CaptureGameOptionsSnapshot(mm);
+    }
+
     ui::MenuInfoCard rightCard;
     rightCard.SetBounds(m.rightColX, m.contentY, m.rightColW, m.contentH);
     PopulateRightInfoCard(mm, page, entries, selVisIdx, rightCard);
     rightCard.Render();
 
+    if (g_st.confirmActive) BuildUnsavedConfirmModal().Render();
+
     // 10. MINIMALIST BOTTOM FOOTER BAR
     ui::MenuFooterBar footer;
     std::string leftHint;
-    if (page == 3 || page == 4 || page == 27 || page == 39 || page == 40 || page == 26 || page >= 44) {
+    if (page == 3 || page == 4 || page == 27 || page == 28 || page == 39 || page == 40 || page == 26 || page >= 44) {
         leftHint = ui::Loc("W/S - СПИСОК   A/D - ИЗМЕНИТЬ   ЛКМ/F/ENTER - ВЫБРАТЬ",
                            "W/S - LIST   A/D - ADJUST   LMB/F/ENTER - SELECT");
     } else {
@@ -2777,7 +2941,8 @@ void RenderModernMenu(uint8_t* mm, FnDrawBackground origDrawBg) {
                                 ? ui::Loc("Q/E - ВКЛАДКИ   ПКМ/BACKSPACE - НАЗАД",
                                           "Q/E - TABS   RMB/BACKSPACE - BACK")
                                 : ui::Loc("ПКМ/BACKSPACE - НАЗАД", "RMB/BACKSPACE - BACK");
-    footer.SetHints(leftHint, rightHint);
+    footer.SetPendingChanges(IsGameOptionsPage(page) && IsGameOptionsDirty(mm) && !g_st.confirmActive)
+          .SetHints(leftHint, rightHint);
     footer.Render();
 
     if (!coopOverlay) ui::RenderMenuCursor(mx, my);
@@ -2821,6 +2986,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     const bool right = keyDown(VK_RIGHT) || keyDown('D');
     const bool keyQ  = keyDown('Q');
     const bool keyE  = keyDown('E');
+    const bool keyF5 = keyDown(VK_F5);
+    const bool keyR  = keyDown('R');
     const bool pgUp  = keyDown(VK_PRIOR);
     const bool pgDn  = keyDown(VK_NEXT);
 
@@ -2830,6 +2997,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     const bool hintPrevTab = imApi && imApi->consumeHintClick(modbus::HINT_PREV_TAB);
     const bool hintNextTab = imApi && imApi->consumeHintClick(modbus::HINT_NEXT_TAB);
     const bool hintDel     = imApi && imApi->consumeHintClick(modbus::HINT_DELETE);
+    const bool hintSave    = (page != kPageMods && page != 36) && imApi && imApi->consumeHintClick(modbus::HINT_SAVE_SETTINGS);
+    const bool hintDiscard = (page != kPageMods && page != 36) && imApi && imApi->consumeHintClick(modbus::HINT_DISCARD_SETTINGS);
 
     // Unified Xbox / PlayStation 4-5 Gamepad input from GTA5UIKit's shared bus
     const auto* gp = modbus::GetGamepad();
@@ -2852,6 +3021,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     const bool justRight = right && !g_st.prevRight;
     const bool justQ     = (keyQ  && !g_st.prevQ)     || hintPrevTab || ((gpJust & BTN_LB) != 0u);
     const bool justE     = (keyE  && !g_st.prevE)     || hintNextTab || ((gpJust & BTN_RB) != 0u);
+    const bool justF5    = (keyF5 && !g_st.prevF5)    || hintSave;
+    const bool justR     = (keyR  && !g_st.prevR)     || hintDiscard;
     const bool justPgUp  = pgUp  && !g_st.prevPgUp;
     const bool justPgDn  = pgDn  && !g_st.prevPgDn;
 
@@ -2888,6 +3059,8 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         g_st.prevRight = right;
         g_st.prevQ     = keyQ;
         g_st.prevE     = keyE;
+        g_st.prevF5    = keyF5;
+        g_st.prevR     = keyR;
         g_st.prevPgUp  = pgUp;
         g_st.prevPgDn  = pgDn;
     };
@@ -2908,6 +3081,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         return;
     }
     if (page != g_st.lastPage) {
+        const int8_t prevPg  = g_st.lastPage;
         g_st.lastPage        = page;
         g_st.draggingSlider  = false;
         g_st.hoveredRow      = -1;
@@ -2917,6 +3091,12 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         g_st.briefScroll     = 0;
         g_st.controlsScroll  = 0;
         g_st.lastInputMs     = now;
+        if (!IsGameOptionsPage(page)) g_st.optSnap.valid = false;
+        else if (!IsGameOptionsPage(prevPg)) CaptureGameOptionsSnapshot(mm);
+        if (page != kPageTheme) g_st.themeSnapValid = false;
+        else CaptureThemeSnapshot();
+        if (page != 38) g_st.rawCtrlSnapValid = false;
+        else CaptureRawControlsSnapshot();
         commitPrevKeys();
         return;
     }
@@ -2935,9 +3115,15 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         return;
     }
 
-    // Inline text-input modal inside Multiplayer tab captures keyboard exclusively!
+    // Inline text-input modal inside Multiplayer or Mods tab captures keyboard exclusively!
     if (page == kPageMultiplayer && g_st.textEditActive) {
         HandleMpTextEditInput();
+        commitPrevKeys();
+        return;
+    }
+    if (page == kPageMods && mod_cfg::IsTextInputActive()) {
+        if (justEsc) ConsumeNativeEscKey();
+        mod_cfg::HandleTextEditInput();
         commitPrevKeys();
         return;
     }
@@ -2945,6 +3131,9 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     // Ensure Controls Studio live capture cleans up if user left page 36
     if (page != 36 && controls_studio::State().capturing) {
         controls_studio::ResetOnExit();
+    }
+    if (page != 5 && vector_map::State().initialized) {
+        vector_map::ResetSession();
     }
 
     const std::string crumb = GetPageBreadcrumb(inGame, page, mm);
@@ -2970,12 +3159,42 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     const bool wheelDown = ms && (ms->wheelDown != 0);
     const bool allowHoverSelect = !modbus::IsGamepadPromptMode() && mouseMoved && !wheelUp && !wheelDown && !repUp && !repDown;
 
-    // 1. TOP BAR TAB HOVER & CLICK + Q/E TAB SWITCHING
+    // 0. UNIFIED UNSAVED-CHANGES CONFIRMATION MODAL (blocks page & tab input cleanly!)
+    if (g_st.confirmActive) {
+        if (justEsc) ConsumeNativeEscKey();
+        auto modal = BuildUnsavedConfirmModal();
+        g_st.confirmHov = modbus::IsGamepadPromptMode() ? -1 : modal.HitTestButton(mx, my);
+        if (repLeft || repRight || repUp || repDown) {
+            g_st.confirmSel = (g_st.confirmSel + 1) % 2;
+            sa::PlayFrontendSound(sa::SFX_SCROLL);
+        } else if (justEnter || justF || (justLmb && g_st.confirmHov >= 0)) {
+            int chosen = (justLmb && g_st.confirmHov >= 0) ? g_st.confirmHov : g_st.confirmSel;
+            ui::MarkUiCommitFlash();
+            if (chosen == 0) {
+                SaveCurrentPageChanges(mm, page);
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+            } else {
+                DiscardCurrentPageChanges(mm, page);
+                sa::PlayFrontendSound(sa::SFX_BACK);
+            }
+            ExecutePendingExitAction(mm);
+        } else if (justBack || justRmb || justEsc) {
+            g_st.confirmActive = false;
+            g_st.confirmAction = PendingExitAction::None;
+            sa::PlayFrontendSound(sa::SFX_BACK);
+        }
+        commitPrevKeys();
+        return;
+    }
+
+    // 1. TOP BAR TAB HOVER & CLICK + Q/E TAB SWITCHING (suppressed while a sub-view modal is open!)
+    const bool subModalOpen = (page == kPageMods && mod_cfg::IsConfirmModalActive()) ||
+                              (page == 36 && controls_studio::IsConfirmModalActive());
     ui::MenuTopBar topBar;
     BuildTopBar(mm, page, hasTabs, crumb, topBar);
-    g_st.hoveredTab = hasTabs ? topBar.HitTestTab(mx, my) : -1;
+    g_st.hoveredTab = (hasTabs && !subModalOpen) ? topBar.HitTestTab(mx, my) : -1;
 
-    if (hasTabs) {
+    if (hasTabs && !subModalOpen) {
         if (justLmb && g_st.hoveredTab >= 0) {
             ActivateTopTab(mm, g_st.hoveredTab);
             commitPrevKeys();
@@ -3034,50 +3253,16 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         return;
     }
 
-    // 2B. DEDICATED MODLOADER MANAGER INPUT (Main Menu + Pause Menu!)
-    if (page == kPageMods && integrations::modloader::IsLoaded()) {
-        auto modItems = BuildModsItems();
-        int count = static_cast<int>(modItems.size());
-
-        ui::MenuOptionList leftList;
-        leftList.SetBounds(m.frameX, m.contentY, m.leftColW, m.contentH)
-                .SetHeader(GetPageHeaderTitle(kPageMods))
-                .SetScrollOffset(g_st.modsScroll)
-                .ClearItems();
-        for (const auto& it : modItems) leftList.AddItem(it);
-
-        g_st.hoveredRow = modbus::IsGamepadPromptMode() ? -1 : leftList.HitTestRow(mx, my);
-
-        if (count > 0) {
-            if (repUp || wheelUp) {
-                g_st.modsSelected = (g_st.modsSelected - 1 + count) % count;
-                sa::PlayFrontendSound(sa::SFX_SCROLL);
-            } else if (repDown || wheelDown) {
-                g_st.modsSelected = (g_st.modsSelected + 1) % count;
-                sa::PlayFrontendSound(sa::SFX_SCROLL);
-            } else if (justPgUp) {
-                g_st.modsSelected = std::max(0, g_st.modsSelected - 6);
-                sa::PlayFrontendSound(sa::SFX_SCROLL);
-            } else if (justPgDn) {
-                g_st.modsSelected = std::min(count - 1, g_st.modsSelected + 6);
-                sa::PlayFrontendSound(sa::SFX_SCROLL);
-            }
-
-            if (repLeft || repRight) {
-                ui::MarkUiCommitFlash();
-                AdjustModsRow(g_st.modsSelected, repRight ? 1 : -1, false);
-            } else if (justEnter || justF || (justLmb && g_st.hoveredRow >= 0)) {
-                int tgt = (justLmb && g_st.hoveredRow >= 0) ? g_st.hoveredRow : g_st.modsSelected;
-                g_st.modsSelected = tgt;
-                ui::MarkUiCommitFlash();
-                AdjustModsRow(tgt, 0, true);
-            }
-        }
-
-        if (justBack || justRmb || justEsc) {
-            if (justEsc) ConsumeNativeEscKey();
+    // 2B. DEDICATED MOD MANAGER & UNIVERSAL INI CONFIGURATOR INPUT (Main Menu + Pause Menu!)
+    if (page == kPageMods) {
+        if (justEsc) ConsumeNativeEscKey();
+        const bool exitMods = mod_cfg::HandleInput(
+            mm, m, mx, my, lmb, justLmb, justRmb,
+            wheelUp, wheelDown, repUp, repDown, repLeft, repRight,
+            justPgUp, justPgDn, (justEnter || justF), justBack, justEsc);
+        if (exitMods) {
             g_st.inModsTab   = false;
-        g_st.inThemePage = false;
+            g_st.inThemePage = false;
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::NavigateToPage(mm, inGame ? 41 : 34);
         }
@@ -3087,6 +3272,22 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
 
     // 2C. DEDICATED THEME & UI CUSTOMIZATION INPUT (Options -> Theme & UI)
     if (page == kPageTheme) {
+        if (!g_st.themeSnapValid) CaptureThemeSnapshot();
+        if (IsThemeDirty()) {
+            if (justF5) {
+                SaveThemeChanges();
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+                commitPrevKeys();
+                return;
+            }
+            if (justR) {
+                DiscardThemeChanges();
+                sa::PlayFrontendSound(sa::SFX_BACK);
+                commitPrevKeys();
+                return;
+            }
+        }
+
         auto themeItems = BuildThemeItems();
         int count = static_cast<int>(themeItems.size());
         ui::MenuOptionList leftList;
@@ -3120,9 +3321,15 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
 
         if (justBack || justRmb || justEsc) {
             if (justEsc) ConsumeNativeEscKey();
-            g_st.inThemePage = false;
-            sa::PlayFrontendSound(sa::SFX_BACK);
-            sdk::NavigateToPage(mm, 33);
+            if (IsThemeDirty()) {
+                OpenUnsavedConfirmModal(PendingExitAction::ExitThemeToOptions);
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+            } else {
+                g_st.inThemePage    = false;
+                g_st.themeSnapValid = false;
+                sa::PlayFrontendSound(sa::SFX_BACK);
+                sdk::NavigateToPage(mm, 33);
+            }
         }
         commitPrevKeys();
         return;
@@ -3140,6 +3347,21 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
 
     // 3. MODERNIZED REDEFINE CONTROLS INPUT (page == 38)
     if (page == 38) {
+        if (!g_st.rawCtrlSnapValid) CaptureRawControlsSnapshot();
+        if (IsRawControlsDirty()) {
+            if (justF5) {
+                SaveRawControlsChanges(mm);
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+                commitPrevKeys();
+                return;
+            }
+            if (justR) {
+                DiscardRawControlsChanges(mm);
+                sa::PlayFrontendSound(sa::SFX_BACK);
+                commitPrevKeys();
+                return;
+            }
+        }
         const bool isVeh = (sdk::ControlSubMode(mm) != 0);
         const bool isJoy = (sdk::ControlMethod(mm) != 0);
         auto rows = sdk::BuildControlRows(isVeh, isJoy);
@@ -3250,8 +3472,14 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         if (justBack || justRmb || justEsc) {
             if (justEsc) ConsumeNativeEscKey();
             sdk::CancelKeybindCapture(mm);
-            sa::PlayFrontendSound(sa::SFX_BACK);
-            sdk::NavigateToPage(mm, 37);
+            if (IsRawControlsDirty()) {
+                OpenUnsavedConfirmModal(PendingExitAction::NavigatePage, 37);
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+            } else {
+                g_st.rawCtrlSnapValid = false;
+                sa::PlayFrontendSound(sa::SFX_BACK);
+                sdk::NavigateToPage(mm, 37);
+            }
             commitPrevKeys();
             return;
         }
@@ -3261,10 +3489,18 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
 
     // 4. INTERACTIVE MAP PAGE (page == 5, in-game only!)
     if (page == 5 && inGame) {
+        const auto* bus = modbus::GetBus();
+        const bool useVectorMap = !bus || bus->enableVectorRadar;
         if (justBack || justEsc) {
             if (justEsc) ConsumeNativeEscKey();
+            vector_map::ResetSession();
             sa::PlayFrontendSound(sa::SFX_BACK);
             sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
+            commitPrevKeys();
+            return;
+        }
+        if (useVectorMap) {
+            vector_map::ProcessInput(m, mx, my, lmb, justRmb, wheelUp, wheelDown);
             commitPrevKeys();
             return;
         }
@@ -3350,6 +3586,24 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
     }
 
     // 8. STANDARD TWO-COLUMN OPTION / STATS / SAVE-LOAD PAGES
+    if (IsGameOptionsPage(page)) {
+        if (!g_st.optSnap.valid) CaptureGameOptionsSnapshot(mm);
+        if (IsGameOptionsDirty(mm)) {
+            if (justF5) {
+                SaveGameOptionsChanges(mm);
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+                commitPrevKeys();
+                return;
+            }
+            if (justR) {
+                DiscardGameOptionsChanges(mm);
+                sa::PlayFrontendSound(sa::SFX_BACK);
+                commitPrevKeys();
+                return;
+            }
+        }
+    }
+
     ui::MenuOptionList leftList;
     leftList.SetBounds(m.frameX, m.contentY, m.leftColW, m.contentH)
             .SetHeader(GetPageHeaderTitle(page, mm))
@@ -3432,7 +3686,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
         } else if (cur.actionType == 254 && (repLeft || repRight)) {
             if (auto* bus = modbus::GetBus(); bus && imApi && imApi->setGlyphOverride) {
                 int next = (static_cast<int>(bus->glyphOverride) + (repRight ? 1 : 3)) % 4;
-                imApi->setGlyphOverride(static_cast<uint8_t>(next), true);
+                imApi->setGlyphOverride(static_cast<uint8_t>(next), false);
                 sa::PlayFrontendSound(sa::SFX_SCROLL);
             }
         } else if (cur.entryType == 12 && cur.uiItem.enabled && (repLeft || repRight)) {
@@ -3475,7 +3729,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 sdk::SelectedItem(mm) = clicked.rawIndex;
                 if (auto* bus = modbus::GetBus(); bus && imApi && imApi->setGlyphOverride) {
                     int next = (static_cast<int>(bus->glyphOverride) + 1) % 4;
-                    imApi->setGlyphOverride(static_cast<uint8_t>(next), true);
+                    imApi->setGlyphOverride(static_cast<uint8_t>(next), false);
                     sa::PlayFrontendSound(sa::SFX_SELECT);
                 }
                 commitPrevKeys();
@@ -3495,10 +3749,9 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 commitPrevKeys();
                 return;
             }
-            if (clicked.gxtKey == "ML_FEO" && integrations::modloader::IsLoaded()) {
-                g_st.inModsTab  = true;
-                g_st.modsLoaded = false;
-                g_st.modsStatusMsg.clear();
+            if (clicked.gxtKey == "ML_FEO") {
+                g_st.inModsTab = true;
+                mod_cfg::ResetToBrowser(true);
                 sa::PlayFrontendSound(sa::SFX_SELECT);
                 commitPrevKeys();
                 return;
@@ -3515,7 +3768,12 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 return;
             }
             if (clicked.uiItem.isBack) {
-                sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
+                if (IsGameOptionsPage(page) && IsGameOptionsDirty(mm)) {
+                    OpenUnsavedConfirmModal(PendingExitAction::NativeBack);
+                    sa::PlayFrontendSound(sa::SFX_SELECT);
+                } else {
+                    sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
+                }
             } else if (clicked.entryType == 12 && clicked.actionType != 56 && clicked.actionType != 44 && !clicked.uiItem.hasSlider) {
                 sdk::ProcessUserInput(mm, 0, 0, 0, 0, 1);
                 sa::PlayFrontendSound(sa::SFX_SELECT);
@@ -3552,7 +3810,7 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             if (cur.actionType == 254) {
                 if (auto* bus = modbus::GetBus(); bus && imApi && imApi->setGlyphOverride) {
                     int next = (static_cast<int>(bus->glyphOverride) + 1) % 4;
-                    imApi->setGlyphOverride(static_cast<uint8_t>(next), true);
+                    imApi->setGlyphOverride(static_cast<uint8_t>(next), false);
                     sa::PlayFrontendSound(sa::SFX_SELECT);
                 }
                 commitPrevKeys();
@@ -3571,17 +3829,21 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
                 commitPrevKeys();
                 return;
             }
-            if (cur.gxtKey == "ML_FEO" && integrations::modloader::IsLoaded()) {
-                g_st.inModsTab  = true;
-                g_st.modsLoaded = false;
-                g_st.modsStatusMsg.clear();
+            if (cur.gxtKey == "ML_FEO") {
+                g_st.inModsTab = true;
+                mod_cfg::ResetToBrowser(true);
                 sa::PlayFrontendSound(sa::SFX_SELECT);
                 commitPrevKeys();
                 return;
             }
             sdk::SelectedItem(mm) = cur.rawIndex;
             if (cur.uiItem.isBack) {
-                sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
+                if (IsGameOptionsPage(page) && IsGameOptionsDirty(mm)) {
+                    OpenUnsavedConfirmModal(PendingExitAction::NativeBack);
+                    sa::PlayFrontendSound(sa::SFX_SELECT);
+                } else {
+                    sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
+                }
             } else if (cur.entryType == 12 && cur.actionType != 56 && cur.actionType != 44 && !cur.uiItem.hasSlider) {
                 sdk::ProcessUserInput(mm, 0, 0, 0, 0, 1);
                 sa::PlayFrontendSound(sa::SFX_SELECT);
@@ -3612,7 +3874,12 @@ void HandleModernMenuInput(uint8_t* mm, FnUserInput origUserInput) {
             ui::TriggerPostCloseShield(220);
             sa::PlayFrontendSound(sa::SFX_BACK);
         } else if (page != 34) {
-            sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
+            if (IsGameOptionsPage(page) && IsGameOptionsDirty(mm)) {
+                OpenUnsavedConfirmModal(PendingExitAction::NativeBack);
+                sa::PlayFrontendSound(sa::SFX_SELECT);
+            } else {
+                sdk::ProcessUserInput(mm, 0, 0, 0, 1, 0);
+            }
         }
         commitPrevKeys();
         return;

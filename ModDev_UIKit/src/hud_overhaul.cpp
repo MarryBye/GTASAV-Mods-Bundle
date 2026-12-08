@@ -1821,7 +1821,7 @@ void __cdecl HookedDrawRadar() {
     const bool ownsVector   = ShouldUseImGuiHud() && (!bus || bus->enableVectorRadar);
     const bool ownsInterior = ShouldUseImGuiHud() && (!bus || bus->enableInteriorRadar) && (sa::GetActiveInterior() != 0);
     if (ownsVector || ownsInterior) {
-        reinterpret_cast<void(__cdecl*)()>(0x00583420)(); // CRadar::CalculateCachedSinCos
+        reinterpret_cast<void(__cdecl*)()>(0x00583670)(); // CRadar::CalculateCachedSinCos
         if (const sa::CPed* ped = sa::FindPlayerPed(0); sa::IsPedValid(ped)) {
             const sa::CVector pos = ped->GetPosition();
             *reinterpret_cast<float*>(0x00BAA248) = pos.x;

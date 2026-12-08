@@ -591,6 +591,7 @@ void CompletePurchase(const CatalogVehicle* cv) {
             int32_t blip = 0;
             sa::ScriptCmd(0x0186).Int(vh).Out(blip).Run();
             if (blip > 0) {
+                sa::ScriptCmd(0x018B).Int(blip).Int(2).Run(); // CHANGE_BLIP_DISPLAY (2 = BLIP_ONLY, no 3D red cone!)
                 sa::ScriptCmd(0x0165).Int(blip).Int(5).Run();
                 sa::ScriptCmd(0x0168).Int(blip).Int(2).Run();
             }

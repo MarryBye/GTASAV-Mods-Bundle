@@ -253,10 +253,11 @@ bool StartMechanicDelivery(int slotIdx) {
     sa::ScriptCmd(0x0249).Int(slot.modelId).Run();
     sa::ScriptCmd(0x0249).Int(MODEL_MECHANIC).Run();
 
-    // Add radar blip (stays on map until player sits in vehicle!)
+    // Add radar-only blip (no 3D red cone above vehicle; Vector Radar renders sky-blue Car icon!)
     int32_t blipHandle = 0;
     sa::ScriptCmd(0x0186).Int(vehHandle).Out(blipHandle).Run(); // ADD_BLIP_FOR_CAR
     if (blipHandle > 0) {
+        sa::ScriptCmd(0x018B).Int(blipHandle).Int(2).Run(); // CHANGE_BLIP_DISPLAY (2 = BLIP_ONLY, no 3D red cone!)
         sa::ScriptCmd(0x0165).Int(blipHandle).Int(5).Run(); // CHANGE_BLIP_COLOUR (light blue / cyan)
         sa::ScriptCmd(0x0168).Int(blipHandle).Int(2).Run(); // CHANGE_BLIP_SCALE
     }

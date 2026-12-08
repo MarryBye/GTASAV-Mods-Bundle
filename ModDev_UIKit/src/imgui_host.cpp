@@ -1086,6 +1086,47 @@ ResolvedIconGlyph ResolveIconGlyph(uint8_t iconId) {
         case V::Tag:            return {g_fontLucide,  icons::lucide::kTag,         1.04f, false};
         case V::Sparkles:       return {g_fontLucide,  icons::lucide::kSparkles,    1.04f, false};
         case V::Store:          return {g_fontLucide,  icons::lucide::kStore,       1.04f, false};
+        case V::Scissors:       return {g_fontLucide,  icons::lucide::kScissors,    1.04f, false};
+        case V::Ship:           return {g_fontLucide,  icons::lucide::kShip,        1.04f, false};
+        case V::Hamburger:      return {g_fontLucide,  icons::lucide::kHamburger,   1.04f, false};
+        case V::Tractor:        return {g_fontLucide,  icons::lucide::kTractor,     1.04f, false};
+        case V::Drumstick:      return {g_fontLucide,  icons::lucide::kDrumstick,   1.04f, false};
+        case V::House:          return {g_fontLucide,  icons::lucide::kHouse,       1.04f, false};
+        case V::Siren:          return {g_fontLucide,  icons::lucide::kSiren,       1.04f, false};
+        case V::Swords:         return {g_fontLucide,  icons::lucide::kSwords,      1.04f, false};
+        case V::Banknote:       return {g_fontLucide,  icons::lucide::kBanknote,    1.04f, false};
+        case V::Hospital:       return {g_fontLucide,  icons::lucide::kHospital,    1.04f, false};
+        case V::Dices:          return {g_fontLucide,  icons::lucide::kDices,       1.04f, false};
+        case V::Pizza:          return {g_fontLucide,  icons::lucide::kPizza,       1.04f, false};
+        case V::Flag:           return {g_fontLucide,  icons::lucide::kFlag,        1.04f, false};
+        case V::Save:           return {g_fontLucide,  icons::lucide::kSave,        1.04f, false};
+        case V::PenTool:        return {g_fontLucide,  icons::lucide::kPenTool,     1.04f, false};
+        case V::MapPin:         return {g_fontLucide,  icons::lucide::kMapPin,      1.06f, false};
+        case V::Music:          return {g_fontLucide,  icons::lucide::kMusic,       1.04f, false};
+        case V::Martini:        return {g_fontLucide,  icons::lucide::kMartini,     1.04f, false};
+        case V::Truck:          return {g_fontLucide,  icons::lucide::kTruck,       1.04f, false};
+        case V::Dumbbell:       return {g_fontLucide,  icons::lucide::kDumbbell,    1.04f, false};
+        case V::SprayCan:       return {g_fontLucide,  icons::lucide::kSprayCan,    1.04f, false};
+        case V::Skull:          return {g_fontLucide,  icons::lucide::kSkull,       1.04f, false};
+        case V::HelpCircle:     return {g_fontLucide,  icons::lucide::kHelpCircle,  1.06f, false};
+        case V::DoorOpen:       return {g_fontLucide,  icons::lucide::kDoorOpen,    1.04f, false};
+        case V::Building:       return {g_fontLucide,  icons::lucide::kBuilding,    1.04f, false};
+        case V::Hotel:          return {g_fontLucide,  icons::lucide::kHotel,       1.04f, false};
+        case V::Landmark:       return {g_fontLucide,  icons::lucide::kLandmark,    1.04f, false};
+        case V::Ticket:         return {g_fontLucide,  icons::lucide::kTicket,      1.04f, false};
+        case V::Motorbike:      return {g_fontLucide,  icons::lucide::kMotorbike,   1.06f, false};
+        case V::Glasses:        return {g_fontLucide,  icons::lucide::kGlasses,     1.06f, false};
+        case V::CarFront:       return {g_fontLucide,  icons::lucide::kCarFront,    1.04f, false};
+        case V::Mic:            return {g_fontLucide,  icons::lucide::kMic,         1.04f, false};
+        case V::Headphones:     return {g_fontLucide,  icons::lucide::kHeadphones,  1.04f, false};
+        case V::Bomb:           return {g_fontLucide,  icons::lucide::kBomb,        1.04f, false};
+        case V::Crown:          return {g_fontLucide,  icons::lucide::kCrown,       1.04f, false};
+        case V::Leaf:           return {g_fontLucide,  icons::lucide::kLeaf,        1.04f, false};
+        case V::Briefcase:      return {g_fontLucide,  icons::lucide::kBriefcase,   1.04f, false};
+        case V::Spade:          return {g_fontLucide,  icons::lucide::kSpade,       1.04f, false};
+        case V::Bot:            return {g_fontLucide,  icons::lucide::kBot,         1.04f, false};
+        case V::Target:         return {g_fontLucide,  icons::lucide::kTarget,      1.04f, false};
+        case V::Fuel:           return {g_fontLucide,  icons::lucide::kFuel,        1.04f, false};
         default:                return {};
     }
 }
@@ -2897,7 +2938,18 @@ void LoadUnicodeFonts() {
                 icons::lucide::kZap, icons::lucide::kFlame, icons::lucide::kPalette, icons::lucide::kVolume,
                 icons::lucide::kUtensils, icons::lucide::kShirt, icons::lucide::kTrophy, icons::lucide::kEye,
                 icons::lucide::kUsers, icons::lucide::kPackage, icons::lucide::kTag, icons::lucide::kSparkles,
-                icons::lucide::kStore
+                icons::lucide::kStore,
+                icons::lucide::kScissors, icons::lucide::kShip, icons::lucide::kHamburger, icons::lucide::kTractor,
+                icons::lucide::kDrumstick, icons::lucide::kHouse, icons::lucide::kSiren, icons::lucide::kSwords,
+                icons::lucide::kBanknote, icons::lucide::kHospital, icons::lucide::kDices, icons::lucide::kPizza,
+                icons::lucide::kFlag, icons::lucide::kSave, icons::lucide::kPenTool, icons::lucide::kMapPin,
+                icons::lucide::kMusic, icons::lucide::kMartini, icons::lucide::kTruck, icons::lucide::kDumbbell,
+                icons::lucide::kSprayCan, icons::lucide::kSkull, icons::lucide::kHelpCircle, icons::lucide::kDoorOpen,
+                icons::lucide::kBuilding, icons::lucide::kHotel, icons::lucide::kLandmark, icons::lucide::kTicket,
+                icons::lucide::kMotorbike, icons::lucide::kGlasses, icons::lucide::kCarFront, icons::lucide::kMic,
+                icons::lucide::kHeadphones, icons::lucide::kBomb, icons::lucide::kCrown, icons::lucide::kLeaf,
+                icons::lucide::kBriefcase, icons::lucide::kSpade, icons::lucide::kBot, icons::lucide::kTarget,
+                icons::lucide::kFuel
             };
             for (const char* g : kLucideList) b.AddText(g);
             b.BuildRanges(&s_lucideRanges);

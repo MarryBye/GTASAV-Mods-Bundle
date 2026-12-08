@@ -409,37 +409,79 @@ inline WorldRoadGraph& GetRoadGraph() {
 }
 
 // ============================================================================
-// Live Entity Coordinate Resolution for CRadar::ms_RadarTrace (Cars & Peds!)
+// Verified tRadarTrace Bitfield Helpers & Live Entity Coordinate Resolution
+// GTA SA 1.0 US tRadarTrace (0x28 bytes):
+//   +0x24: m_nRadarSprite
+//   +0x25: bit0=m_bBright, bit1=m_bInUse, bit2=m_bShortRange, bit3=m_bFriendly,
+//          bit4=m_bBlipRemain, bit5=m_bBlipFade, bits6..7=m_nCoordBlipAppearance
+//   +0x26: bits0..1=m_nBlipDisplay (0=neither,1=marker,2=blip,3=both),
+//          bits2..5=m_nBlipType (1=car,2=char,3=object,4=coord,5=contact,6=spotlight,7=pickup,8=airstrip)
 // ============================================================================
+inline bool    TraceIsInUse(const uint8_t* t)      { return t && (t[0x25] & 0x02u) != 0u; }
+inline bool    TraceIsShortRange(const uint8_t* t) { return t && (t[0x25] & 0x04u) != 0u; }
+inline bool    TraceIsFriendly(const uint8_t* t)   { return t && (t[0x25] & 0x08u) != 0u; }
+inline uint8_t TraceDisplay(const uint8_t* t)      { return t ? (t[0x26] & 0x03u) : 0u; }
+inline uint8_t TraceType(const uint8_t* t)         { return t ? ((t[0x26] >> 2) & 0x0Fu) : 0u; }
+
 inline bool ResolveTraceWorldPos(const uint8_t* t, float& outX, float& outY, float& outZ) {
     if (!t) return false;
-    const uint8_t btype  = t[0x26];
+    const uint8_t btype  = TraceType(t);
     const int32_t handle = *reinterpret_cast<const int32_t*>(t + 0x04);
 
-    if (btype == 1u && handle > 0) { // BLIP_CAR
-        if (auto* pool = sa::GetVehiclePool(); pool && pool->objects && pool->byteMap) {
-            const int idx = handle >> 8;
-            if (idx >= 0 && idx < pool->size && pool->byteMap[idx] == static_cast<uint8_t>(handle & 0xFF)) {
-                const auto* veh = reinterpret_cast<const sa::CVehicle*>(
-                    pool->objects + static_cast<size_t>(idx) * sa::VEHICLE_POOL_STRIDE);
-                if (sa::IsVehicleValid(veh)) {
-                    const sa::CVector p = veh->GetPosition();
-                    outX = p.x; outY = p.y; outZ = p.z;
-                    return true;
-                }
+    if (btype == 0u) return false; // BLIP_NONE
+
+    if (btype == 1u) { // BLIP_CAR
+        if (const sa::CVehicle* veh = sa::GetVehicleFromHandle(handle); sa::IsVehicleValid(veh)) {
+            const sa::CVector p = veh->GetPosition();
+            outX = p.x; outY = p.y; outZ = p.z;
+            return true;
+        }
+        return false;
+    }
+    if (btype == 2u) { // BLIP_CHAR
+        if (const sa::CPed* ped = sa::GetPedFromHandle(handle); sa::IsPedValid(ped)) {
+            const sa::CVector p = ped->GetPosition();
+            outX = p.x; outY = p.y; outZ = p.z;
+            return true;
+        }
+        return false;
+    }
+    if (btype == 3u) { // BLIP_OBJECT
+        if (const sa::CEntity* obj = sa::GetObjectFromHandle(handle)) {
+            const sa::CVector p = obj->GetPosition();
+            outX = p.x; outY = p.y; outZ = p.z;
+            return true;
+        }
+        return false;
+    }
+    if (btype == 7u) { // BLIP_PICKUP
+        const int slot = handle & 0xFFFF;
+        if (slot >= 0 && slot < 620) {
+            const uint8_t* pk = reinterpret_cast<const uint8_t*>(0x009788C0) + static_cast<size_t>(slot) * 0x20u;
+            if (pk[0x1C] != 0u && (pk[0x1D] & 0x01u) == 0u) {
+                outX = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x10)) * 0.125f;
+                outY = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x12)) * 0.125f;
+                outZ = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x14)) * 0.125f;
+                return true;
             }
         }
-    } else if (btype == 2u && handle > 0) { // BLIP_CHAR
-        if (auto* pool = sa::GetPedPool(); pool && pool->objects && pool->byteMap) {
-            const int idx = handle >> 8;
-            if (idx >= 0 && idx < pool->size && pool->byteMap[idx] == static_cast<uint8_t>(handle & 0xFF)) {
-                const auto* ped = reinterpret_cast<const sa::CPed*>(
-                    pool->objects + static_cast<size_t>(idx) * sa::PED_POOL_STRIDE);
-                if (sa::IsPedValid(ped)) {
-                    const sa::CVector p = ped->GetPosition();
-                    outX = p.x; outY = p.y; outZ = p.z;
-                    return true;
-                }
+        return false;
+    }
+
+    // If blip is linked to an interior CEntryExit and player is outdoors, project to its outdoor entrance!
+    if (sa::GetActiveInterior() == 0) {
+        const uint8_t* enex = *reinterpret_cast<const uint8_t* const*>(t + 0x20);
+        if (enex && !IsBadReadPtr(enex, 0x3C)) {
+            const float l = *reinterpret_cast<const float*>(enex + 0x08);
+            const float b = *reinterpret_cast<const float*>(enex + 0x0C);
+            const float r = *reinterpret_cast<const float*>(enex + 0x10);
+            const float top = *reinterpret_cast<const float*>(enex + 0x14);
+            const float ez = *reinterpret_cast<const float*>(enex + 0x18);
+            if (std::isfinite(l) && std::isfinite(r) && std::isfinite(ez) && ez > -40.0f && ez < 750.0f) {
+                outX = (l + r) * 0.5f;
+                outY = (b + top) * 0.5f;
+                outZ = ez;
+                return true;
             }
         }
     }
@@ -447,7 +489,7 @@ inline bool ResolveTraceWorldPos(const uint8_t* t, float& outX, float& outY, flo
     outX = *reinterpret_cast<const float*>(t + 0x08);
     outY = *reinterpret_cast<const float*>(t + 0x0C);
     outZ = *reinterpret_cast<const float*>(t + 0x10);
-    return true;
+    return std::isfinite(outX) && std::isfinite(outY) && std::isfinite(outZ);
 }
 
 inline void ClearPlayerWaypointNative() {
@@ -496,17 +538,25 @@ struct LiveGpsState {
                 }
             }
         }
-        // Fallback: closest active mission destination blip (sprite == 0, coord/car/char blip)
+        // Fallback: closest active mission destination blip — ONLY while an actual story/side mission is active!
+        if (!sa::IsOnMission()) return false;
+
+        const auto* bus = modbus::GetBus();
         float bestDistSq = 1e18f;
         bool  found      = false;
         for (int i = 0; i < sa::radar::MAX_RADAR_TRACES; ++i) {
             const uint8_t* t = traceBase + static_cast<size_t>(i) * sa::radar::RADAR_TRACE_STRIDE;
-            if ((t[0x25] & 0x02u) == 0u) continue;
+            if (!TraceIsInUse(t)) continue;
+            if (TraceDisplay(t) < 2u) continue; // Skip NEITHER (0) and MARKER_ONLY (1)
             if (t[0x24] != 0u) continue; // Only mission markers (yellow/red/green checkpoints/targets!)
-            const uint8_t btype = t[0x26];
+            const uint8_t btype = TraceType(t);
             if (btype != 1u && btype != 2u && btype != 4u) continue;
+            const int32_t handle = *reinterpret_cast<const int32_t*>(t + 0x04);
+            if (bus && bus->hasPersonalVehicle && btype == 1u && handle == bus->personalVehHandle) {
+                continue; // Never route yellow mission GPS to player's own personal/delivered vehicle!
+            }
             float bx = 0.0f, by = 0.0f, bz = 0.0f;
-            ResolveTraceWorldPos(t, bx, by, bz);
+            if (!ResolveTraceWorldPos(t, bx, by, bz)) continue;
             const float dx = bx - playerPos.x;
             const float dy = by - playerPos.y;
             const float d2 = dx * dx + dy * dy;
@@ -556,6 +606,12 @@ struct LiveGpsState {
         const float directDist = std::hypot(tx - pos.x, ty - pos.y);
         if (directDist < 18.0f) {
             if (wp) ClearPlayerWaypointNative(); // Auto-remove waypoint blip on arrival!
+            Clear();
+            return;
+        }
+
+        // GPS routing is strictly vehicle-only — never draw road GPS while on foot!
+        if (!ped->IsInVehicle()) {
             Clear();
             return;
         }
@@ -774,7 +830,7 @@ struct BlipVisual {
     bool        clampEdge;   // Keep pinned to radar border when off-range
 };
 
-inline BlipVisual GetBlipVisual(uint8_t spriteId, uint32_t rawColor) {
+inline BlipVisual GetBlipVisual(uint8_t spriteId, uint32_t rawColor, bool friendly = false) {
     using VI = modbus::VectorIcon;
     auto pack = [](uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255u) -> uint32_t {
         return (static_cast<uint32_t>(r) << 24) | (static_cast<uint32_t>(g) << 16) |
@@ -785,63 +841,477 @@ inline BlipVisual GetBlipVisual(uint8_t spriteId, uint32_t rawColor) {
 
     switch (spriteId) {
         case 0: {
-            uint8_t r = static_cast<uint8_t>((rawColor >> 24) & 0xFFu);
-            uint8_t g = static_cast<uint8_t>((rawColor >> 16) & 0xFFu);
-            uint8_t b = static_cast<uint8_t>((rawColor >> 8)  & 0xFFu);
-            if (r < 24 && g < 24 && b < 24) { r = 245; g = 205; b = 65; }
+            // Decode GTA SA eBlipColour enum (0..6) vs direct 0xRRGGBBAA (>= 7)
+            uint8_t r = 245, g = 205, b = 65;
+            if (rawColor <= 6u) {
+                switch (rawColor) {
+                    case 0u: r = 228; g = 56;  b = 56;  break; // BLIP_COLOUR_RED
+                    case 1u: r = 58;  g = 202; b = 92;  break; // BLIP_COLOUR_GREEN
+                    case 2u: r = 68;  g = 168; b = 245; break; // BLIP_COLOUR_BLUE
+                    case 3u: r = 242; g = 244; b = 248; break; // BLIP_COLOUR_WHITE
+                    case 4u: r = 245; g = 205; b = 65;  break; // BLIP_COLOUR_YELLOW
+                    case 5u: // BLIP_COLOUR_THREAT (friendly -> light blue, hostile -> red)
+                        if (friendly) { r = 68; g = 168; b = 245; }
+                        else          { r = 228; g = 56;  b = 56;  }
+                        break;
+                    case 6u: r = 245; g = 205; b = 65;  break; // BLIP_COLOUR_DESTINATION
+                }
+            } else {
+                r = static_cast<uint8_t>((rawColor >> 24) & 0xFFu);
+                g = static_cast<uint8_t>((rawColor >> 16) & 0xFFu);
+                b = static_cast<uint8_t>((rawColor >> 8)  & 0xFFu);
+                if (r < 24 && g < 24 && b < 24) { r = 245; g = 205; b = 65; }
+            }
             return {VI::None, "", "Цель миссии", "Mission Objective", pack(r, g, b, 250), kDark, true};
         }
-        case 5:  return {VI::Plane,      "",   "Авиашкола",       "Flight School",     pack(56, 142, 232),  kWhite, false};
-        case 6:  return {VI::Weapon,     "",   "Амму-Нация",      "Ammu-Nation",       pack(214, 58, 54),   kWhite, false};
-        case 7:  return {VI::Sparkles,   "",   "Парикмахерская",  "Barber Shop",       pack(198, 128, 56),  kWhite, false};
-        case 8:  return {VI::None,       "BS", "Биг Смоук",       "Big Smoke",         pack(42, 168, 86),   kWhite, true};
-        case 9:  return {VI::Globe,      "",   "Лодочная школа",  "Boat School",       pack(52, 148, 224),  kWhite, false};
-        case 10: return {VI::Utensils,   "",   "Бургер Шот",      "Burger Shot",       pack(225, 134, 42),  kWhite, false};
-        case 12: return {VI::None,       "C",  "Каталина",        "Catalina",          pack(212, 68, 132),  kWhite, true};
-        case 13: return {VI::None,       "CZ", "Цезарь",          "Cesar",             pack(64, 178, 198),  kWhite, true};
-        case 14: return {VI::Utensils,   "",   "Клакин Белл",     "Cluckin' Bell",     pack(230, 168, 42),  kWhite, false};
-        case 15: return {VI::None,       "CJ", "Дом Си-Джея",     "CJ's House",        pack(56, 186, 98),   kWhite, true};
-        case 16: return {VI::Shield,     "",   "КРАШ",            "C.R.A.S.H.",        pack(52, 118, 228),  kWhite, true};
-        case 17: return {VI::Utensils,   "",   "Закусочная",      "Diner",             pack(222, 138, 52),  kWhite, false};
-        case 18: return {VI::Weapon,     "",   "Эммет",           "Emmet",             pack(64, 168, 92),   kWhite, true};
-        case 20: return {VI::Dollar,     "",   "Ограбление",      "Heist",             pack(62, 188, 108),  kWhite, true};
-        case 21: return {VI::Heart,      "",   "Девушка",         "Girlfriend",        pack(226, 86, 138),  kWhite, false};
-        case 22: return {VI::Plus,       "",   "Больница",        "Hospital",          pack(224, 62, 62),   kWhite, false};
-        case 23: return {VI::None,       "L",  "Локо Синдикат",   "Loco Syndicate",    pack(162, 86, 226),  kWhite, true};
-        case 24: return {VI::None,       "MD", "Мэдд Догг",       "Madd Dogg",         pack(226, 184, 58),  kWhite, true};
-        case 25: return {VI::Dollar,     "",   "Казино",          "Casino",            pack(220, 172, 48),  kWhite, true};
-        case 26: return {VI::Car,        "",   "Автошкола",       "Driving School",    pack(198, 86, 76),   kWhite, false};
-        case 27: return {VI::Wrench,     "",   "Мастерская",      "Mod Garage",        pack(228, 152, 46),  kWhite, false};
-        case 28: return {VI::None,       "OG", "Оу Джи Лок",      "OG Loc",            pack(58, 184, 96),   kWhite, true};
-        case 29: return {VI::Utensils,   "",   "Пиццерия",        "Well Stacked Pizza",pack(218, 82, 52),   kWhite, false};
-        case 30: return {VI::Shield,     "",   "Полиция",         "Police Station",    pack(52, 134, 240),  kWhite, false};
-        case 31: return {VI::Disc,       "",   "Дом куплен",      "Safehouse",         pack(62, 198, 104),  kWhite, false};
-        case 32: return {VI::Dollar,     "",   "Дом на продажу",  "Property For Sale", pack(228, 72, 72),   kWhite, false};
-        case 33: return {VI::Trophy,     "",   "Гонка",           "Race",              pack(235, 235, 242), kDark,  false};
-        case 34: return {VI::None,       "RY", "Райдер",          "Ryder",             pack(52, 178, 92),   kWhite, true};
-        case 35: return {VI::Disc,       "",   "Сохранение",      "Save Game",         pack(72, 174, 238),  kWhite, false};
-        case 36: return {VI::Trophy,     "",   "Школа",           "School",            pack(226, 176, 52),  kWhite, false};
-        case 38: return {VI::None,       "SW", "Свит",            "Sweet",             pack(48, 186, 94),   kWhite, true};
-        case 39: return {VI::Palette,    "",   "Тату-салон",      "Tattoo Parlor",     pack(158, 98, 212),  kWhite, false};
-        case 40: return {VI::None,       "TT", "Правда",          "The Truth",         pack(148, 196, 68),  kWhite, true};
-        case 41: return {VI::CloseX,     "",   "Точка маршрута",  "Waypoint",          pack(196, 114, 255), kWhite, true};
-        case 42: return {VI::None,       "TO", "Торено",          "Toreno",            pack(72, 156, 224),  kWhite, true};
-        case 43: return {VI::None,       "TR", "Триады",          "Triads",            pack(224, 68, 68),   kWhite, true};
-        case 44: return {VI::Dollar,     "",   "Казино Триад",    "Triad Casino",      pack(224, 68, 68),   kWhite, true};
-        case 45: return {VI::Shirt,      "",   "Одежда",          "Clothing Store",    pack(68, 178, 148),  kWhite, false};
-        case 46: return {VI::None,       "W",  "Вузи",            "Woozie",            pack(218, 72, 72),   kWhite, true};
-        case 47: return {VI::None,       "Z",  "Зиро",            "Zero",              pack(88, 174, 236),  kWhite, true};
-        case 48: return {VI::Audio,      "",   "Клуб",            "Club",              pack(198, 76, 184),  kWhite, false};
-        case 49: return {VI::Utensils,   "",   "Бар",             "Bar",               pack(196, 128, 68),  kWhite, false};
-        case 50: return {VI::Utensils,   "",   "Ресторан",        "Restaurant",        pack(226, 142, 48),  kWhite, false};
-        case 51: return {VI::Package,    "",   "Дальнобой",       "Trucking",          pack(168, 148, 112), kWhite, false};
-        case 52: return {VI::Store,      "",   "Магазин",         "Shop",              pack(68, 192, 108),  kWhite, false};
-        case 53: return {VI::Trophy,     "",   "Старт гонки",     "Race Flag",         pack(238, 238, 245), kDark,  false};
-        case 54: return {VI::Zap,        "",   "Спортзал",        "Gym",               pack(184, 184, 198), kDark,  false};
-        case 55: return {VI::Car,        "",   "Автосалон",       "Dealership",        pack(64, 168, 236),  kWhite, false};
-        case 63: return {VI::Palette,    "",   "Перекраска",      "Pay 'n' Spray",     pack(236, 184, 52),  kDark,  false};
-        default: return {VI::StarFilled, "",   "Объект",          "Point of Interest", pack(162, 170, 186), kDark,  false};
+        case 1:  return {VI::Target,      "", "Метка",             "Marker",             pack(240, 244, 250), kDark,  false};
+        case 2:  return {VI::MapPin,      "", "Центр",             "Center",             pack(240, 244, 250), kDark,  false};
+        case 3:  return {VI::MapPin,      "", "Точка на карте",    "Map Point",          pack(240, 244, 250), kDark,  false};
+        case 4:  return {VI::Globe,       "", "Север",             "North",              pack(28, 34, 44),    kWhite, false};
+        case 5:  return {VI::Plane,       "", "Авиашкола",         "Flight School",      pack(56, 142, 232),  kWhite, false};
+        case 6:  return {VI::Weapon,      "", "Амму-Нация",        "Ammu-Nation",        pack(214, 58, 54),   kWhite, false};
+        case 7:  return {VI::Scissors,    "", "Парикмахерская",    "Barber Shop",        pack(198, 128, 56),  kWhite, false};
+        case 8:  return {VI::Glasses,     "", "Биг Смоук",         "Big Smoke",          pack(42, 168, 86),   kWhite, true};
+        case 9:  return {VI::Ship,        "", "Лодочная школа",    "Boat School",        pack(52, 148, 224),  kWhite, false};
+        case 10: return {VI::Hamburger,   "", "Бургер Шот",        "Burger Shot",        pack(225, 134, 42),  kWhite, false};
+        case 11: return {VI::Tractor,     "", "Карьер",            "Quarry",             pack(224, 174, 48),  kDark,  false};
+        case 12: return {VI::Flame,       "", "Каталина",          "Catalina",           pack(212, 68, 132),  kWhite, true};
+        case 13: return {VI::CarFront,    "", "Цезарь",            "Cesar",              pack(56, 178, 198),  kWhite, true};
+        case 14: return {VI::Drumstick,   "", "Клакин Белл",       "Cluckin' Bell",      pack(230, 168, 42),  kWhite, false};
+        case 15: return {VI::House,       "", "Дом Си-Джея",       "CJ's House",         pack(52, 186, 94),   kWhite, true};
+        case 16: return {VI::Siren,       "", "КРАШ",              "C.R.A.S.H.",         pack(52, 118, 228),  kWhite, true};
+        case 17: return {VI::Utensils,    "", "Закусочная",        "Diner",              pack(222, 138, 52),  kWhite, false};
+        case 18: return {VI::Weapon,      "", "Эммет",             "Emmet",              pack(64, 168, 92),   kWhite, true};
+        case 19: return {VI::Swords,      "", "Атака банды",       "Gang Attack",        pack(228, 52, 52),   kWhite, true};
+        case 20: return {VI::Banknote,    "", "Ограбление",        "Heist",              pack(54, 188, 102),  kWhite, true};
+        case 21: return {VI::Heart,       "", "Девушка",           "Girlfriend",         pack(226, 86, 138),  kWhite, false};
+        case 22: return {VI::Hospital,    "", "Больница",          "Hospital",           pack(224, 62, 62),   kWhite, false};
+        case 23: return {VI::Skull,       "", "Локо Синдикат",     "Loco Syndicate",     pack(162, 86, 226),  kWhite, true};
+        case 24: return {VI::Mic,         "", "Мэдд Догг",         "Madd Dogg",          pack(226, 184, 58),  kDark,  true};
+        case 25: return {VI::Dices,       "", "Казино",            "Casino",             pack(220, 172, 48),  kDark,  true};
+        case 26: return {VI::Car,         "", "Автошкола",         "Driving School",     pack(198, 86, 76),   kWhite, false};
+        case 27: return {VI::Wrench,      "", "Мастерская",        "Mod Garage",         pack(228, 152, 46),  kWhite, false};
+        case 28: return {VI::Headphones,  "", "Оу Джи Лок",        "OG Loc",             pack(58, 184, 96),   kWhite, true};
+        case 29: return {VI::Pizza,       "", "Пиццерия",          "Well Stacked Pizza", pack(218, 82, 52),   kWhite, false};
+        case 30: return {VI::Shield,      "", "Полиция",           "Police Station",     pack(52, 134, 240),  kWhite, false};
+        case 31: return {VI::House,       "", "Дом куплен",        "Safehouse",          pack(62, 198, 104),  kWhite, false};
+        case 32: return {VI::Banknote,    "", "Дом на продажу",    "Property For Sale",  pack(228, 72, 72),   kWhite, false};
+        case 33: return {VI::Flag,        "", "Гонка",             "Race",               pack(235, 235, 242), kDark,  false};
+        case 34: return {VI::Bomb,        "", "Райдер",            "Ryder",              pack(52, 178, 92),   kWhite, true};
+        case 35: return {VI::Save,        "", "Сохранение",        "Save Game",          pack(72, 174, 238),  kWhite, false};
+        case 36: return {VI::Trophy,      "", "Школа",             "School",             pack(226, 176, 52),  kDark,  false};
+        case 37: return {VI::HelpCircle,  "", "Задание",           "Mission",            pack(226, 184, 58),  kDark,  true};
+        case 38: return {VI::Crown,       "", "Свит",              "Sweet",              pack(48, 186, 94),   kWhite, true};
+        case 39: return {VI::PenTool,     "", "Тату-салон",        "Tattoo Parlor",      pack(158, 98, 212),  kWhite, false};
+        case 40: return {VI::Leaf,        "", "Правда",            "The Truth",          pack(148, 196, 68),  kDark,  true};
+        case 41: return {VI::MapPin,      "", "Точка маршрута",    "Waypoint",           pack(196, 114, 255), kWhite, true};
+        case 42: return {VI::Briefcase,   "", "Торено",            "Toreno",             pack(72, 156, 224),  kWhite, true};
+        case 43: return {VI::Swords,      "", "Триады",            "Triads",             pack(224, 68, 68),   kWhite, true};
+        case 44: return {VI::Spade,       "", "Казино Триад",      "Triad Casino",       pack(224, 68, 68),   kWhite, true};
+        case 45: return {VI::Shirt,       "", "Одежда",            "Clothing Store",     pack(68, 178, 148),  kWhite, false};
+        case 46: return {VI::Glasses,     "", "Вузи",              "Woozie",             pack(218, 72, 72),   kWhite, true};
+        case 47: return {VI::Bot,         "", "Зиро",              "Zero",               pack(88, 174, 236),  kWhite, true};
+        case 48: return {VI::Music,       "", "Клуб",              "Club",               pack(198, 76, 184),  kWhite, false};
+        case 49: return {VI::Martini,     "", "Бар",               "Bar",                pack(196, 128, 68),  kWhite, false};
+        case 50: return {VI::Utensils,    "", "Ресторан",          "Restaurant",         pack(226, 142, 48),  kWhite, false};
+        case 51: return {VI::Truck,       "", "Дальнобой",         "Trucking",           pack(168, 148, 112), kWhite, false};
+        case 52: return {VI::Store,       "", "Магазин",           "Shop",               pack(68, 192, 108),  kWhite, false};
+        case 53: return {VI::Flag,        "", "Старт гонки",       "Race Flag",          pack(238, 238, 245), kDark,  false};
+        case 54: return {VI::Dumbbell,    "", "Спортзал",          "Gym",                pack(184, 192, 206), kDark,  false};
+        case 55: return {VI::Car,         "", "Автосалон",         "Dealership",         pack(64, 168, 236),  kWhite, false};
+        case 56: return {VI::Target,      "", "Угроза",            "Threat",             pack(228, 66, 66),   kWhite, false};
+        case 57: return {VI::HelpCircle,  "", "Тайник",            "Mystery",            pack(226, 184, 58),  kDark,  false};
+        case 58: return {VI::Users,       "", "Балласы",           "Ballas",             pack(166, 78, 224),  kWhite, false};
+        case 59: return {VI::Users,       "", "Вагос",             "Vagos",              pack(232, 196, 52),  kDark,  false};
+        case 60: return {VI::Users,       "", "Ацтеки",            "Aztecas",            pack(56, 188, 212),  kWhite, false};
+        case 61: return {VI::Users,       "", "Рифа",              "Rifa",               pack(78, 142, 218),  kWhite, false};
+        case 62: return {VI::Users,       "", "Гроув Стрит",       "Grove Street",       pack(52, 188, 92),   kWhite, false};
+        case 63: return {VI::SprayCan,    "", "Перекраска",        "Pay 'n' Spray",      pack(236, 184, 52),  kDark,  false};
+        default: return {VI::DoorOpen,    "", "Объект",            "Point of Interest",  pack(148, 162, 184), kDark,  false};
     }
+}
+
+// ============================================================================
+// Live CEntryExit World Entrance & Yellow Teleport Marker Scanner
+// Compatible with vanilla GTA SA, More Radar Blips, & Extended Interiors Enterable!
+// ============================================================================
+struct WorldEntranceMarker {
+    float      x       = 0.0f;
+    float      y       = 0.0f;
+    float      z       = 0.0f;
+    uint8_t    area    = 0;     // 0 = exterior-to-exterior yellow warp marker, >0 = interior ID
+    BlipVisual visual{};
+};
+
+struct EntryExitScanner {
+    static constexpr size_t kEntryExitStride = 0x3C; // Verified sizeof(CEntryExit) in GTA SA 1.0 US
+
+    uint32_t lastScanMs = 0;
+    std::vector<WorldEntranceMarker> markers;
+
+    static bool HasPrefix(const char* name, const char* prefix) {
+        return _strnicmp(name, prefix, std::strlen(prefix)) == 0;
+    }
+
+    static bool ContainsCI(const char* hay, const char* needle) {
+        if (!hay || !needle || !needle[0]) return false;
+        const size_t nLen = std::strlen(needle);
+        for (const char* p = hay; *p; ++p) {
+            if (_strnicmp(p, needle, nLen) == 0) return true;
+        }
+        return false;
+    }
+
+    static BlipVisual ClassifyEntryExit(const char* name, uint8_t targetArea) {
+        using VI = modbus::VectorIcon;
+        auto pack = [](uint8_t r, uint8_t g, uint8_t b, uint8_t a = 242u) -> uint32_t {
+            return (static_cast<uint32_t>(r) << 24) | (static_cast<uint32_t>(g) << 16) |
+                   (static_cast<uint32_t>(b) << 8)  | static_cast<uint32_t>(a);
+        };
+        const uint32_t kWhite = pack(252, 252, 255, 255);
+        const uint32_t kDark  = pack(12, 14, 18, 255);
+
+        // Exterior-to-exterior yellow teleport marker (e.g. skyscraper ground <-> roof elevator)
+        if (targetArea == 0u) {
+            return {VI::ArrowUpDown, "", "Желтый маркер", "Warp Marker", pack(238, 196, 48), kDark, false};
+        }
+
+        // Known GTA SA venue / interior prefixes (also covers Extended Interiors Enterable!)
+        if (HasPrefix(name, "AMMUN"))                                       return GetBlipVisual(6, 0);
+        if (HasPrefix(name, "FDBURG") || ContainsCI(name, "BURG"))          return GetBlipVisual(10, 0);
+        if (HasPrefix(name, "FDCHICK") || ContainsCI(name, "CHICK"))        return GetBlipVisual(14, 0);
+        if (HasPrefix(name, "FDPIZA") || ContainsCI(name, "PIZA"))          return GetBlipVisual(29, 0);
+        if (ContainsCI(name, "DINER") || HasPrefix(name, "FDGAL") ||
+            HasPrefix(name, "FDREST") || HasPrefix(name, "REST") ||
+            HasPrefix(name, "FDDONUT") || ContainsCI(name, "CAFE") ||
+            ContainsCI(name, "DONUT"))                                      return GetBlipVisual(50, 0);
+        if (HasPrefix(name, "BARBER"))                                      return GetBlipVisual(7, 0);
+        if (HasPrefix(name, "TATTO"))                                       return GetBlipVisual(39, 0);
+        if (HasPrefix(name, "GYM"))                                         return GetBlipVisual(54, 0);
+        if (HasPrefix(name, "CSCHP") || HasPrefix(name, "CSDESGN") ||
+            HasPrefix(name, "CSEXL") || HasPrefix(name, "CSSPRT") ||
+            HasPrefix(name, "LACS") || ContainsCI(name, "CLOTH") ||
+            HasPrefix(name, "BINCO") || HasPrefix(name, "SUBURB") ||
+            HasPrefix(name, "PROLAP") || HasPrefix(name, "ZIP") ||
+            HasPrefix(name, "VICTIM") || HasPrefix(name, "DIDIER"))         return GetBlipVisual(45, 0);
+        if (HasPrefix(name, "GENOTB") || HasPrefix(name, "OTB"))
+            return {VI::Ticket, "", "Букмекерская", "Betting Shop", pack(72, 182, 128), kWhite, false};
+        if (HasPrefix(name, "GAS") || HasPrefix(name, "FUEL") ||
+            HasPrefix(name, "XMR") || ContainsCI(name, "PETROL"))
+            return {VI::Fuel, "", "Заправка", "Gas Station", pack(232, 146, 44), kWhite, false};
+        if (HasPrefix(name, "247") || HasPrefix(name, "SEXSHOP") ||
+            ContainsCI(name, "SHOP") || HasPrefix(name, "ZERO") ||
+            HasPrefix(name, "MALL"))                                        return GetBlipVisual(52, 0);
+        if (HasPrefix(name, "CASIN") || HasPrefix(name, "TRICAS") ||
+            HasPrefix(name, "MAFCAS") || HasPrefix(name, "CALIG"))          return GetBlipVisual(25, 0);
+        if (HasPrefix(name, "STRIP") || HasPrefix(name, "LASTRIP") ||
+            ContainsCI(name, "CLUB") || HasPrefix(name, "DANCE") ||
+            HasPrefix(name, "JIZZY") || HasPrefix(name, "ALHAMB"))          return GetBlipVisual(48, 0);
+        if (HasPrefix(name, "BAR1") || HasPrefix(name, "BAR2") ||
+            ContainsCI(name, "BAR") || HasPrefix(name, "BIKERS") ||
+            HasPrefix(name, "BROTH") || HasPrefix(name, "PLEAS"))           return GetBlipVisual(49, 0);
+        if (HasPrefix(name, "POLICE") || HasPrefix(name, "LSPD") ||
+            HasPrefix(name, "SFPD") || HasPrefix(name, "LVPD"))             return GetBlipVisual(30, 0);
+        if (HasPrefix(name, "HOSP") || HasPrefix(name, "MED"))              return GetBlipVisual(22, 0);
+        if (HasPrefix(name, "CARMOD") || HasPrefix(name, "MODSHP") ||
+            HasPrefix(name, "LOWRID") || HasPrefix(name, "TRANSF"))         return GetBlipVisual(27, 0);
+        if (HasPrefix(name, "DRIVS"))                                       return GetBlipVisual(26, 0);
+        if (HasPrefix(name, "BOATS"))                                       return GetBlipVisual(9, 0);
+        if (HasPrefix(name, "FLIGHT") || HasPrefix(name, "PILOT"))          return GetBlipVisual(5, 0);
+        if (HasPrefix(name, "BIKES"))
+            return {VI::Motorbike, "", "Мотошкола", "Bike School", pack(198, 96, 72), kWhite, false};
+        if (HasPrefix(name, "HOTEL") || HasPrefix(name, "MOTEL") || HasPrefix(name, "SVHOT"))
+            return {VI::Hotel, "", "Отель", "Hotel", pack(108, 152, 224), kWhite, false};
+        if (HasPrefix(name, "STAD") || HasPrefix(name, "8TRACK") ||
+            HasPrefix(name, "BLOOD") || HasPrefix(name, "KICK") ||
+            HasPrefix(name, "DIRT") || HasPrefix(name, "ARENA"))
+            return {VI::Trophy, "", "Стадион", "Stadium", pack(224, 176, 56), kDark, false};
+        if (HasPrefix(name, "BANK") || HasPrefix(name, "ATRIUM") ||
+            HasPrefix(name, "PLAN") || HasPrefix(name, "COURT") ||
+            HasPrefix(name, "CITYH"))
+            return {VI::Landmark, "", "Здание", "Public Building", pack(132, 168, 212), kDark, false};
+        if (HasPrefix(name, "AIRP") || HasPrefix(name, "TERM"))
+            return {VI::Plane, "", "Аэропорт", "Airport", pack(68, 156, 232), kWhite, false};
+        if (HasPrefix(name, "SV") || HasPrefix(name, "SAVE") ||
+            HasPrefix(name, "CJ_") || HasPrefix(name, "LAHS") ||
+            HasPrefix(name, "SFHS") || HasPrefix(name, "VEGHS") ||
+            HasPrefix(name, "HOUSE") || HasPrefix(name, "SAFE") ||
+            HasPrefix(name, "MADD") || HasPrefix(name, "SWEET") ||
+            HasPrefix(name, "RYDER") || HasPrefix(name, "SMOKE") ||
+            HasPrefix(name, "OGLOC"))
+            return {VI::House, "", "Дом", "House", pack(66, 186, 108), kWhite, false};
+        if (HasPrefix(name, "WAREH") || HasPrefix(name, "FACT") ||
+            HasPrefix(name, "GARAG") || HasPrefix(name, "CRACK") ||
+            HasPrefix(name, "CARTER"))
+            return {VI::Building, "", "Помещение", "Building", pack(116, 148, 186), kWhite, false};
+
+        // Any other enterable interior (including Extended Interiors Enterable custom doors!)
+        return {VI::DoorOpen, "", "Интерьер", "Interior", pack(78, 164, 178), kWhite, false};
+    }
+
+    static bool ValidateEntryExitPool(const sa::CPoolRaw* pool) {
+        if (!pool || IsBadReadPtr(pool, sizeof(sa::CPoolRaw))) return false;
+        if (pool->size < 64 || pool->size > 16384) return false;
+        if (!pool->objects || !pool->byteMap) return false;
+        if (IsBadReadPtr(pool->byteMap, static_cast<size_t>(pool->size))) return false;
+        if (IsBadReadPtr(pool->objects, static_cast<size_t>(pool->size) * kEntryExitStride)) return false;
+
+        int validCount = 0;
+        const int checkLimit = std::min(pool->size, 512);
+        for (int i = 0; i < checkLimit; ++i) {
+            if ((pool->byteMap[i] & 0x80u) != 0u) continue;
+            const uint8_t* ee = pool->objects + static_cast<size_t>(i) * kEntryExitStride;
+            int printable = 0;
+            for (int k = 0; k < 8 && ee[k] != 0; ++k) {
+                if (ee[k] >= 0x20 && ee[k] <= 0x7E) ++printable;
+                else { printable = -1; break; }
+            }
+            if (printable < 2) continue;
+            const float l   = *reinterpret_cast<const float*>(ee + 0x08);
+            const float b   = *reinterpret_cast<const float*>(ee + 0x0C);
+            const float r   = *reinterpret_cast<const float*>(ee + 0x10);
+            const float top = *reinterpret_cast<const float*>(ee + 0x14);
+            const float ez  = *reinterpret_cast<const float*>(ee + 0x18);
+            if (std::isfinite(l) && std::isfinite(b) && std::isfinite(r) && std::isfinite(top) && std::isfinite(ez) &&
+                std::fabs(l) <= 3100.0f && std::fabs(r) <= 3100.0f &&
+                std::fabs(b) <= 3100.0f && std::fabs(top) <= 3100.0f &&
+                std::fabs(r - l) <= 120.0f && std::fabs(top - b) <= 120.0f &&
+                ez >= -120.0f && ez <= 2200.0f)
+            {
+                if (++validCount >= 8) return true;
+            }
+        }
+        return false;
+    }
+
+    static const sa::CPoolRaw* ResolveEntryExitPool(uintptr_t& outPtrAddr) {
+        outPtrAddr = 0;
+        // 1. Inspect CEntryExitManager::GetEntryExit (0x0043EF00) for mov reg, [mp_poolEntryExits]
+        //    Automatically follows Limit Adjuster pool relocations too!
+        const uint8_t* fn = reinterpret_cast<const uint8_t*>(0x0043EF00);
+        if (!IsBadReadPtr(fn, 24)) {
+            for (int i = 0; i < 18; ++i) {
+                uintptr_t candAddr = 0;
+                if (fn[i] == 0xA1u) {
+                    candAddr = *reinterpret_cast<const uintptr_t*>(fn + i + 1);
+                } else if (fn[i] == 0x8Bu && (fn[i + 1] & 0xC7u) == 0x05u) {
+                    candAddr = *reinterpret_cast<const uintptr_t*>(fn + i + 2);
+                }
+                if (candAddr >= 0x00400000u && candAddr < 0x7FFF0000u && !IsBadReadPtr(reinterpret_cast<const void*>(candAddr), 4)) {
+                    const auto* p = *reinterpret_cast<const sa::CPoolRaw* const*>(candAddr);
+                    if (ValidateEntryExitPool(p)) {
+                        outPtrAddr = candAddr;
+                        return p;
+                    }
+                }
+            }
+        }
+
+        // 2. Scan CEntryExitManager static globals (0x0096A7A0 .. 0x0096A810) for CPool<CEntryExit>*
+        for (uintptr_t addr = 0x0096A7A0u; addr <= 0x0096A810u; addr += 4u) {
+            if (IsBadReadPtr(reinterpret_cast<const void*>(addr), 4)) continue;
+            const auto* p = *reinterpret_cast<const sa::CPoolRaw* const*>(addr);
+            if (ValidateEntryExitPool(p)) {
+                outPtrAddr = addr;
+                return p;
+            }
+        }
+        return nullptr;
+    }
+
+    void Refresh(bool force = false) {
+        const uint32_t nowMs = GetTickCount();
+        if (!force && lastScanMs != 0 && (nowMs - lastScanMs) < 1500u) return;
+        lastScanMs = nowMs;
+        markers.clear();
+
+        uintptr_t poolPtrAddr = 0;
+        const sa::CPoolRaw* pool = ResolveEntryExitPool(poolPtrAddr);
+
+        static bool s_loggedOnce = false;
+        int dbgLogged = s_loggedOnce ? 99 : 0;
+        if (pool) {
+            const int limit = std::min(pool->size, 8192);
+            markers.reserve(400);
+
+            for (int i = 0; i < limit; ++i) {
+                if ((pool->byteMap[i] & 0x80u) != 0u) continue;
+                const uint8_t* ee = pool->objects + static_cast<size_t>(i) * kEntryExitStride;
+
+                const uint16_t flags = *reinterpret_cast<const uint16_t*>(ee + 0x30);
+                if ((flags & 0x8000u) != 0u) continue; // DELETE_ENEX
+                if ((flags & 0x4000u) == 0u) continue; // !ENABLE_ACCESS (locked / no yellow cone in world)
+                if ((flags & 0x1000u) != 0u) continue; // BURGLARY_ACCESS (burglary-only houses)
+
+                // Only outdoor entrances (ee->m_nArea is the area THIS marker sits in: 0 = exterior!)
+                const uint8_t ownArea = ee[0x32];
+                if (ownArea != 0u) continue;
+
+                const float l   = *reinterpret_cast<const float*>(ee + 0x08);
+                const float b   = *reinterpret_cast<const float*>(ee + 0x0C);
+                const float r   = *reinterpret_cast<const float*>(ee + 0x10);
+                const float top = *reinterpret_cast<const float*>(ee + 0x14);
+                const float ez  = *reinterpret_cast<const float*>(ee + 0x18);
+                if (!std::isfinite(l) || !std::isfinite(b) || !std::isfinite(r) || !std::isfinite(top) || !std::isfinite(ez)) {
+                    continue;
+                }
+                const float ex = (l + r) * 0.5f;
+                const float ey = (b + top) * 0.5f;
+                if (std::fabs(ex) > 3050.0f || std::fabs(ey) > 3050.0f || ez <= -40.0f || ez >= 750.0f) {
+                    continue;
+                }
+
+                // Follow m_pLink (+0x38): for linked interior doors, ee->m_vecExitPos is the street return point,
+                // while link->m_nArea (> 0) and link->m_vecExitPos are the actual destination interior!
+                const uint8_t* link = *reinterpret_cast<const uint8_t* const*>(ee + 0x38);
+                uint8_t targetArea = 0u;
+                const uint8_t* nameSrc = ee;
+                if (link && !IsBadReadPtr(link, kEntryExitStride)) {
+                    targetArea = link[0x32];
+                    if (ee[0x00] == '\0' && link[0x00] != '\0') nameSrc = link;
+                }
+
+                if (targetArea == 0u) {
+                    const float ox = *reinterpret_cast<const float*>(ee + 0x20);
+                    const float oy = *reinterpret_cast<const float*>(ee + 0x24);
+                    const float oz = *reinterpret_cast<const float*>(ee + 0x28);
+                    const bool  exitValid = std::isfinite(ox) && std::isfinite(oy) && std::isfinite(oz);
+                    if (!exitValid) continue;
+                    if (oz >= 750.0f || oz <= -40.0f) {
+                        // Direct unlinked entrance into an interior
+                        targetArea = 1u;
+                    } else {
+                        // Exterior-to-exterior yellow warp marker (e.g. skyscraper ground <-> roof elevator)
+                        const float d3 = std::sqrt((ox - ex) * (ox - ex) + (oy - ey) * (oy - ey) + (oz - ez) * (oz - ez));
+                        if (d3 < 6.0f) continue;
+                    }
+                }
+
+                // Deduplicate paired/adjacent entrances within 4.5m
+                bool dup = false;
+                for (const auto& m : markers) {
+                    const float dx = m.x - ex;
+                    const float dy = m.y - ey;
+                    if (dx * dx + dy * dy < 20.25f) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;
+
+                char nameBuf[9] = {};
+                std::memcpy(nameBuf, nameSrc + 0x00, 8);
+                nameBuf[8] = '\0';
+
+                WorldEntranceMarker mk{};
+                mk.x      = ex;
+                mk.y      = ey;
+                mk.z      = ez;
+                mk.area   = targetArea;
+                mk.visual = ClassifyEntryExit(nameBuf, targetArea);
+                markers.push_back(mk);
+
+                if (dbgLogged < 8) {
+                    ++dbgLogged;
+                    modlog::Info("[WorldMap] EnEx[%d] '%s' pos=(%.1f,%.1f,%.1f) flags=0x%04X link=%p targetArea=%u -> %s",
+                                 i, nameBuf, ex, ey, ez, flags, static_cast<const void*>(link),
+                                 static_cast<unsigned>(targetArea), mk.visual.nameEng);
+                }
+            }
+        }
+
+        // Bomb Shops (8-Ball Autos El Corona LS & Welding & Weddings Redsands LV, read live from CGarages!)
+        {
+            const BlipVisual bombVis{
+                modbus::VectorIcon::Bomb, "", "Минирование авто", "Bomb Shop",
+                (212u << 24) | (54u << 16) | (48u << 8) | 250u,
+                (252u << 24) | (252u << 16) | (255u << 8) | 255u,
+                false
+            };
+            const int32_t numGarages = sa::garages::GetCount();
+            for (int32_t i = 0; i < numGarages; ++i) {
+                const uint8_t* g = sa::garages::GetGarageAt(i);
+                if (!g) continue;
+                const uint8_t gtype = g[0x4C]; // 2=BOMBSHOP1, 3=BOMBSHOP2, 4=BOMBSHOP3
+                if (gtype < 2u || gtype > 4u) continue;
+                const float gx  = *reinterpret_cast<const float*>(g + 0x00);
+                const float gy  = *reinterpret_cast<const float*>(g + 0x04);
+                const float gz  = *reinterpret_cast<const float*>(g + 0x08);
+                const float dx1 = *reinterpret_cast<const float*>(g + 0x0C);
+                const float dy1 = *reinterpret_cast<const float*>(g + 0x10);
+                const float dx2 = *reinterpret_cast<const float*>(g + 0x14);
+                const float dy2 = *reinterpret_cast<const float*>(g + 0x18);
+                const float cx  = gx + (dx1 + dx2) * 0.5f;
+                const float cy  = gy + (dy1 + dy2) * 0.5f;
+                if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(gz)) continue;
+                if (std::fabs(cx) > 3050.0f || std::fabs(cy) > 3050.0f) continue;
+
+                bool dup = false;
+                for (const auto& m : markers) {
+                    const float dx = m.x - cx;
+                    const float dy = m.y - cy;
+                    if (dx * dx + dy * dy < 625.0f) { dup = true; break; }
+                }
+                if (!dup) {
+                    markers.push_back({cx, cy, gz, 1u, bombVis});
+                }
+            }
+        }
+
+        // Outdoor San Andreas Gas Stations (no native CEntryExit doors — auto-deduplicated with enex & More Radar Blips!)
+        {
+            struct GasPos { float x, y, z; };
+            static constexpr GasPos kGasStations[] = {
+                { 1940.5f, -1772.9f, 13.4f}, // Idlewood (LS)
+                { 1004.0f,  -939.5f, 42.2f}, // Mulholland (LS)
+                {  656.5f,  -565.0f, 16.3f}, // Dillimore
+                { 1381.9f,   459.2f, 20.3f}, // Montgomery
+                {-1605.7f, -2714.4f, 48.5f}, // Whetstone / Angel Pine
+                {-2244.1f, -2560.6f, 31.9f}, // Angel Pine
+                {-1675.9f,   413.5f,  7.2f}, // Easter Basin (SF)
+                {-2408.8f,   976.1f, 45.3f}, // Juniper Hollow (SF)
+                {-1471.5f,  1864.2f, 32.6f}, // Tierra Robada
+                { -736.9f,  2744.2f, 47.2f}, // El Quebrados
+                {   70.1f,  1218.7f, 18.8f}, // Fort Carson
+                {  612.0f,  1694.7f,  7.0f}, // Bone County
+                { 2115.2f,   920.1f, 10.8f}, // Come-A-Lot (LV)
+                { 2202.2f,  2474.3f, 10.8f}, // Emerald Isle (LV)
+                { 2639.9f,  1106.2f, 10.8f}, // Strip South (LV)
+                { 1596.0f,  2199.5f, 10.8f}  // Redsands (LV)
+            };
+            const BlipVisual gasVis{
+                modbus::VectorIcon::Fuel, "", "Заправка", "Gas Station",
+                (232u << 24) | (146u << 16) | (44u << 8) | 246u,
+                (252u << 24) | (252u << 16) | (255u << 8) | 255u,
+                false
+            };
+            for (const auto& g : kGasStations) {
+                bool dup = false;
+                for (const auto& m : markers) {
+                    const float dx = m.x - g.x;
+                    const float dy = m.y - g.y;
+                    if (dx * dx + dy * dy < 625.0f) { dup = true; break; }
+                }
+                if (!dup) {
+                    markers.push_back({g.x, g.y, g.z, 1u, gasVis});
+                }
+            }
+        }
+
+        if (!s_loggedOnce) {
+            s_loggedOnce = true;
+            modlog::Info("[WorldMap] EntryExit pool @ 0x%08X -> %p (size=%d), total markers=%zu.",
+                         static_cast<uint32_t>(poolPtrAddr),
+                         static_cast<const void*>(pool),
+                         pool ? pool->size : -1,
+                         markers.size());
+        }
+    }
+};
+
+inline EntryExitScanner& GetEntryExits() {
+    static EntryExitScanner s;
+    return s;
 }
 
 } // namespace sa_map

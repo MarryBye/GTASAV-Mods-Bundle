@@ -343,14 +343,14 @@ inline void RenderMap(const ui::MenuShellMetrics& m, float mx, float my) {
         const float alphaF = std::clamp(1.0f - (st.zoom - 1.8f) / 2.7f, 0.0f, 0.72f);
         const uint8_t a    = static_cast<uint8_t>(alphaF * 255.0f);
         if (a > 12u) {
-            const float fontPx = std::clamp(13.0f + st.zoom * 1.4f, 13.0f, 18.0f);
+            const float fontPx = std::clamp(18.0f + st.zoom * 1.8f, 18.0f, 25.0f);
             for (const auto& r : kRegions) {
                 float sx, sy;
                 WorldToMapScreen(r.x, r.y, vx, vy, vw, vh, st.camX, st.camY, ppm, sx, sy);
-                if (sx < vx - 80.0f || sx > vx + vw + 80.0f || sy < vy - 20.0f || sy > vy + vh + 20.0f) continue;
-                api->drawText(sx, sy, 220.0f, r.name,
+                if (sx < vx - 100.0f || sx > vx + vw + 100.0f || sy < vy - 28.0f || sy > vy + vh + 28.0f) continue;
+                api->drawText(sx, sy, 280.0f, r.name,
                               static_cast<uint8_t>(modbus::FontRole::Bold), fontPx, 0,
-                              PackRgba(176, 192, 214, a), true);
+                              PackRgba(188, 204, 226, a), true);
             }
         }
     }
@@ -380,7 +380,7 @@ inline void RenderMap(const ui::MenuShellMetrics& m, float mx, float my) {
     float hoveredDist = 0.0f;
     float hoveredSx   = 0.0f;
     float hoveredSy   = 0.0f;
-    float bestHoverD  = 16.0f;
+    float bestHoverD  = 20.0f;
 
     auto drawMapBadge = [&](float sx, float sy, const sa_map::BlipVisual& vis, float r) {
         api->drawDisc(sx, sy, r + 1.5f, 18, PackRgba(6, 8, 12, 242));
@@ -394,29 +394,80 @@ inline void RenderMap(const ui::MenuShellMetrics& m, float mx, float my) {
         }
     };
 
+    // 7a. Live CEntryExit Interior Entrances & Yellow Warp Markers (drawn underneath mission/main blips!)
+    // Collect active sprite trace coords first so we never duplicate vanilla or More Radar Blips icons!
     const uint8_t* traceBase = sa::radar::GetTraceTable();
+    struct TracePos { float x, y; };
+    static std::vector<TracePos> activeSpriteTraces;
+    activeSpriteTraces.clear();
+    activeSpriteTraces.reserve(175);
     for (int i = 0; i < sa::radar::MAX_RADAR_TRACES; ++i) {
         const uint8_t* t = traceBase + static_cast<size_t>(i) * sa::radar::RADAR_TRACE_STRIDE;
-        if ((t[0x25] & 0x02u) == 0u) continue;
-        if (t[0x27] == 1u) continue; // marker-only
+        if (!sa_map::TraceIsInUse(t) || sa_map::TraceDisplay(t) < 2u || t[0x24] == 0u) continue;
+        float bx = 0.0f, by = 0.0f, bz = 0.0f;
+        if (sa_map::ResolveTraceWorldPos(t, bx, by, bz)) {
+            activeSpriteTraces.push_back({bx, by});
+        }
+    }
+
+    {
+        auto& enex = sa_map::GetEntryExits();
+        enex.Refresh();
+        const float enexR = std::clamp(7.6f + st.zoom * 0.55f, 7.8f, 9.8f);
+        const float warpR = std::clamp(6.8f + st.zoom * 0.45f, 7.0f, 8.8f);
+        for (const auto& mk : enex.markers) {
+            float sx, sy;
+            WorldToMapScreen(mk.x, mk.y, vx, vy, vw, vh, st.camX, st.camY, ppm, sx, sy);
+            if (sx < vx - 14.0f || sx > vx + vw + 14.0f || sy < vy - 14.0f || sy > vy + vh + 14.0f) continue;
+
+            bool covered = false;
+            for (const auto& tp : activeSpriteTraces) {
+                const float dx = tp.x - mk.x;
+                const float dy = tp.y - mk.y;
+                if (dx * dx + dy * dy <= 324.0f) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered) continue;
+
+            drawMapBadge(sx, sy, mk.visual, (mk.area == 0u) ? warpR : enexR);
+
+            const float hd = std::hypot(mx - sx, my - sy);
+            if (hd < bestHoverD) {
+                bestHoverD  = hd;
+                hoveredName = ui::Loc(mk.visual.nameRus, mk.visual.nameEng);
+                hoveredDist = std::hypot(mk.x - playerPos.x, mk.y - playerPos.y);
+                hoveredSx   = sx;
+                hoveredSy   = sy;
+            }
+        }
+    }
+
+    // 7b. Active Vanilla & Modded CRadar::ms_RadarTrace Blips
+    for (int i = 0; i < sa::radar::MAX_RADAR_TRACES; ++i) {
+        const uint8_t* t = traceBase + static_cast<size_t>(i) * sa::radar::RADAR_TRACE_STRIDE;
+        if (!sa_map::TraceIsInUse(t)) continue;
+        if (sa_map::TraceDisplay(t) < 2u) continue; // Skip NEITHER (0) and MARKER_ONLY (1)
 
         const uint32_t rawCol = *reinterpret_cast<const uint32_t*>(t + 0x00);
         const int32_t  handle = *reinterpret_cast<const int32_t*>(t + 0x04);
         const uint8_t  sprite = t[0x24];
-        const uint8_t  btype  = t[0x26];
+        const uint8_t  btype  = sa_map::TraceType(t);
+        const bool     friendB= sa_map::TraceIsFriendly(t);
         if (bus && bus->hasPersonalVehicle && btype == 1u && handle == bus->personalVehHandle) {
             continue; // Rendered with dedicated Personal Vehicle Car icon below
         }
 
         float bx = 0.0f, by = 0.0f, bz = 0.0f;
-        sa_map::ResolveTraceWorldPos(t, bx, by, bz);
+        if (!sa_map::ResolveTraceWorldPos(t, bx, by, bz)) continue;
 
         float sx, sy;
         WorldToMapScreen(bx, by, vx, vy, vw, vh, st.camX, st.camY, ppm, sx, sy);
         if (sx < vx - 14.0f || sx > vx + vw + 14.0f || sy < vy - 14.0f || sy > vy + vh + 14.0f) continue;
 
-        const auto vis = sa_map::GetBlipVisual(sprite, rawCol);
-        const float r  = (sprite == 41u) ? 9.4f : ((sprite == 0u) ? 5.8f : 8.4f);
+        const auto vis = sa_map::GetBlipVisual(sprite, rawCol, friendB);
+        const float r  = (sprite == 41u) ? 11.8f : ((sprite == 0u) ? 7.4f : 10.5f);
         drawMapBadge(sx, sy, vis, r);
 
         const float hd = std::hypot(mx - sx, my - sy);
@@ -436,7 +487,7 @@ inline void RenderMap(const ui::MenuShellMetrics& m, float mx, float my) {
         if (sx >= vx - 14.0f && sx <= vx + vw + 14.0f && sy >= vy - 14.0f && sy <= vy + vh + 14.0f) {
             sa_map::BlipVisual pvVis{modbus::VectorIcon::Car, "", "Личный транспорт", "Personal Vehicle",
                                      PackRgba(52, 168, 245, 252), PackRgba(252, 252, 255, 255), true};
-            drawMapBadge(sx, sy, pvVis, 9.2f);
+            drawMapBadge(sx, sy, pvVis, 11.5f);
             const float hd = std::hypot(mx - sx, my - sy);
             if (hd < bestHoverD) {
                 bestHoverD  = hd;
@@ -495,53 +546,63 @@ inline void RenderMap(const ui::MenuShellMetrics& m, float mx, float my) {
             std::snprintf(statusBuf, sizeof(statusBuf), "%s   %.1fx",
                           ui::Loc("САН-АНДРЕАС", "SAN ANDREAS").c_str(), st.zoom);
         }
-        const float pw = std::max(132.0f, api->measureTextWidth(statusBuf, static_cast<uint8_t>(modbus::FontRole::Bold), 13.0f) + 22.0f);
-        ui::prim::Panel(vx + 12.0f, vy + 12.0f, pw, 28.0f,
-                        ui::WithAlpha(th.bgHeader, 0.92f),
+        const float pw = std::max(168.0f, api->measureTextWidth(statusBuf, static_cast<uint8_t>(modbus::FontRole::Bold), 16.5f) + 28.0f);
+        ui::prim::Panel(vx + 14.0f, vy + 14.0f, pw, 36.0f,
+                        ui::WithAlpha(th.bgHeader, 0.94f),
                         th.showBorders ? th.borderSubtle : sa::CRGBA{0, 0, 0, 0});
-        api->drawText(vx + 23.0f, vy + 18.5f, pw - 16.0f, statusBuf,
-                      static_cast<uint8_t>(modbus::FontRole::Bold), 13.0f, 1,
+        api->drawText(vx + 28.0f, vy + 22.0f, pw - 20.0f, statusBuf,
+                      static_cast<uint8_t>(modbus::FontRole::Bold), 16.5f, 1,
                       gps.active ? gps.routeColor : ui::prim::PackRgba(th.textSelected), false);
     }
 
     // 10. Toggleable Compact Right-Side Legend Panel (Key L)
     if (st.showLegend && vw >= 520.0f) {
-        const float lw = 204.0f;
-        const float lh = 238.0f;
-        const float lx = vx + vw - lw - 12.0f;
-        const float ly = vy + 12.0f;
+        const float lw = 276.0f;
+        const float lh = 364.0f;
+        const float lx = vx + vw - lw - 14.0f;
+        const float ly = vy + 14.0f;
         ui::prim::Panel(lx, ly, lw, lh,
-                        ui::WithAlpha(th.bgBody, 0.90f),
+                        ui::WithAlpha(th.bgBody, 0.92f),
                         th.showBorders ? th.borderSubtle : sa::CRGBA{0, 0, 0, 0});
-        api->drawText(lx + 12.0f, ly + 10.0f, lw - 24.0f,
+        api->drawText(lx + 14.0f, ly + 11.0f, lw - 28.0f,
                       ui::Loc("ЛЕГЕНДА", "LEGEND").c_str(),
-                      static_cast<uint8_t>(modbus::FontRole::Bold), 12.5f, 1,
+                      static_cast<uint8_t>(modbus::FontRole::Bold), 16.5f, 1,
                       ui::prim::PackRgba(th.textTitle), false);
-        ui::prim::Divider(lx + 10.0f, ly + 30.0f, lw - 20.0f, 1.0f, th.divider);
+        ui::prim::Divider(lx + 12.0f, ly + 36.0f, lw - 24.0f, 1.0f, th.divider);
 
-        struct LegendRow { uint8_t sprite; uint32_t rawCol; bool isPersonalVeh; };
+        struct LegendRow { uint8_t sprite; uint32_t rawCol; uint8_t special; }; // 0=sprite, 1=personalVeh, 2=interior, 3=warp
         constexpr LegendRow kLegend[] = {
-            {41, 0, false}, {0, 0xF2CE4EFFu, false}, {0, 0, true}, {15, 0, false},
-            {6, 0, false}, {27, 0, false}, {55, 0, false}, {45, 0, false}, {50, 0, false}
+            {41, 0, 0}, {0, 0xF2CE4EFFu, 0}, {0, 0, 1}, {15, 0, 0},
+            {6, 0, 0}, {27, 0, 0}, {55, 0, 0}, {45, 0, 0}, {50, 0, 0},
+            {0, 0, 2}, {0, 0, 3}
         };
-        float rowY = ly + 38.0f;
+        float rowY = ly + 46.0f;
         for (const auto& lr : kLegend) {
-            const sa_map::BlipVisual vis = lr.isPersonalVeh
-                ? sa_map::BlipVisual{modbus::VectorIcon::Car, "", "Личный транспорт", "Personal Vehicle",
-                                     PackRgba(52, 168, 245, 252), PackRgba(252, 252, 255, 255), true}
-                : sa_map::GetBlipVisual(lr.sprite, lr.rawCol);
-            api->drawDisc(lx + 21.0f, rowY + 7.5f, 7.2f, 16, vis.bgRgba);
-            if (vis.icon != modbus::VectorIcon::None && api->drawVectorIcon) {
-                api->drawVectorIcon(static_cast<uint8_t>(vis.icon), lx + 21.0f, rowY + 7.5f, 10.0f, vis.fgRgba);
-            } else if (vis.glyph && vis.glyph[0]) {
-                api->drawText(lx + 21.0f, rowY + 2.2f, 15.0f, vis.glyph,
-                              static_cast<uint8_t>(modbus::FontRole::Bold), 8.5f, 0, vis.fgRgba, false);
+            sa_map::BlipVisual vis{};
+            if (lr.special == 1u) {
+                vis = {modbus::VectorIcon::Car, "", "Личный транспорт", "Personal Vehicle",
+                       PackRgba(52, 168, 245, 252), PackRgba(252, 252, 255, 255), true};
+            } else if (lr.special == 2u) {
+                vis = {modbus::VectorIcon::DoorOpen, "", "Интерьер", "Interior",
+                       PackRgba(78, 164, 178, 242), PackRgba(252, 252, 255, 255), false};
+            } else if (lr.special == 3u) {
+                vis = {modbus::VectorIcon::ArrowUpDown, "", "Желтый маркер", "Warp Marker",
+                       PackRgba(238, 196, 48, 242), PackRgba(12, 14, 18, 255), false};
+            } else {
+                vis = sa_map::GetBlipVisual(lr.sprite, lr.rawCol);
             }
-            api->drawText(lx + 36.0f, rowY + 1.0f, lw - 46.0f,
+            api->drawDisc(lx + 26.0f, rowY + 10.0f, 9.5f, 18, vis.bgRgba);
+            if (vis.icon != modbus::VectorIcon::None && api->drawVectorIcon) {
+                api->drawVectorIcon(static_cast<uint8_t>(vis.icon), lx + 26.0f, rowY + 10.0f, 13.5f, vis.fgRgba);
+            } else if (vis.glyph && vis.glyph[0]) {
+                api->drawText(lx + 26.0f, rowY + 3.0f, 18.0f, vis.glyph,
+                              static_cast<uint8_t>(modbus::FontRole::Bold), 11.0f, 0, vis.fgRgba, false);
+            }
+            api->drawText(lx + 44.0f, rowY + 1.5f, lw - 54.0f,
                           ui::Loc(vis.nameRus, vis.nameEng).c_str(),
-                          static_cast<uint8_t>(modbus::FontRole::Regular), 12.0f, 1,
+                          static_cast<uint8_t>(modbus::FontRole::Regular), 15.5f, 1,
                           ui::prim::PackRgba(th.textNormal), false);
-            rowY += 21.0f;
+            rowY += 28.0f;
         }
     }
 
@@ -558,14 +619,14 @@ inline void RenderMap(const ui::MenuShellMetrics& m, float mx, float my) {
             if (hoveredDist >= 1000.0f) std::snprintf(tipBuf, sizeof(tipBuf), "%s  -  %.1f km", hoveredName.c_str(), hoveredDist / 1000.0f);
             else                        std::snprintf(tipBuf, sizeof(tipBuf), "%s  -  %d m", hoveredName.c_str(), static_cast<int>(hoveredDist));
         }
-        const float tw = std::max(104.0f, api->measureTextWidth(tipBuf, static_cast<uint8_t>(modbus::FontRole::Bold), 12.5f) + 20.0f);
-        const float tx = std::clamp(hoveredSx + 14.0f, vx + 8.0f, vx + vw - tw - 8.0f);
-        const float ty = std::clamp(hoveredSy - 34.0f, vy + 8.0f, vy + vh - 34.0f);
-        ui::prim::Panel(tx, ty, tw, 26.0f,
+        const float tw = std::max(132.0f, api->measureTextWidth(tipBuf, static_cast<uint8_t>(modbus::FontRole::Bold), 16.0f) + 26.0f);
+        const float tx = std::clamp(hoveredSx + 16.0f, vx + 8.0f, vx + vw - tw - 8.0f);
+        const float ty = std::clamp(hoveredSy - 42.0f, vy + 8.0f, vy + vh - 42.0f);
+        ui::prim::Panel(tx, ty, tw, 34.0f,
                         ui::WithAlpha(th.bgHeader, 0.96f),
                         th.showBorders ? th.accentStrip : sa::CRGBA{0, 0, 0, 0});
-        api->drawText(tx + 10.0f, ty + 5.5f, tw - 16.0f, tipBuf,
-                      static_cast<uint8_t>(modbus::FontRole::Bold), 12.5f, 1,
+        api->drawText(tx + 13.0f, ty + 8.0f, tw - 20.0f, tipBuf,
+                      static_cast<uint8_t>(modbus::FontRole::Bold), 16.0f, 1,
                       ui::prim::PackRgba(th.textSelected), false);
     }
 

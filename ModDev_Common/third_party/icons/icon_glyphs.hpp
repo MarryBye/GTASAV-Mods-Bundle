@@ -58,6 +58,48 @@ namespace lucide {
     constexpr const char* kTag         = "\xEE\x85\xBF"; // U+E17F tag (plate / price)
     constexpr const char* kSparkles    = "\xEE\x90\x92"; // U+E412 sparkles (decorations / visuals)
     constexpr const char* kStore       = "\xEE\x8F\xA4"; // U+E3E4 store (dealership / shop)
+    // Extended Map, Venue & Mission Icons (lucide.ttf)
+    constexpr const char* kScissors    = "\xEE\x85\x8E"; // U+E14E scissors
+    constexpr const char* kShip        = "\xEE\x8E\xBA"; // U+E3BA ship
+    constexpr const char* kHamburger   = "\xEE\x99\xA5"; // U+E665 hamburger
+    constexpr const char* kTractor     = "\xEE\x94\x84"; // U+E504 tractor
+    constexpr const char* kDrumstick   = "\xEE\x89\x9B"; // U+E25B drumstick
+    constexpr const char* kHouse       = "\xEE\x83\xB5"; // U+E0F5 house
+    constexpr const char* kSiren       = "\xEE\x8B\xAF"; // U+E2EF siren
+    constexpr const char* kSwords      = "\xEE\x8A\xB4"; // U+E2B4 swords
+    constexpr const char* kBanknote    = "\xEE\x81\x92"; // U+E052 banknote
+    constexpr const char* kHospital    = "\xEE\x97\x98"; // U+E5D8 hospital
+    constexpr const char* kDices       = "\xEE\x8B\x85"; // U+E2C5 dices
+    constexpr const char* kPizza       = "\xEE\x8D\x94"; // U+E354 pizza
+    constexpr const char* kFlag        = "\xEE\x83\x91"; // U+E0D1 flag
+    constexpr const char* kSave        = "\xEE\x85\x8D"; // U+E14D save
+    constexpr const char* kPenTool     = "\xEE\x84\xB1"; // U+E131 pen-tool
+    constexpr const char* kMapPin      = "\xEE\x84\x91"; // U+E111 map-pin
+    constexpr const char* kMusic       = "\xEE\x84\xA2"; // U+E122 music
+    constexpr const char* kMartini     = "\xEE\x8B\xA3"; // U+E2E3 martini
+    constexpr const char* kTruck       = "\xEE\x86\x94"; // U+E194 truck
+    constexpr const char* kDumbbell    = "\xEE\x8E\xA1"; // U+E3A1 dumbbell
+    constexpr const char* kSprayCan    = "\xEE\x92\x95"; // U+E495 spray-can
+    constexpr const char* kSkull       = "\xEE\x88\xA1"; // U+E221 skull
+    constexpr const char* kHelpCircle  = "\xEE\x82\x82"; // U+E082 circle-question-mark
+    constexpr const char* kDoorOpen    = "\xEE\x8F\x96"; // U+E3D6 door-open
+    constexpr const char* kBuilding    = "\xEE\x8A\x90"; // U+E290 building-2
+    constexpr const char* kHotel       = "\xEE\x8F\xA2"; // U+E3E2 hotel
+    constexpr const char* kLandmark    = "\xEE\x88\xBA"; // U+E23A landmark
+    constexpr const char* kTicket      = "\xEE\x88\x8F"; // U+E20F ticket
+    constexpr const char* kMotorbike   = "\xEE\x9A\x98"; // U+E698 motorbike
+    constexpr const char* kGlasses     = "\xEE\x88\x8D"; // U+E20D glasses
+    constexpr const char* kCarFront    = "\xEE\x93\xBD"; // U+E4FD car-front
+    constexpr const char* kMic         = "\xEE\x84\x98"; // U+E118 mic
+    constexpr const char* kHeadphones  = "\xEE\x83\xB1"; // U+E0F1 headphones
+    constexpr const char* kBomb        = "\xEE\x8B\xBF"; // U+E2FF bomb
+    constexpr const char* kCrown       = "\xEE\x87\x96"; // U+E1D6 crown
+    constexpr const char* kLeaf        = "\xEE\x8B\x9E"; // U+E2DE leaf
+    constexpr const char* kBriefcase   = "\xEE\x81\xA2"; // U+E062 briefcase
+    constexpr const char* kSpade       = "\xEE\x92\x99"; // U+E499 spade
+    constexpr const char* kBot         = "\xEE\x86\xBB"; // U+E1BB bot
+    constexpr const char* kTarget      = "\xEE\x86\x80"; // U+E180 target
+    constexpr const char* kFuel        = "\xEE\x8A\xAF"; // U+E2AF fuel
 } // namespace lucide
 
 // --- PromptFont Input Prompts (promptfont.ttf, by Shinmera) ---

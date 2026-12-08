@@ -303,13 +303,7 @@ struct InteriorScanner {
         const float distFromGrid = std::hypot(pos.x - curOriginX, pos.y - curOriginY);
 
         if (area != cachedArea || !hasValidMap || distFromGrid > 24.0f) {
-            const bool sameAreaShift = (area == cachedArea && hasValidMap && distFromGrid <= 42.0f);
             cachedArea = area;
-            if (!sameAreaShift) {
-                entryFloorZ   = footZ;
-                floorIndex    = 0;
-                sawMultiFloor = false;
-            }
             ClearGridAt(pos.x, pos.y, footZ);
             lastRetryMs   = nowMs;
             floorChangeMs = 0;
@@ -324,8 +318,6 @@ struct InteriorScanner {
                     floorChangeMs = nowMs;
                 } else if ((nowMs - floorChangeMs) >= 160u) {
                     ClearGridAt(pos.x, pos.y, footZ);
-                    floorIndex = static_cast<int>(std::round((activeFloorZ - entryFloorZ) / 3.2f));
-                    if (floorIndex != 0) sawMultiFloor = true;
                     floorChangeMs = 0;
                 }
             } else {
@@ -449,19 +441,6 @@ struct InteriorScanner {
                 if (!westConn)                          drawEdge(wx0, wy0, wx0, wy1);
                 if (!southConn)                         drawEdge(wx0, wy0, wx1, wy0);
             }
-        }
-
-        // 3. Multi-story floor badge ("2F", "B1")
-        if (sawMultiFloor || floorIndex != 0) {
-            char fbuf[16];
-            if (floorIndex >= 0) std::snprintf(fbuf, sizeof(fbuf), "%dF", floorIndex + 1);
-            else                 std::snprintf(fbuf, sizeof(fbuf), "B%d", -floorIndex);
-            const float bx = rr - 30.0f;
-            const float by = rt + 6.0f;
-            api->drawRect(bx, by, 24.0f, 15.0f, PackRgba(8, 10, 14, 210), 3.0f);
-            api->drawText(bx + 12.0f, by + 1.5f, 22.0f, fbuf,
-                          static_cast<uint8_t>(modbus::FontRole::Bold), 11.5f, 0,
-                          ui::prim::PackRgba(th.accentStrip), false);
         }
     }
 };
@@ -698,12 +677,13 @@ inline void RenderAllRadarBlips(modbus::ImGuiApi* api, const sa::CPed* playerPed
     const float   radSq          = rad * rad;
 
     struct TraceSnap {
-        int32_t handle;
-        float   x, y, z;
+        int32_t  handle;
+        float    x, y, z;
         uint32_t color;
-        uint8_t sprite;
-        uint8_t type;
-        bool    shortRange;
+        uint8_t  sprite;
+        uint8_t  type;
+        bool     shortRange;
+        bool     friendly;
     };
     TraceSnap traces[sa::radar::MAX_RADAR_TRACES];
     int traceCount = 0;
@@ -711,17 +691,23 @@ inline void RenderAllRadarBlips(modbus::ImGuiApi* api, const sa::CPed* playerPed
     const uint8_t* traceBase = sa::radar::GetTraceTable();
     for (int i = 0; i < sa::radar::MAX_RADAR_TRACES; ++i) {
         const uint8_t* t = traceBase + static_cast<size_t>(i) * sa::radar::RADAR_TRACE_STRIDE;
-        if ((t[0x25] & 0x02u) == 0u) continue; // m_bInUse
-        const uint8_t disp = t[0x27]; // m_nBlipDisplay (0=neither, 1=marker, 2=blip, 3=both)
-        if (disp == 1u) continue;
+        if (!sa_map::TraceIsInUse(t)) continue;
+        const uint8_t disp = sa_map::TraceDisplay(t); // 0=neither, 1=marker-only, 2=blip-only, 3=both
+        if (disp < 2u) continue;
+
+        float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+        if (!sa_map::ResolveTraceWorldPos(t, tx, ty, tz)) continue;
 
         TraceSnap& ts = traces[traceCount++];
         ts.color      = *reinterpret_cast<const uint32_t*>(t + 0x00);
         ts.handle     = *reinterpret_cast<const int32_t*>(t + 0x04);
-        sa_map::ResolveTraceWorldPos(t, ts.x, ts.y, ts.z);
+        ts.x          = tx;
+        ts.y          = ty;
+        ts.z          = tz;
         ts.sprite     = t[0x24];
-        ts.shortRange = (t[0x25] & 0x10u) != 0u;
-        ts.type       = t[0x26];
+        ts.shortRange = sa_map::TraceIsShortRange(t);
+        ts.friendly   = sa_map::TraceIsFriendly(t);
+        ts.type       = sa_map::TraceType(t);
     }
 
     auto insideRadar = [&](float sx, float sy) -> bool {
@@ -776,6 +762,40 @@ inline void RenderAllRadarBlips(modbus::ImGuiApi* api, const sa::CPed* playerPed
         }
     }
 
+    // 0b. Nearby CEntryExit Interior Entrances & Yellow Warp Markers (auto-deduplicated with More Radar Blips / vanilla)
+    if (drawVanillaBlips && !indoors) {
+        auto& enex = sa_map::GetEntryExits();
+        enex.Refresh();
+        const float maxDist   = radarRange * 1.05f;
+        const float maxDistSq = maxDist * maxDist;
+
+        for (const auto& mk : enex.markers) {
+            const float dxW = mk.x - originX;
+            const float dyW = mk.y - originY;
+            if (dxW * dxW + dyW * dyW > maxDistSq) continue;
+
+            // Skip if any active CRadar::ms_RadarTrace blip (vanilla or More Radar Blips) is already within 18m
+            bool covered = false;
+            for (int i = 0; i < traceCount; ++i) {
+                if (traces[i].sprite == 0u) continue;
+                const float dtx = traces[i].x - mk.x;
+                const float dty = traces[i].y - mk.y;
+                if (dtx * dtx + dty * dty <= 324.0f) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered) continue;
+
+            float rx = 0.0f, ry = 0.0f, sx = 0.0f, sy = 0.0f;
+            WorldToRadarNormalized(mk.x, mk.y, originX, originY, radarRange, cCos, cSin, rx, ry);
+            RadarNormToScreen(rx, ry, rl, rt, rr, rb, sx, sy);
+            if (!insideRadar(sx, sy)) continue;
+
+            DrawRadarSpriteBadge(api, sx, sy, mk.visual, (mk.area == 0u) ? 7.2f : 8.0f);
+        }
+    }
+
     // 1. Render vanilla CRadar::ms_RadarTrace blips (when ImGui Vector Radar owns rendering)
     const auto* bus = modbus::GetBus();
     if (drawVanillaBlips) {
@@ -795,7 +815,7 @@ inline void RenderAllRadarBlips(modbus::ImGuiApi* api, const sa::CPed* playerPed
             float rx = 0.0f, ry = 0.0f;
             WorldToRadarNormalized(ts.x, ts.y, originX, originY, radarRange, cCos, cSin, rx, ry);
 
-            const auto vis = sa_map::GetBlipVisual(ts.sprite, ts.color);
+            const auto vis = sa_map::GetBlipVisual(ts.sprite, ts.color, ts.friendly);
             const bool allowClamp = !indoors && !ts.shortRange && vis.clampEdge;
             const bool outOfBounds = isCircle ? (std::hypot(rx, ry) > 0.94f)
                                               : (std::max(std::fabs(rx), std::fabs(ry)) > 0.94f);
@@ -807,9 +827,9 @@ inline void RenderAllRadarBlips(modbus::ImGuiApi* api, const sa::CPed* playerPed
             float sx = 0.0f, sy = 0.0f;
             RadarNormToScreen(rx, ry, rl, rt, rr, rb, sx, sy);
             if (ts.sprite == 0u) {
-                DrawRadarBlipDot(api, sx, sy, ts.z - playerPos.z, vis.bgRgba, false, 0u, 1.08f);
+                DrawRadarBlipDot(api, sx, sy, ts.z - playerPos.z, vis.bgRgba, false, 0u, 1.15f);
             } else {
-                DrawRadarSpriteBadge(api, sx, sy, vis, (ts.sprite == 41u) ? 7.8f : 7.2f);
+                DrawRadarSpriteBadge(api, sx, sy, vis, (ts.sprite == 41u) ? 9.8f : 9.0f);
             }
         }
 
@@ -822,7 +842,7 @@ inline void RenderAllRadarBlips(modbus::ImGuiApi* api, const sa::CPed* playerPed
             RadarNormToScreen(rx, ry, rl, rt, rr, rb, sx, sy);
             sa_map::BlipVisual pvVis{modbus::VectorIcon::Car, "", "Личный транспорт", "Personal Vehicle",
                                      PackRgba(52, 168, 245, 252), PackRgba(252, 252, 255, 255), true};
-            DrawRadarSpriteBadge(api, sx, sy, pvVis, 7.6f);
+            DrawRadarSpriteBadge(api, sx, sy, pvVis, 9.5f);
         }
     }
 
@@ -912,10 +932,10 @@ inline void RenderRadarTopChrome(modbus::ImGuiApi* api, const sa::CPed* playerPe
         }
         const float px = rl + 6.0f;
         const float py = rt + 6.0f;
-        const float w  = std::max(38.0f, api->measureTextWidth(distBuf, static_cast<uint8_t>(modbus::FontRole::Bold), 11.0f) + 12.0f);
-        api->drawRect(px, py, w, 16.0f, PackRgba(8, 10, 14, 212), 3.0f);
-        api->drawText(px + w * 0.5f, py + 1.8f, w, distBuf,
-                      static_cast<uint8_t>(modbus::FontRole::Bold), 11.0f, 0, gps.routeColor, false);
+        const float w  = std::max(46.0f, api->measureTextWidth(distBuf, static_cast<uint8_t>(modbus::FontRole::Bold), 13.0f) + 14.0f);
+        api->drawRect(px, py, w, 20.0f, PackRgba(8, 10, 14, 218), 4.0f);
+        api->drawText(px + w * 0.5f, py + 2.5f, w, distBuf,
+                      static_cast<uint8_t>(modbus::FontRole::Bold), 13.0f, 0, gps.routeColor, false);
     }
 
     // 2. Crisp North 'N' badge pinned cleanly to the radar rim (NEVER covered by backdrop!)
@@ -925,10 +945,10 @@ inline void RenderRadarTopChrome(modbus::ImGuiApi* api, const sa::CPed* playerPe
         ClampRadarNormToEdge(nRx, nRy, isCircle, 0.98f);
         float nx = 0.0f, ny = 0.0f;
         RadarNormToScreen(nRx, nRy, rl, rt, rr, rb, nx, ny);
-        api->drawDisc(nx, ny, 8.2f, 20, PackRgba(8, 10, 14, 245));
-        api->drawDisc(nx, ny, 6.7f, 20, PackRgba(24, 28, 36, 245));
-        api->drawText(nx, ny - 5.8f, 16.0f, "N",
-                      static_cast<uint8_t>(modbus::FontRole::Bold), 11.0f, 0,
+        api->drawDisc(nx, ny, 9.6f, 20, PackRgba(8, 10, 14, 245));
+        api->drawDisc(nx, ny, 8.0f, 20, PackRgba(24, 28, 36, 245));
+        api->drawText(nx, ny - 6.8f, 18.0f, "N",
+                      static_cast<uint8_t>(modbus::FontRole::Bold), 13.0f, 0,
                       ui::prim::PackRgba(th.textSelected), false);
     }
 
@@ -985,8 +1005,14 @@ inline void RenderRadarOverlays(const sa::CPed* playerPed, float rl, float rt, f
     const bool indoors        = (activeArea != 0);
 
     const sa::CVector playerPos = playerPed->GetPosition();
-    const float cCos       = *reinterpret_cast<const float*>(0x00BA8308);
-    const float cSin       = *reinterpret_cast<const float*>(0x00BA830C);
+    // Always refresh CRadar cached sin/cos BEFORE reading (RenderModernPlayerHud runs before CHud::DrawRadar!)
+    reinterpret_cast<void(__cdecl*)()>(0x00583670)(); // CRadar::CalculateCachedSinCos
+    float cCos = *reinterpret_cast<const float*>(0x00BA8308);
+    float cSin = *reinterpret_cast<const float*>(0x00BA830C);
+    if (!std::isfinite(cCos) || !std::isfinite(cSin) || std::hypot(cCos, cSin) < 0.1f) {
+        cCos = 1.0f;
+        cSin = 0.0f;
+    }
     const float originX    = indoors ? playerPos.x : *reinterpret_cast<const float*>(0x00BAA248);
     const float originY    = indoors ? playerPos.y : *reinterpret_cast<const float*>(0x00BAA24C);
     const float radarRange = indoors ? detail::kIndoorRange : std::max(55.0f, *reinterpret_cast<const float*>(0x00BA8314));

@@ -718,47 +718,24 @@ inline void RenderAllRadarBlips(modbus::ImGuiApi* api, const sa::CPed* playerPed
         return sx >= rl + 4.0f && sx <= rr - 4.0f && sy >= rt + 4.0f && sy <= rb - 4.0f;
     };
 
-    // 0. Nearby World Weapon / Health / Armor Pickups (CPickups::aPickUps @ 0x009788C0, 620 x 0x20)
-    if (drawVanillaBlips) {
-        const uint8_t* pickupBase = reinterpret_cast<const uint8_t*>(0x009788C0);
-        const float maxPickDist   = indoors ? (kIndoorRange * 1.1f) : std::min(115.0f, radarRange * 1.05f);
+    // 0. Nearby 100% Collectibles (Tags, Oysters, Horseshoes, Snapshots, Stunt Jumps), Police Bribes & Street Pickups
+    if (drawVanillaBlips && !indoors) {
+        auto& coll = sa_map::GetCollectibles();
+        coll.Refresh();
+        const float maxPickDist   = std::min(115.0f, radarRange * 1.05f);
         const float maxPickDistSq = maxPickDist * maxPickDist;
-        for (int i = 0; i < 620; ++i) {
-            const uint8_t* pk = pickupBase + static_cast<size_t>(i) * 0x20u;
-            const uint8_t ptype = pk[0x1C];
-            const uint8_t pflag = pk[0x1D];
-            const void*   pobj  = *reinterpret_cast<void* const*>(pk + 0x04);
-            if (ptype == 0u || (pflag & 0x01u) != 0u || !pobj) continue;
-
-            const int16_t model = *reinterpret_cast<const int16_t*>(pk + 0x18);
-            const bool isWeapon = (model >= 321 && model <= 372);
-            const bool isHealth = (model == 1240);
-            const bool isArmor  = (model == 1242);
-            if (!isWeapon && !isHealth && !isArmor) continue;
-
-            const float px = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x10)) * 0.125f;
-            const float py = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x12)) * 0.125f;
-            const float pz = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x14)) * 0.125f;
-            if (std::fabs(pz - playerPos.z) > 16.0f) continue;
-            const float dxW = px - playerPos.x;
-            const float dyW = py - playerPos.y;
+        for (const auto& c : coll.items) {
+            if (std::fabs(c.z - playerPos.z) > 26.0f) continue;
+            const float dxW = c.x - originX;
+            const float dyW = c.y - originY;
             if (dxW * dxW + dyW * dyW > maxPickDistSq) continue;
 
             float rx = 0.0f, ry = 0.0f, sx = 0.0f, sy = 0.0f;
-            WorldToRadarNormalized(px, py, originX, originY, radarRange, cCos, cSin, rx, ry);
+            WorldToRadarNormalized(c.x, c.y, originX, originY, radarRange, cCos, cSin, rx, ry);
             RadarNormToScreen(rx, ry, rl, rt, rr, rb, sx, sy);
             if (!insideRadar(sx, sy)) continue;
 
-            if (isWeapon) {
-                api->drawDisc(sx, sy, 4.4f, 14, PackRgba(8, 10, 14, 225));
-                api->drawDisc(sx, sy, 3.2f, 14, PackRgba(236, 178, 56, 240));
-            } else if (isHealth) {
-                api->drawDisc(sx, sy, 4.6f, 14, PackRgba(8, 10, 14, 225));
-                api->drawDisc(sx, sy, 3.4f, 14, PackRgba(72, 212, 102, 245));
-            } else {
-                api->drawDisc(sx, sy, 4.6f, 14, PackRgba(8, 10, 14, 225));
-                api->drawDisc(sx, sy, 3.4f, 14, PackRgba(76, 172, 246, 245));
-            }
+            DrawRadarSpriteBadge(api, sx, sy, c.visual, c.isMinorUtil ? 6.0f : 6.8f);
         }
     }
 

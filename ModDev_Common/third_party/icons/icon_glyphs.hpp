@@ -100,6 +100,10 @@ namespace lucide {
     constexpr const char* kBot         = "\xEE\x86\xBB"; // U+E1BB bot
     constexpr const char* kTarget      = "\xEE\x86\x80"; // U+E180 target
     constexpr const char* kFuel        = "\xEE\x8A\xAF"; // U+E2AF fuel
+    constexpr const char* kShell       = "\xEE\x93\xB7"; // U+E4F7 shell (oysters)
+    constexpr const char* kMagnet      = "\xEE\x8A\xB5"; // U+E2B5 magnet (horseshoes)
+    constexpr const char* kChevronsUp  = "\xEE\x81\xB4"; // U+E074 chevrons-up (stunt jumps)
+    constexpr const char* kBrush       = "\xEE\x87\x93"; // U+E1D3 brush (gang tags)
 } // namespace lucide
 
 // --- PromptFont Input Prompts (promptfont.ttf, by Shinmera) ---

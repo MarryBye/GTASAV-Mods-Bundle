@@ -1127,6 +1127,10 @@ ResolvedIconGlyph ResolveIconGlyph(uint8_t iconId) {
         case V::Bot:            return {g_fontLucide,  icons::lucide::kBot,         1.04f, false};
         case V::Target:         return {g_fontLucide,  icons::lucide::kTarget,      1.04f, false};
         case V::Fuel:           return {g_fontLucide,  icons::lucide::kFuel,        1.04f, false};
+        case V::Shell:          return {g_fontLucide,  icons::lucide::kShell,       1.04f, false};
+        case V::Magnet:         return {g_fontLucide,  icons::lucide::kMagnet,      1.04f, false};
+        case V::ChevronsUp:     return {g_fontLucide,  icons::lucide::kChevronsUp,  1.06f, false};
+        case V::Brush:          return {g_fontLucide,  icons::lucide::kBrush,       1.04f, false};
         default:                return {};
     }
 }
@@ -2949,7 +2953,8 @@ void LoadUnicodeFonts() {
                 icons::lucide::kMotorbike, icons::lucide::kGlasses, icons::lucide::kCarFront, icons::lucide::kMic,
                 icons::lucide::kHeadphones, icons::lucide::kBomb, icons::lucide::kCrown, icons::lucide::kLeaf,
                 icons::lucide::kBriefcase, icons::lucide::kSpade, icons::lucide::kBot, icons::lucide::kTarget,
-                icons::lucide::kFuel
+                icons::lucide::kFuel, icons::lucide::kShell, icons::lucide::kMagnet, icons::lucide::kChevronsUp,
+                icons::lucide::kBrush
             };
             for (const char* g : kLucideList) b.AddText(g);
             b.BuildRanges(&s_lucideRanges);

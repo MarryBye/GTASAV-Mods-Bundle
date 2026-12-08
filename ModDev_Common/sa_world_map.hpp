@@ -1314,4 +1314,181 @@ inline EntryExitScanner& GetEntryExits() {
     return s;
 }
 
+// ============================================================================
+// Live 100% Collectibles & Utility Pickups Scanner
+// Tags (100), Oysters (50), Horseshoes (50), Snapshots (50), Stunt Jumps (70),
+// Police Bribes, Health, Armor & Street Weapons — collected items auto-hide!
+// ============================================================================
+struct WorldCollectible {
+    float      x           = 0.0f;
+    float      y           = 0.0f;
+    float      z           = 0.0f;
+    bool       isMinorUtil = false; // true = Health/Armor/Weapon (shown zoomed-in on world map & nearby on radar)
+    BlipVisual visual{};
+};
+
+struct CollectibleScanner {
+    static constexpr size_t kStuntJumpStride = 0x44; // Verified sizeof(CStuntJump) in GTA SA 1.0 US
+
+    uint32_t lastScanMs = 0;
+    std::vector<WorldCollectible> items;
+
+    static bool ValidateStuntPool(const sa::CPoolRaw* pool) {
+        if (!pool || IsBadReadPtr(pool, sizeof(sa::CPoolRaw))) return false;
+        if (pool->size < 64 || pool->size > 1024) return false;
+        if (!pool->objects || !pool->byteMap) return false;
+        if (IsBadReadPtr(pool->byteMap, static_cast<size_t>(pool->size))) return false;
+        if (IsBadReadPtr(pool->objects, static_cast<size_t>(pool->size) * kStuntJumpStride)) return false;
+
+        int valid = 0;
+        const int lim = std::min(pool->size, 256);
+        for (int i = 0; i < lim; ++i) {
+            if ((pool->byteMap[i] & 0x80u) != 0u) continue;
+            const uint8_t* sj = pool->objects + static_cast<size_t>(i) * kStuntJumpStride;
+            const float x0 = *reinterpret_cast<const float*>(sj + 0x00);
+            const float y0 = *reinterpret_cast<const float*>(sj + 0x04);
+            const float z0 = *reinterpret_cast<const float*>(sj + 0x08);
+            const float x1 = *reinterpret_cast<const float*>(sj + 0x0C);
+            const float y1 = *reinterpret_cast<const float*>(sj + 0x10);
+            const float z1 = *reinterpret_cast<const float*>(sj + 0x14);
+            const int32_t reward = *reinterpret_cast<const int32_t*>(sj + 0x3C);
+            if (std::isfinite(x0) && std::isfinite(y0) && std::isfinite(z0) &&
+                std::isfinite(x1) && std::isfinite(y1) && std::isfinite(z1) &&
+                std::fabs(x0) <= 3100.0f && std::fabs(y0) <= 3100.0f &&
+                std::fabs(x1 - x0) <= 120.0f && std::fabs(y1 - y0) <= 120.0f &&
+                z0 >= -50.0f && z0 <= 600.0f &&
+                reward >= 100 && reward <= 10000)
+            {
+                if (++valid >= 5) return true;
+            }
+        }
+        return false;
+    }
+
+    static const sa::CPoolRaw* ResolveStuntJumpPool() {
+        for (uintptr_t addr = 0x00A9A870u; addr <= 0x00A9A8B8u; addr += 4u) {
+            if (IsBadReadPtr(reinterpret_cast<const void*>(addr), 4)) continue;
+            const auto* p = *reinterpret_cast<const sa::CPoolRaw* const*>(addr);
+            if (ValidateStuntPool(p)) return p;
+        }
+        return nullptr;
+    }
+
+    void Refresh(bool force = false) {
+        const uint32_t nowMs = GetTickCount();
+        if (!force && lastScanMs != 0 && (nowMs - lastScanMs) < 1200u) return;
+        lastScanMs = nowMs;
+        items.clear();
+        items.reserve(450);
+
+        auto pack = [](uint8_t r, uint8_t g, uint8_t b, uint8_t a = 246u) -> uint32_t {
+            return (static_cast<uint32_t>(r) << 24) | (static_cast<uint32_t>(g) << 16) |
+                   (static_cast<uint32_t>(b) << 8)  | static_cast<uint32_t>(a);
+        };
+        const uint32_t kWhite = pack(252, 252, 255, 255);
+        const uint32_t kDark  = pack(12, 14, 18, 255);
+        using VI = modbus::VectorIcon;
+
+        const BlipVisual visTag       {VI::Brush,      "", "Граффити",          "Gang Tag",     pack(56, 198, 96),   kWhite, false};
+        const BlipVisual visOyster    {VI::Shell,      "", "Ракушка",           "Oyster",       pack(44, 192, 214),  kWhite, false};
+        const BlipVisual visHorseshoe {VI::Magnet,     "", "Подкова",           "Horseshoe",    pack(236, 188, 48),  kDark,  false};
+        const BlipVisual visSnapshot  {VI::Camera,     "", "Снимок",            "Snapshot",     pack(150, 98, 232),  kWhite, false};
+        const BlipVisual visStunt     {VI::ChevronsUp, "", "Уникальный прыжок", "Stunt Jump",   pack(238, 132, 42),  kWhite, false};
+        const BlipVisual visBribe     {VI::StarFilled, "", "Снижение розыска",  "Police Bribe", pack(56, 152, 246),  kWhite, false};
+        const BlipVisual visHealth    {VI::Heart,      "", "Аптечка",           "Health",       pack(64, 206, 98),   kWhite, false};
+        const BlipVisual visArmor     {VI::Shield,     "", "Бронежилет",        "Body Armor",   pack(72, 168, 242),  kWhite, false};
+        const BlipVisual visWeapon    {VI::Weapon,     "", "Оружие",            "Weapon",       pack(232, 172, 52),  kDark,  false};
+
+        // 1. Unsprayed Gang Tags (CTagManager::ms_tagDesc @ 0x00A9A8C0, count @ 0x00A9AD70)
+        {
+            const int32_t numTags = std::clamp(*reinterpret_cast<const int32_t*>(0x00A9AD70), 0, 150);
+            const uint8_t* tagArr = reinterpret_cast<const uint8_t*>(0x00A9A8C0);
+            for (int32_t i = 0; i < numTags; ++i) {
+                const uint8_t* td    = tagArr + static_cast<size_t>(i) * 8u;
+                const uint8_t* ent   = *reinterpret_cast<const uint8_t* const*>(td + 0x00);
+                const uint8_t  alpha = td[0x04];
+                if (!ent || alpha > 228u || IsBadReadPtr(ent, 0x38)) continue; // Already sprayed (>228)
+
+                float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+                const auto* mat = *reinterpret_cast<const sa::CMatrix* const*>(ent + 0x14);
+                if (mat && !IsBadReadPtr(mat, sizeof(sa::CMatrix))) {
+                    tx = mat->pos.x; ty = mat->pos.y; tz = mat->pos.z;
+                } else {
+                    tx = *reinterpret_cast<const float*>(ent + 0x04);
+                    ty = *reinterpret_cast<const float*>(ent + 0x08);
+                    tz = *reinterpret_cast<const float*>(ent + 0x0C);
+                }
+                if (std::isfinite(tx) && std::isfinite(ty) && std::isfinite(tz) &&
+                    std::fabs(tx) <= 3050.0f && std::fabs(ty) <= 3050.0f && tz > -40.0f && tz < 750.0f)
+                {
+                    items.push_back({tx, ty, tz, false, visTag});
+                }
+            }
+        }
+
+        // 2. Uncollected Pickups: Oysters (953), Horseshoes (954), Snapshots (1253), Police Bribes (1247),
+        //    plus Health (1240), Armor (1242), and Street Weapons (321..372)
+        {
+            const uint8_t* pickupBase = reinterpret_cast<const uint8_t*>(0x009788C0);
+            for (int i = 0; i < 620; ++i) {
+                const uint8_t* pk = pickupBase + static_cast<size_t>(i) * 0x20u;
+                const uint8_t ptype = pk[0x1C];
+                const uint8_t pflag = pk[0x1D];
+                if (ptype == 0u || (pflag & 0x01u) != 0u) continue;
+
+                const int16_t model = *reinterpret_cast<const int16_t*>(pk + 0x18);
+                const float px = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x10)) * 0.125f;
+                const float py = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x12)) * 0.125f;
+                const float pz = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x14)) * 0.125f;
+                if (std::fabs(px) > 3050.0f || std::fabs(py) > 3050.0f || pz <= -60.0f || pz >= 750.0f) continue;
+
+                if (model == 953) {
+                    items.push_back({px, py, pz, false, visOyster});
+                } else if (model == 954) {
+                    items.push_back({px, py, pz, false, visHorseshoe});
+                } else if (model == 1253) {
+                    items.push_back({px, py, pz, false, visSnapshot});
+                } else if (model == 1247) {
+                    items.push_back({px, py, pz, false, visBribe});
+                } else if (model == 1240) {
+                    items.push_back({px, py, pz, true, visHealth});
+                } else if (model == 1242) {
+                    items.push_back({px, py, pz, true, visArmor});
+                } else if (model >= 321 && model <= 372) {
+                    items.push_back({px, py, pz, true, visWeapon});
+                }
+            }
+        }
+
+        // 3. Uncompleted Unique Stunt Jumps (CStuntJumpManager::mp_poolStuntJumps)
+        if (const sa::CPoolRaw* sjPool = ResolveStuntJumpPool()) {
+            const int lim = std::min(sjPool->size, 512);
+            for (int i = 0; i < lim; ++i) {
+                if ((sjPool->byteMap[i] & 0x80u) != 0u) continue;
+                const uint8_t* sj = sjPool->objects + static_cast<size_t>(i) * kStuntJumpStride;
+                if (sj[0x40] != 0u) continue; // Already completed!
+                const float x0 = *reinterpret_cast<const float*>(sj + 0x00);
+                const float y0 = *reinterpret_cast<const float*>(sj + 0x04);
+                const float z0 = *reinterpret_cast<const float*>(sj + 0x08);
+                const float x1 = *reinterpret_cast<const float*>(sj + 0x0C);
+                const float y1 = *reinterpret_cast<const float*>(sj + 0x10);
+                const float z1 = *reinterpret_cast<const float*>(sj + 0x14);
+                const float cx = (x0 + x1) * 0.5f;
+                const float cy = (y0 + y1) * 0.5f;
+                const float cz = (z0 + z1) * 0.5f;
+                if (std::isfinite(cx) && std::isfinite(cy) && std::isfinite(cz) &&
+                    std::fabs(cx) <= 3050.0f && std::fabs(cy) <= 3050.0f && cz > -40.0f && cz < 600.0f)
+                {
+                    items.push_back({cx, cy, cz, false, visStunt});
+                }
+            }
+        }
+    }
+};
+
+inline CollectibleScanner& GetCollectibles() {
+    static CollectibleScanner s;
+    return s;
+}
+
 } // namespace sa_map

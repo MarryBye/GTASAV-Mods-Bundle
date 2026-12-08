@@ -310,7 +310,11 @@ enum class VectorIcon : uint8_t {
     Spade,
     Bot,
     Target,
-    Fuel
+    Fuel,
+    Shell,
+    Magnet,
+    ChevronsUp,
+    Brush
 };
 
 // Standard clickable HintBar action IDs (GTA V-style bottom interactive pills!)

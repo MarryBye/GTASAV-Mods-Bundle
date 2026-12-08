@@ -394,6 +394,32 @@ inline void RenderMap(const ui::MenuShellMetrics& m, float mx, float my) {
         }
     };
 
+    // 7a0. Live 100% Collectibles (Tags, Oysters, Horseshoes, Snapshots, Stunt Jumps) & Police Bribes
+    //      + Street Pickups (Health, Armor, Weapons) when zoomed in >= 2.2x!
+    {
+        auto& coll = sa_map::GetCollectibles();
+        coll.Refresh();
+        const float colR  = std::clamp(5.2f + st.zoom * 0.45f, 5.4f, 8.2f);
+        const float utilR = std::clamp(4.8f + st.zoom * 0.40f, 5.0f, 7.4f);
+        for (const auto& c : coll.items) {
+            if (c.isMinorUtil && st.zoom < 2.2f) continue;
+            float sx, sy;
+            WorldToMapScreen(c.x, c.y, vx, vy, vw, vh, st.camX, st.camY, ppm, sx, sy);
+            if (sx < vx - 14.0f || sx > vx + vw + 14.0f || sy < vy - 14.0f || sy > vy + vh + 14.0f) continue;
+
+            drawMapBadge(sx, sy, c.visual, c.isMinorUtil ? utilR : colR);
+
+            const float hd = std::hypot(mx - sx, my - sy);
+            if (hd < bestHoverD) {
+                bestHoverD  = hd;
+                hoveredName = ui::Loc(c.visual.nameRus, c.visual.nameEng);
+                hoveredDist = std::hypot(c.x - playerPos.x, c.y - playerPos.y);
+                hoveredSx   = sx;
+                hoveredSy   = sy;
+            }
+        }
+    }
+
     // 7a. Live CEntryExit Interior Entrances & Yellow Warp Markers (drawn underneath mission/main blips!)
     // Collect active sprite trace coords first so we never duplicate vanilla or More Radar Blips icons!
     const uint8_t* traceBase = sa::radar::GetTraceTable();

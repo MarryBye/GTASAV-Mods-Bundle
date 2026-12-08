@@ -402,6 +402,7 @@ inline void RenderMap(const ui::MenuShellMetrics& m, float mx, float my) {
         const float colR  = std::clamp(5.2f + st.zoom * 0.45f, 5.4f, 8.2f);
         const float utilR = std::clamp(4.8f + st.zoom * 0.40f, 5.0f, 7.4f);
         for (const auto& c : coll.items) {
+            if (c.isIndoor) continue;
             if (c.isMinorUtil && st.zoom < 2.2f) continue;
             float sx, sy;
             WorldToMapScreen(c.x, c.y, vx, vy, vw, vh, st.camX, st.camY, ppm, sx, sy);

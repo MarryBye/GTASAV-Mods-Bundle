@@ -1220,7 +1220,7 @@ struct EntryExitScanner {
             }
         }
 
-        // Bomb Shops (8-Ball Autos El Corona LS & Welding & Weddings Redsands LV, read live from CGarages!)
+        // Bomb Shops (8-Ball Autos El Corona LS & Welding & Weddings Redsands East LV — live CGarages + exact fallback!)
         {
             const BlipVisual bombVis{
                 modbus::VectorIcon::Bomb, "", "Минирование авто", "Bomb Shop",
@@ -1228,6 +1228,17 @@ struct EntryExitScanner {
                 (252u << 24) | (252u << 16) | (255u << 8) | 255u,
                 false
             };
+            auto addBombShop = [&](float bx, float by, float bz) {
+                if (!std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(bz)) return;
+                if (std::fabs(bx) > 3050.0f || std::fabs(by) > 3050.0f) return;
+                for (const auto& m : markers) {
+                    const float dx = m.x - bx;
+                    const float dy = m.y - by;
+                    if (dx * dx + dy * dy < 625.0f) return;
+                }
+                markers.push_back({bx, by, bz, 1u, bombVis});
+            };
+
             const int32_t numGarages = sa::garages::GetCount();
             for (int32_t i = 0; i < numGarages; ++i) {
                 const uint8_t* g = sa::garages::GetGarageAt(i);
@@ -1241,21 +1252,12 @@ struct EntryExitScanner {
                 const float dy1 = *reinterpret_cast<const float*>(g + 0x10);
                 const float dx2 = *reinterpret_cast<const float*>(g + 0x14);
                 const float dy2 = *reinterpret_cast<const float*>(g + 0x18);
-                const float cx  = gx + (dx1 + dx2) * 0.5f;
-                const float cy  = gy + (dy1 + dy2) * 0.5f;
-                if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(gz)) continue;
-                if (std::fabs(cx) > 3050.0f || std::fabs(cy) > 3050.0f) continue;
-
-                bool dup = false;
-                for (const auto& m : markers) {
-                    const float dx = m.x - cx;
-                    const float dy = m.y - cy;
-                    if (dx * dx + dy * dy < 625.0f) { dup = true; break; }
-                }
-                if (!dup) {
-                    markers.push_back({cx, cy, gz, 1u, bombVis});
-                }
+                addBombShop(gx + (dx1 + dx2) * 0.5f, gy + (dy1 + dy2) * 0.5f, gz);
             }
+
+            // Guaranteed fallback for San Andreas's 2 Bomb Shops (El Corona LS & Redsands East LV)
+            addBombShop(1848.8f, -1856.3f, 13.4f); // 8-Ball Autos (El Corona, Los Santos)
+            addBombShop(2006.1f,  2310.7f, 10.8f); // Welding & Weddings (Redsands East, Las Venturas)
         }
 
         // Outdoor San Andreas Gas Stations (no native CEntryExit doors — auto-deduplicated with enex & More Radar Blips!)
@@ -1323,7 +1325,8 @@ struct WorldCollectible {
     float      x           = 0.0f;
     float      y           = 0.0f;
     float      z           = 0.0f;
-    bool       isMinorUtil = false; // true = Health/Armor/Weapon (shown zoomed-in on world map & nearby on radar)
+    bool       isMinorUtil = false; // true = Health/Armor/Weapon/Indoor utility
+    bool       isIndoor    = false; // true = inside an interior (Z >= 750 or Z <= -60)
     BlipVisual visual{};
 };
 
@@ -1398,6 +1401,8 @@ struct CollectibleScanner {
         const BlipVisual visHealth    {VI::Heart,      "", "Аптечка",           "Health",       pack(64, 206, 98),   kWhite, false};
         const BlipVisual visArmor     {VI::Shield,     "", "Бронежилет",        "Body Armor",   pack(72, 168, 242),  kWhite, false};
         const BlipVisual visWeapon    {VI::Weapon,     "", "Оружие",            "Weapon",       pack(232, 172, 52),  kDark,  false};
+        const BlipVisual visWardrobe  {VI::Shirt,      "", "Гардероб",          "Wardrobe",     pack(68, 178, 148),  kWhite, false};
+        const BlipVisual visSave      {VI::Save,       "", "Сохранение",        "Save Game",    pack(72, 174, 238),  kWhite, false};
 
         // 1. Unsprayed Gang Tags (CTagManager::ms_tagDesc @ 0x00A9A8C0, count @ 0x00A9AD70)
         {
@@ -1421,13 +1426,13 @@ struct CollectibleScanner {
                 if (std::isfinite(tx) && std::isfinite(ty) && std::isfinite(tz) &&
                     std::fabs(tx) <= 3050.0f && std::fabs(ty) <= 3050.0f && tz > -40.0f && tz < 750.0f)
                 {
-                    items.push_back({tx, ty, tz, false, visTag});
+                    items.push_back({tx, ty, tz, false, false, visTag});
                 }
             }
         }
 
         // 2. Uncollected Pickups: Oysters (953), Horseshoes (954), Snapshots (1253), Police Bribes (1247),
-        //    plus Health (1240), Armor (1242), and Street Weapons (321..372)
+        //    Health (1240), Armor (1242), Weapons (321..372), plus Indoor Wardrobe (1275) & Save Disk (1277)
         {
             const uint8_t* pickupBase = reinterpret_cast<const uint8_t*>(0x009788C0);
             for (int i = 0; i < 620; ++i) {
@@ -1440,22 +1445,27 @@ struct CollectibleScanner {
                 const float px = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x10)) * 0.125f;
                 const float py = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x12)) * 0.125f;
                 const float pz = static_cast<float>(*reinterpret_cast<const int16_t*>(pk + 0x14)) * 0.125f;
-                if (std::fabs(px) > 3050.0f || std::fabs(py) > 3050.0f || pz <= -60.0f || pz >= 750.0f) continue;
+                if (std::fabs(px) > 3050.0f || std::fabs(py) > 3050.0f || pz <= -200.0f || pz >= 2200.0f) continue;
 
+                const bool indoor = (pz >= 750.0f || pz <= -60.0f);
                 if (model == 953) {
-                    items.push_back({px, py, pz, false, visOyster});
+                    items.push_back({px, py, pz, false, indoor, visOyster});
                 } else if (model == 954) {
-                    items.push_back({px, py, pz, false, visHorseshoe});
+                    items.push_back({px, py, pz, false, indoor, visHorseshoe});
                 } else if (model == 1253) {
-                    items.push_back({px, py, pz, false, visSnapshot});
+                    items.push_back({px, py, pz, false, indoor, visSnapshot});
                 } else if (model == 1247) {
-                    items.push_back({px, py, pz, false, visBribe});
+                    items.push_back({px, py, pz, false, indoor, visBribe});
                 } else if (model == 1240) {
-                    items.push_back({px, py, pz, true, visHealth});
+                    items.push_back({px, py, pz, true, indoor, visHealth});
                 } else if (model == 1242) {
-                    items.push_back({px, py, pz, true, visArmor});
+                    items.push_back({px, py, pz, true, indoor, visArmor});
+                } else if (model == 1275) {
+                    items.push_back({px, py, pz, true, indoor, visWardrobe});
+                } else if (model == 1277) {
+                    items.push_back({px, py, pz, true, indoor, visSave});
                 } else if (model >= 321 && model <= 372) {
-                    items.push_back({px, py, pz, true, visWeapon});
+                    items.push_back({px, py, pz, true, indoor, visWeapon});
                 }
             }
         }
@@ -1479,7 +1489,7 @@ struct CollectibleScanner {
                 if (std::isfinite(cx) && std::isfinite(cy) && std::isfinite(cz) &&
                     std::fabs(cx) <= 3050.0f && std::fabs(cy) <= 3050.0f && cz > -40.0f && cz < 600.0f)
                 {
-                    items.push_back({cx, cy, cz, false, visStunt});
+                    items.push_back({cx, cy, cz, false, false, visStunt});
                 }
             }
         }

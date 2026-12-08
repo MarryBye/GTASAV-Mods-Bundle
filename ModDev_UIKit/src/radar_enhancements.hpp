@@ -718,14 +718,16 @@ inline void RenderAllRadarBlips(modbus::ImGuiApi* api, const sa::CPed* playerPed
         return sx >= rl + 4.0f && sx <= rr - 4.0f && sy >= rt + 4.0f && sy <= rb - 4.0f;
     };
 
-    // 0. Nearby 100% Collectibles (Tags, Oysters, Horseshoes, Snapshots, Stunt Jumps), Police Bribes & Street Pickups
-    if (drawVanillaBlips && !indoors) {
+    // 0. Nearby 100% Collectibles, Police Bribes & Pickups (works BOTH outdoors and indoors: camera, wardrobe, save!)
+    if (drawVanillaBlips) {
         auto& coll = sa_map::GetCollectibles();
         coll.Refresh();
-        const float maxPickDist   = std::min(115.0f, radarRange * 1.05f);
+        const float maxPickDist   = indoors ? (kIndoorRange * 1.15f) : std::min(115.0f, radarRange * 1.05f);
         const float maxPickDistSq = maxPickDist * maxPickDist;
+        const float maxDz         = indoors ? 4.5f : 26.0f;
         for (const auto& c : coll.items) {
-            if (std::fabs(c.z - playerPos.z) > 26.0f) continue;
+            if (c.isIndoor != indoors) continue;
+            if (std::fabs(c.z - playerPos.z) > maxDz) continue;
             const float dxW = c.x - originX;
             const float dyW = c.y - originY;
             if (dxW * dxW + dyW * dyW > maxPickDistSq) continue;
@@ -735,7 +737,7 @@ inline void RenderAllRadarBlips(modbus::ImGuiApi* api, const sa::CPed* playerPed
             RadarNormToScreen(rx, ry, rl, rt, rr, rb, sx, sy);
             if (!insideRadar(sx, sy)) continue;
 
-            DrawRadarSpriteBadge(api, sx, sy, c.visual, c.isMinorUtil ? 6.0f : 6.8f);
+            DrawRadarSpriteBadge(api, sx, sy, c.visual, indoors ? 7.2f : (c.isMinorUtil ? 6.0f : 6.8f));
         }
     }
 
